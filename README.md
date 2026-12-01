@@ -34,7 +34,7 @@ See [Secure Boot](docs/secure-boot.md) before installing or migrating.
 
 Disko provisions the seven by-id devices in `disk-config.nix`. `fast` contains
 two mirrored NVMe vdevs; `bulk` is three HDDs in RAIDZ1. Each NVMe has an
-independent 2 GiB FAT ESP with GRUB, kernel and initrd copies.
+independent 2 GiB FAT ESP with signed bootloader, kernel and initrd copies.
 
 `fast/host/root` rolls back to `@blank` in initrd on every boot. `/nix` and
 `/persist` survive. Incus owns `fast/incus` and `bulk/incus`; its database is
@@ -82,7 +82,7 @@ commit the updated lock file.
 
 Deploy deliberately with `sudo nixos-rebuild switch --flake .#incus-lab`.
 Keep any on-host checkout under `/persist`, since `/etc/nixos` is disposable.
-Reboot when required; five boot generations are retained in GRUB. Store garbage
+Reboot when required; five boot generations are retained by Lanzaboote. Store garbage
 collection is manual for the MVP.
 
 The disk inventory is defined in `hosts/incus-lab/disk-config.nix`, separate
