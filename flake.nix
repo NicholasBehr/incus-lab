@@ -1,0 +1,74 @@
+{
+  description = "incus-lab host configuration and validation";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    disko = {
+      url = "github:nix-community/disko";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    impermanence = {
+      url = "github:nix-community/impermanence";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+      disko,
+      impermanence,
+    }:
+    let
+      system = "x86_64-linux";
+      pkgs = nixpkgs.legacyPackages.${system};
+      hosts.incus-lab = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [
+          disko.nixosModules.disko
+          impermanence.nixosModules.impermanence
+          ./hosts/incus-lab
+        ];
+      };
+    in
+    {
+      nixosConfigurations = hosts;
+
+      formatter.${system} = pkgs.nixfmt;
+      packages.${system}.disko = disko.packages.${system}.disko;
+
+      devShells.${system}.default = pkgs.mkShellNoCC {
+        packages = with pkgs; [
+          nixfmt
+          deadnix
+          statix
+          shellcheck
+        ];
+      };
+
+      checks.${system} = {
+        formatting = pkgs.runCommand "nix-formatting" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
+          cd ${self}
+          find . -name '*.nix' -type f -exec nixfmt --check {} +
+          touch "$out"
+        '';
+        deadnix = pkgs.runCommand "nix-dead-code" { nativeBuildInputs = [ pkgs.deadnix ]; } ''
+          deadnix --fail ${self}
+          touch "$out"
+        '';
+        statix = pkgs.runCommand "nix-static-analysis" { nativeBuildInputs = [ pkgs.statix ]; } ''
+          statix check ${self}
+          touch "$out"
+        '';
+        shellcheck = pkgs.runCommand "shell-analysis" { nativeBuildInputs = [ pkgs.shellcheck ]; } ''
+          shellcheck --shell=bash ${./modules/nixos/scripts/incus-tailscale.sh}
+          touch "$out"
+        '';
+      }
+      // nixpkgs.lib.mapAttrs' (name: host: {
+        name = "host-${name}";
+        value = host.config.system.build.toplevel;
+      }) hosts;
+    };
+}
