@@ -48,6 +48,9 @@
       };
 
       checks.${system} = {
+        storage-layout =
+          assert import ./tests/storage-layout.nix { inherit (nixpkgs) lib; };
+          pkgs.runCommand "storage-layout" { } "touch $out";
         formatting = pkgs.runCommand "nix-formatting" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
           cd ${self}
           find . -name '*.nix' -type f -exec nixfmt --check {} +

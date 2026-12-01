@@ -77,3 +77,10 @@ Deploy deliberately with `sudo nixos-rebuild switch --flake .#incus-lab`.
 Keep any on-host checkout under `/persist`, since `/etc/nixos` is disposable.
 Reboot when required; five boot generations are retained in GRUB. Store garbage
 collection is manual for the MVP.
+
+The disk inventory is defined in `hosts/incus-lab/disk-config.nix`, separate
+from the shared `modules/nixos/storage/zfs-layout.nix`. The layout requires
+four distinct fast disks and three distinct bulk disks and accepts an optional
+ESP size for test environments. Changing the inventory does not change the
+pool topology or dataset names. Verify device paths before running Disko: it
+will erase the supplied disks.
