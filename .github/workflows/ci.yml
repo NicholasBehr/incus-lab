@@ -14,14 +14,6 @@ on:
         description: Commit whose VM host closure is already installed
         type: string
         required: false
-      stage_upgrade:
-        description: Export only new paths for a previously installed VM test system
-        type: boolean
-        default: false
-      base_sha:
-        description: Full commit SHA of the system already installed in the test VM
-        type: string
-        default: ""
       stage_efi_tools:
         description: Export offline PE/COFF hash tools for Secure Boot tests
         type: boolean
