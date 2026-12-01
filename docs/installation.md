@@ -3,7 +3,9 @@
 These are instructions for a new installation, not an automated deployment.
 The destructive Disko command erases all seven configured disks.
 
-1. Boot a current x86_64 NixOS installer in UEFI mode, with Secure Boot disabled.
+1. Read `secure-boot.md` and prepare the host keys and firmware recovery plan.
+   Boot a current x86_64 NixOS installer in UEFI mode, with Secure Boot disabled
+   during initial provisioning.
 2. Clone this repository. Review every by-id path against `lsblk -o
    NAME,SIZE,MODEL,SERIAL` and `/dev/disk/by-id/`.
 3. Compare `nixos-generate-config --show-hardware-config` with the committed
@@ -20,6 +22,10 @@ nix --extra-experimental-features 'nix-command flakes' \
 zfs list -t snapshot fast/host/root@blank
 findmnt -R /mnt
 ```
+
+Prepare the Secure Boot key bundle under `/mnt/persist/secureboot` using the
+procedure in `secure-boot.md` before `nixos-install`. All four ESPs must be
+mounted or the bootloader install will fail closed.
 
 Create the local administrator's password hash outside the Nix store.
 `mkpasswd` prompts; do not put a password in command-line arguments:

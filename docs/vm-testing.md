@@ -10,7 +10,7 @@ Disko script, VM system and VM UKI using the committed flake lock and uploads
 their transitive runtime closures as an artifact. The test VM configuration
 shares the host modules, but overrides disk IDs, host identity, virtual hardware,
 the EFI partition size, and boot loader. Its hash-enrolled UKI is for testing;
-it does not enable Secure Boot on the physical GRUB installation.
+it does not configure physical-host firmware.
 
 Before invoking Disko, verify the artifact checksums, import the closure into
 the offline guest and check every imported root. Verify all seven serials map to
@@ -26,9 +26,8 @@ initrd rolls back root automatically, or that physical firmware fallback works.
 Those require separate installed-system and physical-host acceptance tests.
 
 For installed-system testing, `vm-system` uses the same host services and ZFS
-layout with VM disk IDs, virtio drivers and a test-only UKI bootloader. The
-CI-produced UKI hash can be enrolled in disposable VM firmware for Secure Boot
-and the system closure installed offline. This does **not** enable or verify
-Secure Boot for the production GRUB configuration. Physical UEFI boot, separate
+layout with VM disk IDs and virtio drivers. A test-only UKI hash can be enrolled
+in disposable VM firmware, and the system closure installed offline. This does
+not configure or verify the physical host firmware or its enrolled keys. Physical UEFI boot, separate
 ESP fallback, real NICs, Tailscale enrollment and guest isolation remain
 physical-host acceptance work.

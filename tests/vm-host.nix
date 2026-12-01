@@ -1,4 +1,4 @@
-{ lib, pkgs, ... }:
+{ lib, ... }:
 let
   disk = n: "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_disk${toString n}";
   fast = lib.genAttrs (map (n: "nvme${toString n}") (lib.range 0 3)) (
@@ -36,10 +36,6 @@ in
     ];
     loader = {
       grub.enable = lib.mkForce false;
-      external = {
-        enable = true;
-        installHook = pkgs.writeShellScript "vm-test-bootloader" "true";
-      };
     };
   };
   virtualisation.incus.agent.enable = true;

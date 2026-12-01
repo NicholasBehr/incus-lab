@@ -3,6 +3,10 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    lanzaboote = {
+      url = "github:nix-community/lanzaboote/v1.2.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     disko = {
       url = "github:nix-community/disko";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -17,6 +21,7 @@
     {
       self,
       nixpkgs,
+      lanzaboote,
       disko,
       impermanence,
     }:
@@ -32,17 +37,21 @@
       };
       vmHost = nixpkgs.lib.nixosSystem {
         inherit system;
+        specialArgs = { inherit lanzaboote; };
         modules = [
           disko.nixosModules.disko
           impermanence.nixosModules.impermanence
+          lanzaboote.nixosModules.lanzaboote
           ./tests/vm-host.nix
         ];
       };
       hosts.incus-lab = nixpkgs.lib.nixosSystem {
         inherit system;
+        specialArgs = { inherit lanzaboote; };
         modules = [
           disko.nixosModules.disko
           impermanence.nixosModules.impermanence
+          lanzaboote.nixosModules.lanzaboote
           ./hosts/incus-lab
         ];
       };
@@ -56,6 +65,14 @@
         vm-disko = storageTest.config.system.build.diskoScript;
         vm-system = vmHost.config.system.build.toplevel;
         vm-uki = vmHost.config.system.build.uki;
+        vm-boot-tools = pkgs.symlinkJoin {
+          name = "vm-boot-tools";
+          paths = [
+            pkgs.sbctl
+            pkgs.sbsigntool
+            pkgs.openssl
+          ];
+        };
         vm-efi-tools = pkgs.python3.withPackages (p: [
           p.pefile
           p.virt-firmware

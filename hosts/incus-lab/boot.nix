@@ -1,36 +1,65 @@
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  lanzaboote,
+  ...
+}:
 {
   boot = {
     initrd.systemd.enable = true;
     loader = {
       systemd-boot.enable = lib.mkForce false;
       efi.canTouchEfiVariables = false;
-      grub = {
-        enable = true;
-        efiSupport = true;
-        efiInstallAsRemovable = true;
-        device = lib.mkForce "";
-        copyKernels = true;
-        configurationLimit = 5;
-        mirroredBoots =
-          map
-            (path: {
-              inherit path;
-              devices = [ "nodev" ];
-            })
-            [
-              "/boot"
-              "/boot1"
-              "/boot2"
-              "/boot3"
-            ];
-      };
+      efi.efiSysMountPoint = "/boot";
+    };
+    lanzaboote = {
+      enable = true;
+      pkiBundle = "/persist/secureboot";
+      configurationLimit = 5;
+      extraEfiSysMountPoints = [
+        "/boot1"
+        "/boot2"
+        "/boot3"
+      ];
+      # Refuse all bootloader writes unless every expected ESP is mounted on
+      # the configured device. The host still boots with an absent ESP.
+      package = pkgs.writeShellScriptBin "lzbt" ''
+        ${lib.concatMapStringsSep "\n"
+          (path: ''
+            actual="$(${pkgs.util-linux}/bin/findmnt -rn -M ${lib.escapeShellArg path} -o SOURCE)"
+            test -n "$actual" && test "$(${pkgs.coreutils}/bin/readlink -f "$actual")" = "$(${pkgs.coreutils}/bin/readlink -f ${
+              lib.escapeShellArg config.fileSystems.${path}.device
+            })" || {
+              echo "Expected EFI partition is not mounted at ${path}" >&2
+              exit 1
+            }
+          '')
+          [
+            "/boot"
+            "/boot1"
+            "/boot2"
+            "/boot3"
+          ]
+        }
+        exec ${lib.getExe lanzaboote.packages.${pkgs.stdenv.hostPlatform.system}.lzbt} "$@"
+      '';
     };
     zfs = {
       devNodes = "/dev/disk/by-id";
       extraPools = [ "bulk" ];
       forceImportRoot = false;
       forceImportAll = false;
+    };
+  };
+
+  environment = {
+    systemPackages = [ pkgs.sbctl ];
+    etc."sbctl/sbctl.conf".source = (pkgs.formats.yaml { }).generate "sbctl.conf" {
+      keydir = "/persist/secureboot/keys";
+      guid = "/persist/secureboot/GUID";
+      files_db = "/persist/secureboot/files.db";
+      bundles_db = "/persist/secureboot/bundles.db";
     };
   };
 

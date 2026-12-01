@@ -3,7 +3,7 @@
 Minimal NixOS Incus host for an i5-14500 with 32 GB RAM. Physical networking
 uses DHCP; administration uses Tailscale SSH and MagicDNS HTTPS.
 
-No Secure Boot, encryption, automatic upgrades, relay, workload projects,
+No encryption, automatic upgrades, relay, workload projects,
 profiles or guests are provisioned by this MVP.
 
 ## Layout
@@ -22,6 +22,13 @@ profiles or guests are provisioned by this MVP.
 Modules own their service's persistence. Imports are explicit; there is no
 auto-import framework. Add future hosts under `hosts/` and reusable services
 under `modules/nixos/`.
+
+## Secure Boot
+
+The host configuration installs signed boot generations with Lanzaboote on all
+four ESPs. Firmware enrollment and recovery are manual; Secure Boot is only
+enforced after the host firmware is configured with the intended public keys.
+See [Secure Boot](docs/secure-boot.md) before installing or migrating.
 
 ## Storage and access
 
