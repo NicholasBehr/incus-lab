@@ -62,6 +62,7 @@
       formatter.${system} = pkgs.nixfmt;
       packages.${system} = {
         disko = disko.packages.${system}.disko;
+        sbctl = pkgs.sbctl;
         vm-disko = storageTest.config.system.build.diskoScript;
         vm-system = vmHost.config.system.build.toplevel;
         vm-uki = vmHost.config.system.build.uki;
