@@ -56,6 +56,10 @@
         vm-disko = storageTest.config.system.build.diskoScript;
         vm-system = vmHost.config.system.build.toplevel;
         vm-uki = vmHost.config.system.build.uki;
+        vm-efi-tools = pkgs.python3.withPackages (p: [
+          p.pefile
+          p.virt-firmware
+        ]);
       };
 
       devShells.${system}.default = pkgs.mkShellNoCC {
