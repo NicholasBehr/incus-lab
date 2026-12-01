@@ -1,4 +1,8 @@
-{ nvmeIds, hddIds, espSize ? "2G" }:
+{
+  nvmeIds,
+  hddIds,
+  espSize ? "2G",
+}:
 { lib, ... }:
 let
   poolDefaults = {
@@ -15,8 +19,12 @@ let
 in
 assert lib.assertMsg (builtins.length nvmeIds == 4) "ZFS layout requires four fast disk paths";
 assert lib.assertMsg (builtins.length hddIds == 3) "ZFS layout requires three bulk disk paths";
-assert lib.assertMsg (builtins.length (lib.unique (nvmeIds ++ hddIds)) == 7) "ZFS disk paths must be unique";
-assert lib.assertMsg (builtins.all (path: builtins.isString path && lib.hasPrefix "/dev/" path) (nvmeIds ++ hddIds)) "ZFS disk paths must be absolute device paths";
+assert lib.assertMsg (
+  builtins.length (lib.unique (nvmeIds ++ hddIds)) == 7
+) "ZFS disk paths must be unique";
+assert lib.assertMsg (builtins.all (path: builtins.isString path && lib.hasPrefix "/dev/" path) (
+  nvmeIds ++ hddIds
+)) "ZFS disk paths must be absolute device paths";
 {
   disko.devices = {
     disk = lib.listToAttrs (

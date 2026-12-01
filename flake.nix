@@ -30,6 +30,14 @@
           ./tests/vm-storage.nix
         ];
       };
+      vmHost = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [
+          disko.nixosModules.disko
+          impermanence.nixosModules.impermanence
+          ./tests/vm-host.nix
+        ];
+      };
       hosts.incus-lab = nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [
@@ -46,6 +54,8 @@
       packages.${system} = {
         disko = disko.packages.${system}.disko;
         vm-disko = storageTest.config.system.build.diskoScript;
+        vm-system = vmHost.config.system.build.toplevel;
+        vm-uki = vmHost.config.system.build.uki;
       };
 
       devShells.${system}.default = pkgs.mkShellNoCC {
