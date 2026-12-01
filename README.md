@@ -3,14 +3,15 @@
 Minimal NixOS Incus host for an i5-14500 with 32 GB RAM. Physical networking
 uses DHCP; administration uses Tailscale SSH and MagicDNS HTTPS.
 
-No encryption, automatic upgrades, relay, workload projects,
-profiles or guests are provisioned by this MVP.
+No encryption, unattended host upgrades, relay or guests are provisioned by this MVP.
+Restricted `prod` and `testing` projects share a controlled egress network.
 
 ## Layout
 
 - `hosts/incus-lab/`: hardware, identity, Disko layout, boot/root reset and
   the host's Incus storage pools/import dependencies.
-- `modules/nixos/base.nix`: common OS, networking, administrator and logging
+- `modules/nixos/networking/`: uplink, host/bridge firewall boundaries and Incus network/project controls.
+- `modules/nixos/base.nix`: common OS, administrator and logging
   configuration, including account/journal persistence.
 - `modules/nixos/persistence.nix`: early persistent mounts and common OS identity/state.
 - `modules/nixos/incus.nix`: Incus daemon, UI, confinement and daemon persistence.
@@ -48,10 +49,9 @@ server certificate without custom certificate-copy/restart logic.
 OpenSSH is disabled. The firewall permits UDP 41641 for Tailscale transport,
 required DHCP/ICMP, and tailnet TCP 22/443. Tailnet policy is authoritative
 for SSH/Serve access, including traffic handled in userspace. Neither Incus
-nor Tailscale interfaces are globally trusted. No guest bridge exists yet;
-guest DNS/DHCP, forwarding/NAT and bridge isolation need explicit configuration
-when adding networks. The forwarding firewall is enabled but is not a complete
-guest isolation policy.
+nor Tailscale interfaces are globally trusted. The guest bridge provides DNS/DHCP
+and WAN egress, with separate routed and same-bridge isolation. See [network policy](docs/networking.md) for the explicit
+Tailscale transport exception and configurable local prefixes.
 
 See [installation](docs/installation.md), [tailnet policy](docs/tailscale.md)
 and [recovery](docs/recovery.md) before deploying.
@@ -67,7 +67,9 @@ nix flake check --no-update-lock-file --print-build-logs
 Checks enforce Nix formatting (`nixfmt`), unused-code linting (`deadnix`),
 static analysis (`statix`) and shell linting (`shellcheck`). Every host added
 to `hosts` in `flake.nix` also has its complete NixOS system built as a check.
-Build checks do not test booting, real disks, firewall behavior, or TLS renewal.
+Dedicated VM checks test firewall behavior, real Tailscale discovery and local
+Incus certificate handling. Physical boot/disks and live tailnet HTTPS issuance
+remain separate acceptance checks.
 
 Format Nix files before committing:
 
@@ -75,12 +77,13 @@ Format Nix files before committing:
 nix fmt
 ```
 
-Use `nix develop` for the pinned formatter and linters. CI uses the committed
-`flake.lock`, has read-only repository permissions, and never deploys or reboots.
-Dependency updates are explicit: run `nix flake update`, run the checks, and
-commit the updated lock file.
+Use `nix develop` for the pinned formatter and linters. Validation CI uses the
+committed `flake.lock` and read-only repository permissions. The separate update
+job can publish dependency PRs and dispatch CI. Neither deploys or reboots the
+physical host. Updates can also be proposed manually with `nix flake update`.
 
-Deploy deliberately with `sudo nixos-rebuild switch --flake .#incus-lab`.
+Stage reviewed updates using the [Secure Boot update procedure](docs/updates.md).
+GitHub CI proposes dependency updates; signing stays on the host.
 Keep any on-host checkout under `/persist`, since `/etc/nixos` is disposable.
 Reboot when required; five boot generations are retained by Lanzaboote. Store garbage
 collection is manual for the MVP.

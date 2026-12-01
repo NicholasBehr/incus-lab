@@ -10,7 +10,8 @@ The destructive Disko command erases all seven configured disks.
    NAME,SIZE,MODEL,SERIAL` and `/dev/disk/by-id/`.
 3. Compare `nixos-generate-config --show-hardware-config` with the committed
    hardware baseline. Add required drivers; Disko owns filesystem definitions.
-4. Configure the tailnet access policy from `tailscale.md`.
+4. Configure the tailnet access policy from `tailscale.md` and verify all local
+   prefixes in `hosts/incus-lab/network.nix` against `networking.md`.
 
 ## Provisioning
 
@@ -71,7 +72,8 @@ Use `https://incus-lab.<tailnet>.ts.net/ui/`. Enroll each Incus client separatel
 the server certificate does not grant client access. Create a trust token locally
 with `sudo incus config trust add <client-name>`. Explicitly specify the full
 external HTTPS address during client enrollment if discovery contains loopback.
-Use project-restricted credentials when projects are introduced.
+Use project-restricted credentials for `prod` and `testing`; reserve unrestricted
+Incus administrator credentials for host administration.
 
 ## Acceptance checks
 
@@ -83,5 +85,6 @@ Use project-restricted credentials when projects are introduced.
 - Verify LAN TCP 22/443/8443 are inaccessible, unauthorized tailnet clients cannot
   use management, and authorized SSH/UI/CLI access works.
 - Test certificate replacement, failed issuance, and UI console WebSockets.
-- Before adding guests, design/test DNS/DHCP, outbound forwarding, isolation,
-  shutdown and autostart. This MVP creates no bridge, projects or instances.
+- Validate the network policy in `networking.md`, including guest DNS/DHCP,
+  WAN egress and denied LAN/same-bridge application traffic. Projects and default
+  profiles are provisioned; guest definitions, shutdown and autostart remain separate.

@@ -90,6 +90,12 @@
       };
 
       checks.${system} = {
+        network-policy = import ./tests/network-policy.nix { inherit pkgs; };
+        incus-management = import ./tests/incus-management.nix { inherit pkgs; };
+        workflows = pkgs.runCommand "workflow-analysis" { nativeBuildInputs = [ pkgs.actionlint ]; } ''
+          actionlint ${self}/.github/workflows/*.yml
+          touch "$out"
+        '';
         storage-layout =
           assert import ./tests/storage-layout.nix { inherit (nixpkgs) lib; };
           pkgs.runCommand "storage-layout" { } "touch $out";

@@ -9,8 +9,10 @@ The manually dispatched CI job with `stage_disko=true` builds the generated
 Disko script, VM system and VM UKI using the committed flake lock and uploads
 their transitive runtime closures as an artifact. The test VM configuration
 shares the host modules, but overrides disk IDs, host identity, virtual hardware,
-the EFI partition size, and boot loader. Its hash-enrolled UKI is for testing;
-it does not configure physical-host firmware.
+and the EFI partition size. It retains the host Lanzaboote configuration. The
+separately exported UKI can be hash-enrolled for bootstrap testing; signed-boot
+acceptance uses a temporary key hierarchy generated inside the disposable VM.
+Neither procedure configures physical-host firmware.
 
 Before invoking Disko, verify the artifact checksums, import the closure into
 the offline guest and check every imported root. Verify all seven serials map to
@@ -31,3 +33,18 @@ in disposable VM firmware, and the system closure installed offline. This does
 not configure or verify the physical host firmware or its enrolled keys. Physical UEFI boot, separate
 ESP fallback, real NICs, Tailscale enrollment and guest isolation remain
 physical-host acceptance work.
+
+## Network and management checks
+
+The flake also runs isolated NixOS VM checks for the host network boundary, real
+Tailscale peer discovery on IPv4-only and IPv6-only underlays, mDNS denial, and
+Incus client authentication/certificate replacement. See `networking.md` for
+coverage and limits. These tests do not require external NICs or tailnet secrets.
+
+For the offline Incus fixture, stage the locked tools and generated nftables
+tables, then run `tests/network-policy.py` and `tests/tailscale-discovery.py` with
+the generated rules file; run the discovery test again with `ipv6` as its second
+argument. Run `tests/incus-management.py` against a disposable running Incus
+daemon, passing `modules/nixos/scripts/incus-tailscale.sh`. These scripts require
+root and must only run in a disposable VM. They clean up their namespaces and
+temporary certificates; delete the task-owned fixture after exporting results.
