@@ -78,7 +78,7 @@ jobs:
           mkdir -p "$source_dir" "$RUNNER_TEMP/offline-disko"
           git archive HEAD | tar -x -C "$source_dir"
           nix build "path:$source_dir#vm-disko" --no-update-lock-file --no-link --print-out-paths > "$RUNNER_TEMP/offline-disko/roots.txt"
-          nix build "path:$source_dir#vm-system" "path:$source_dir#vm-uki" --no-update-lock-file --no-link --print-out-paths >> "$RUNNER_TEMP/offline-disko/roots.txt"
+          nix build "path:$source_dir#vm-system" "path:$source_dir#vm-uki" "path:$source_dir#vm-boot-tools" --no-update-lock-file --no-link --print-out-paths >> "$RUNNER_TEMP/offline-disko/roots.txt"
           mapfile -t roots < "$RUNNER_TEMP/offline-disko/roots.txt"
           mapfile -t paths < <(nix-store --query --requisites "${roots[@]}")
           nix-store --export "${paths[@]}" | zstd -T0 -o "$RUNNER_TEMP/offline-disko/dependencies.nar.zst"
