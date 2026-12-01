@@ -37,7 +37,15 @@ jobs:
           source_dir="$RUNNER_TEMP/nix-source"
           mkdir -p "$source_dir"
           git archive HEAD | tar -x -C "$source_dir"
-          nix flake check "path:$source_dir" --no-update-lock-file --print-build-logs
+          set -o pipefail
+          nix flake check "path:$source_dir" --no-update-lock-file --print-build-logs 2>&1 | tee "$RUNNER_TEMP/check.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.2
+        if: failure()
+        with:
+          name: nix-check-failure-${{ github.run_id }}
+          path: ${{ runner.temp }}/check.log
+          retention-days: 1
+          if-no-files-found: ignore
 
   offline-disko:
     name: Stage Disko for offline integration testing
