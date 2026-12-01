@@ -8,7 +8,10 @@ keys and enforce Secure Boot; building this configuration does not enroll keys.
 
 ## Keys and backups
 
-Use a dedicated host key hierarchy, separate from VM test and production keys.
+Use a dedicated host key hierarchy, separate from the production VM signing
+keypair. Back up the production VM private key and certificate in 1Password
+separately from the host key hierarchy. Disposable test VMs use temporary test
+keys generated for each test; those keys do not need a long-term backup.
 The host key bundle lives in `/persist/secureboot` and must not enter Git, the
 Nix store, build artifacts or CI logs. Maintain a protected offline backup of
 all PK, KEK and db private keys, certificates and the sbctl GUID; 1Password can

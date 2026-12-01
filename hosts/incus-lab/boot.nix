@@ -12,6 +12,28 @@
       systemd-boot.enable = lib.mkForce false;
       efi.canTouchEfiVariables = false;
       efi.efiSysMountPoint = "/boot";
+      # Lanzaboote 1.2.0's multi-ESP hook does not stop on intermediate
+      # failures. Fail immediately so a later success cannot mask a stale ESP.
+      external.installHook = lib.mkForce (
+        pkgs.writeShellScript "secure-boot-install" ''
+          set -euo pipefail
+          export PATH=${config.systemd.package}/lib/systemd:$PATH
+          ${lib.concatMapStringsSep "\n"
+            (path: ''
+              ${config.boot.lanzaboote.installCommand} \
+                --public-key=${lib.escapeShellArg (toString config.boot.lanzaboote.publicKeyFile)} \
+                --private-key=${lib.escapeShellArg (toString config.boot.lanzaboote.privateKeyFile)} \
+                ${lib.escapeShellArg path} /nix/var/nix/profiles/system-*-link
+            '')
+            [
+              "/boot"
+              "/boot1"
+              "/boot2"
+              "/boot3"
+            ]
+          }
+        ''
+      );
     };
     lanzaboote = {
       enable = true;
@@ -52,6 +74,13 @@
       forceImportAll = false;
     };
   };
+
+  assertions = [
+    {
+      assertion = !config.boot.lanzaboote.measuredBoot.enable;
+      message = "The multi-ESP install hook does not support measured boot";
+    }
+  ];
 
   environment = {
     systemPackages = [ pkgs.sbctl ];
