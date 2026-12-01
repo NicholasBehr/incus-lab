@@ -52,10 +52,12 @@ def ip(ns, *args):
 
 
 def link(a, aname, b, bname):
-    run("ip", "link", "add", aname, "type", "veth", "peer", "name", bname)
-    for ns, dev in [(a, aname), (b, bname)]:
-        run("ip", "link", "set", dev, "netns", PREFIX + ns)
-        ip(ns, "link", "set", dev, "up")
+    # Create both ends in their destination namespaces. The surrounding VM
+    # may already own names such as eth1, and must never be modified here.
+    ip(a, "link", "add", aname, "type", "veth", "peer", "name", bname,
+       "netns", PREFIX + b)
+    ip(a, "link", "set", aname, "up")
+    ip(b, "link", "set", bname, "up")
 
 
 with tempfile.TemporaryDirectory(prefix="tailscale-discovery-") as temp:

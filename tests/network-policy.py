@@ -24,9 +24,10 @@ def execute(ns, *args):
 
 
 def link(a, aname, b, bname):
-    run("ip", "link", "add", aname, "type", "veth", "peer", "name", bname)
-    run("ip", "link", "set", aname, "netns", PREFIX + a)
-    run("ip", "link", "set", bname, "netns", PREFIX + b)
+    # Create both ends in their destination namespaces. The surrounding VM
+    # may already own names such as eth1, and must never be modified here.
+    ip(a, "link", "add", aname, "type", "veth", "peer", "name", bname,
+       "netns", PREFIX + b)
     ip(a, "link", "set", aname, "up")
     ip(b, "link", "set", bname, "up")
 
