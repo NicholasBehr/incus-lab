@@ -24,3 +24,11 @@ then export and reimport both pools after a reboot. A direct ZFS test or a
 fixture reboot alone is not evidence that the installed host boots, that its
 initrd rolls back root automatically, or that physical firmware fallback works.
 Those require separate installed-system and physical-host acceptance tests.
+
+For installed-system testing, `vm-system` uses the same host services and ZFS
+layout with VM disk IDs, virtio drivers and a test-only UKI bootloader. The
+CI-produced UKI hash can be enrolled in disposable VM firmware for Secure Boot
+and the system closure installed offline. This does **not** enable or verify
+Secure Boot for the production GRUB configuration. Physical UEFI boot, separate
+ESP fallback, real NICs, Tailscale enrollment and guest isolation remain
+physical-host acceptance work.
