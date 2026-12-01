@@ -24,17 +24,23 @@ in
 {
   imports = [ ../hosts/incus-lab ];
   disko.devices.disk = fast // bulk;
-  networking.hostName = lib.mkForce "incus-lab-test";
-  networking.hostId = lib.mkForce "a16c5290";
-  boot.initrd.availableKernelModules = [
-    "virtio_pci"
-    "virtio_scsi"
-    "virtio_blk"
-  ];
-  boot.loader.grub.enable = lib.mkForce false;
-  boot.loader.external = {
-    enable = true;
-    installHook = pkgs.writeShellScript "vm-test-bootloader" "true";
+  networking = {
+    hostName = lib.mkForce "incus-lab-test";
+    hostId = lib.mkForce "a16c5290";
+  };
+  boot = {
+    initrd.availableKernelModules = [
+      "virtio_pci"
+      "virtio_scsi"
+      "virtio_blk"
+    ];
+    loader = {
+      grub.enable = lib.mkForce false;
+      external = {
+        enable = true;
+        installHook = pkgs.writeShellScript "vm-test-bootloader" "true";
+      };
+    };
   };
   virtualisation.incus.agent.enable = true;
 }

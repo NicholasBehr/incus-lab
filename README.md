@@ -17,7 +17,7 @@ profiles or guests are provisioned by this MVP.
 - `modules/nixos/tailscale.nix`: Tailscale daemon, SSH access and node persistence.
 - `modules/nixos/incus-tailscale.nix`: certificate renewal, API binding and forwarding.
 - `modules/nixos/scripts/`: small certificate integration.
-- `docs/`: installation, access policy and recovery.
+- `docs/`: installation, access policy, recovery and VM testing.
 
 Modules own their service's persistence. Imports are explicit; there is no
 auto-import framework. Add future hosts under `hosts/` and reusable services
@@ -84,3 +84,5 @@ four distinct fast disks and three distinct bulk disks and accepts an optional
 ESP size for test environments. Changing the inventory does not change the
 pool topology or dataset names. Verify device paths before running Disko: it
 will erase the supplied disks.
+
+See [VM testing](docs/vm-testing.md) for the disposable storage test and its limits.
