@@ -23,6 +23,13 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
+      storageTest = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [
+          disko.nixosModules.disko
+          ./tests/vm-storage.nix
+        ];
+      };
       hosts.incus-lab = nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [
@@ -36,7 +43,10 @@
       nixosConfigurations = hosts;
 
       formatter.${system} = pkgs.nixfmt;
-      packages.${system}.disko = disko.packages.${system}.disko;
+      packages.${system} = {
+        disko = disko.packages.${system}.disko;
+        vm-disko = storageTest.config.system.build.diskoScript;
+      };
 
       devShells.${system}.default = pkgs.mkShellNoCC {
         packages = with pkgs; [
