@@ -6,7 +6,7 @@ let
       "limits.disk.pool.fast" = "2TiB";
       "limits.disk.pool.bulk" = "8TiB";
     };
-    testing = {
+    test = {
       "limits.memory" = "6GiB";
       "limits.cpu" = "8";
       "limits.disk.pool.fast" = "512GiB";
@@ -51,7 +51,7 @@ in
         })
         [
           "prod"
-          "testing"
+          "test"
         ];
     profiles =
       map
@@ -84,7 +84,7 @@ in
         })
         [
           "prod"
-          "testing"
+          "test"
         ];
   };
 

@@ -4,7 +4,7 @@ Minimal NixOS Incus host for an i5-14500 with 32 GB RAM. Physical networking
 uses DHCP; administration uses Tailscale SSH and MagicDNS HTTPS.
 
 No encryption, unattended host upgrades, relay or guests are provisioned by this MVP.
-Restricted `prod` and `testing` projects share a controlled egress network.
+Restricted `prod` and `test` projects share a controlled egress network.
 See [Incus defaults](docs/incus.md) for resource budgets and workload lifecycle.
 
 ## Layout

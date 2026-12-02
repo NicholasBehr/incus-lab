@@ -41,7 +41,7 @@ filter blocks direct application traffic between ports, even when bridged traffi
 does not traverse the IP forwarding hook. Incus retains its own NAT and anti-spoof
 rules. Firewall reloads replace only our tables, never flush Incus tables.
 
-The `prod` and `testing` projects are restricted to managed NICs on `incusbr0`
+The `prod` and `test` projects are restricted to managed NICs on `incusbr0`
 and managed disks. Privileged containers, low-level configuration and nesting are
 restricted by project policy. Default profiles enable MAC/IP anti-spoof filtering.
 Use project-restricted client credentials; an unrestricted Incus administrator
@@ -50,7 +50,7 @@ physical/macvlan NICs or use the unrestricted default project for workloads.
 Preseed updates create/update declared entities but do not remove old networks,
 profiles or devices: reconcile existing Incus state before deployment.
 
-Prod profiles default to Secure Boot enabled; testing defaults to disabled for
+Prod profiles default to Secure Boot enabled; `test` defaults to disabled for
 ephemeral test images. These are profile defaults, not an immutable enforcement
 mechanism or certificate enrollment. Prod firmware trust still needs the intended
 Prod public certificate. The host's own Secure Boot is independent.

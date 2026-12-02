@@ -2,7 +2,7 @@
 
 `hosts/incus-lab/incus.nix` owns storage pools, restricted projects and their
 default profiles. `modules/nixos/networking/incus.nix` owns the shared bridge.
-The project names remain `prod` and `testing`; reserve `default` for administration.
+The project names are `prod` and `test`; reserve `default` for administration.
 Snapshots and backup exports are explicitly allowed in both restricted projects;
 storage access is limited to `fast` and `bulk`. Automation should use credentials
 restricted to its project.
@@ -15,7 +15,7 @@ Override these per instance when a workload needs more. CPU pinning is not used.
 | Project | Memory budget | CPU allocation budget | `fast` budget | `bulk` budget |
 | --- | --- | --- | --- | --- |
 | `prod` | 16 GiB | No project cap | 2 TiB | 8 TiB |
-| `testing` | 6 GiB | 8 | 512 GiB | 1 TiB |
+| `test` | 6 GiB | 8 | 512 GiB | 1 TiB |
 
 Memory and CPU project limits sum configured instance limits, rather than current
 usage. Every instance must declare the corresponding limit, directly or through
@@ -39,7 +39,7 @@ incus storage volume attach bulk app-data app /srv/data --project prod
 ## Snapshots and disposable tests
 
 Production instances default to daily snapshots, including stopped instances,
-with a seven-day expiry. Testing has no automatic snapshots; newly created manual
+with a seven-day expiry. The `test` project has no automatic snapshots; newly created manual
 snapshots default to a one-day expiry. Expiry changes do not update old snapshots.
 Instance snapshots do not include attached custom volumes: configure those
 volumes' snapshot/backup policy separately, and arrange application-consistent
@@ -49,7 +49,7 @@ Make disposable instances ephemeral explicitly; stopping an ephemeral instance
 deletes it. Persistent test environments can omit `--ephemeral`:
 
 ```sh
-incus launch images:debian/13 scratch --project testing --ephemeral
+incus launch images:debian/13 scratch --project test --ephemeral
 ```
 
 Snapshots and copies on `bulk` remain on the same host. Production needs an
