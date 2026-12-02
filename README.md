@@ -7,23 +7,37 @@ No encryption, unattended host upgrades, relay or guests are provisioned by this
 Restricted `prod` and `test` projects share a controlled egress network.
 See [Incus defaults](docs/incus.md) for resource budgets and workload lifecycle.
 
-## Layout
+## Repository layout
 
-- `hosts/incus-lab/`: hardware, identity, Disko layout, boot/root reset and
-  the host's Incus storage pools/import dependencies.
-- `modules/nixos/networking/`: uplink, host/bridge firewall boundaries and the Incus bridge.
-- `modules/nixos/base.nix`: common OS, administrator and logging
-  configuration, including account/journal persistence.
-- `modules/nixos/persistence.nix`: early persistent mounts and common OS identity/state.
-- `modules/nixos/incus.nix`: Incus daemon, UI, confinement and daemon persistence.
-- `modules/nixos/tailscale.nix`: Tailscale daemon, SSH access and node persistence.
-- `modules/nixos/incus-tailscale.nix`: certificate renewal, API binding and forwarding.
-- `modules/nixos/scripts/`: small certificate integration.
-- `docs/`: installation, access policy, recovery and VM testing.
+| Path | Purpose |
+| --- | --- |
+| `flake.nix` and `flake.lock` | Define the host, VM build outputs, checks and development shell, and pin their inputs. |
+| `hosts/incus-lab/default.nix` | Select modules for this machine and set its hostname, timezone, ZFS host ID and NixOS state version. |
+| `hosts/incus-lab/{hardware-configuration,boot,disk-config,zfs}.nix` | Describe physical hardware, signed boot, the physical disk inventory, and ZFS import, scrub and root rollback. |
+| `hosts/incus-lab/{incus,network}.nix` | Select Incus pools, project budgets and profiles, and declare local network prefixes. |
+| `modules/nixos/{base,persistence}.nix` | Configure host accounts, logging, early mounts and persistent OS state. |
+| `modules/nixos/{incus,tailscale,incus-tailscale}.nix` | Configure each daemon and its persistent state, then connect the Incus API to the tailnet. |
+| `modules/nixos/scripts/incus-tailscale.sh` | Install the tailnet certificate in Incus and configure TCP forwarding. |
+| `modules/nixos/networking/{uplink,incus,policy}.nix` | Configure the physical uplink, guest bridge and firewall boundaries. |
+| `modules/nixos/storage/zfs-layout.nix` | Turn a disk inventory into the shared Disko pool and dataset layout. |
+| `tests/{network-policy,incus-management}.nix` | Define NixOS VM checks. The matching Python files exercise the firewall and Incus API. `tailscale-discovery.py` exercises peer discovery in the network VM. |
+| `tests/storage-layout.nix` | Check the disk layout and invalid inventories during Nix evaluation. |
+| `tests/{vm-host,vm-storage}.nix` | Supply overrides for the installed-host VM and a storage-only configuration for disposable VM disks. |
+| `.github/workflows/{ci,update}.yml` | Validate the locked configuration and propose input updates. |
+| `docs/` | Installation, Secure Boot, networking, Incus, Tailscale, updates, recovery and VM testing guides. |
 
-Modules own their service's persistence. Imports are explicit; there is no
-auto-import framework. Add future hosts under `hosts/` and reusable services
-under `modules/nixos/`.
+### Adding hosts and service containers
+
+For a new physical host, compose its imports in `hosts/<name>/default.nix` and
+register it in the flake's `hosts` set. The installed-host test VM extends
+`hosts.incus-lab`, so changes to the production module list also reach that VM.
+
+When the first NixOS service container is added, put its guest configuration in
+`containers/<name>/default.nix`. Keep its Incus project, NICs and volumes in
+the host configuration. Extract service settings shared by multiple guests into
+`modules/nixos/` and import them explicitly. The current `base.nix` expects a
+host administrator account and an impermanent root with `/persist`. A guest
+should select the account and storage policies its workload needs.
 
 ## Secure Boot
 

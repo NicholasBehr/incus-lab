@@ -1,3 +1,4 @@
+# Run the Incus certificate and API integration test in a NixOS VM.
 { pkgs, ... }:
 pkgs.testers.runNixOSTest {
   name = "incus-management";

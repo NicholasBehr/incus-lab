@@ -1,3 +1,4 @@
+# Renew the Incus server certificate and forward tailnet TCP connections.
 set -euo pipefail
 
 fqdn=$(tailscale status --json --peers=false |

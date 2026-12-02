@@ -35,15 +35,8 @@
           ./tests/vm-storage.nix
         ];
       };
-      vmHost = nixpkgs.lib.nixosSystem {
-        inherit system;
-        specialArgs = { inherit lanzaboote; };
-        modules = [
-          disko.nixosModules.disko
-          impermanence.nixosModules.impermanence
-          lanzaboote.nixosModules.lanzaboote
-          ./tests/vm-host.nix
-        ];
+      vmHost = hosts.incus-lab.extendModules {
+        modules = [ ./tests/vm-host.nix ];
       };
       hosts.incus-lab = nixpkgs.lib.nixosSystem {
         inherit system;

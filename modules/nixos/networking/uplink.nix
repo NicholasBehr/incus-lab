@@ -1,3 +1,4 @@
+# Bring up the physical uplink with networkd and enable the host firewall.
 {
   networking = {
     useDHCP = false;

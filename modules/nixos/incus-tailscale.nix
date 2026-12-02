@@ -1,3 +1,4 @@
+# Expose the local Incus API through Tailscale and schedule certificate renewal.
 { config, pkgs, ... }:
 {
   # TLS terminates in Incus; Serve only transports the original TCP stream.

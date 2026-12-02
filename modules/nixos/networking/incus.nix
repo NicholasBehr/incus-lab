@@ -1,3 +1,4 @@
+# Configure the managed guest bridge, DHCP, DNS, and outbound NAT.
 {
   virtualisation.incus.preseed = {
     networks = [

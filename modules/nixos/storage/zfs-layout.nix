@@ -1,3 +1,4 @@
+# Build the Disko ZFS layout from a supplied fast and bulk disk inventory.
 {
   nvmeIds,
   hddIds,
