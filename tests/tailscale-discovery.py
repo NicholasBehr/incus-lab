@@ -90,6 +90,11 @@ with tempfile.TemporaryDirectory(prefix="tailscale-discovery-") as temp:
             route(ns, "add", "default", "via", gateway)
         route("control", "add", "fd77:1ab0::/64" if v6 else "10.77.0.0/24", "via", lan_host)
         execute("host", "sysctl", "-qw", "net.ipv4.ip_forward=1", "net.ipv6.conf.all.forwarding=1")
+        if "TEST_BRIDGE_NETFILTER" in os.environ:
+            mode = os.environ["TEST_BRIDGE_NETFILTER"]
+            assert mode in ["0", "1"]
+            execute("host", "sysctl", "-qw", "net.bridge.bridge-nf-call-iptables=" + mode,
+                    "net.bridge.bridge-nf-call-ip6tables=" + mode)
         execute("host", "nft", "-f", str(Path(sys.argv[1]).resolve()))
         run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
             "-subj", "/CN=discovery-test", "-addext", "subjectAltName=IP:" + public_control,

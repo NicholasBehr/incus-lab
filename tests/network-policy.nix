@@ -42,8 +42,10 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     machine.start()
     machine.wait_for_unit("multi-user.target")
-    print(machine.succeed("python3 ${./network-policy.py} /etc/network-policy-test.nft"))
-    print(machine.succeed("python3 ${./tailscale-discovery.py} /etc/network-policy-test.nft", timeout=180))
-    print(machine.succeed("python3 ${./tailscale-discovery.py} /etc/network-policy-test.nft ipv6", timeout=180))
+    for mode in (0, 1):
+        prefix = f"TEST_BRIDGE_NETFILTER={mode} python3 "
+        print(machine.succeed(prefix + "${./network-policy.py} /etc/network-policy-test.nft"))
+        print(machine.succeed(prefix + "${./tailscale-discovery.py} /etc/network-policy-test.nft", timeout=180))
+        print(machine.succeed(prefix + "${./tailscale-discovery.py} /etc/network-policy-test.nft ipv6", timeout=180))
   '';
 }

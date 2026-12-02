@@ -3,6 +3,7 @@
 Usage: python3 network-policy.py /path/to/generated-rules.nft
 Requires root, iproute2, nftables, and Python; run only in a disposable VM.
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -170,6 +171,11 @@ try:
     address("host", "tailscale0", "100.64.0.1/24", "fd7a:115c:a1e0::1/64")
     address("tailnet", "tspeer", "100.64.0.2/24", "fd7a:115c:a1e0::2/64")
     execute("host", "sysctl", "-qw", "net.ipv4.ip_forward=1", "net.ipv6.conf.all.forwarding=1")
+    if "TEST_BRIDGE_NETFILTER" in os.environ:
+        mode = os.environ["TEST_BRIDGE_NETFILTER"]
+        assert mode in ["0", "1"]
+        execute("host", "sysctl", "-qw", "net.bridge.bridge-nf-call-iptables=" + mode,
+                "net.bridge.bridge-nf-call-ip6tables=" + mode)
     execute("host", "nft", "-f", str(Path(sys.argv[1]).resolve()))
     for ns, addresses in {
         "lan": ["192.168.10.10", "2001:db8:1::10", "198.51.100.10", "2001:db8:ffff::10"],

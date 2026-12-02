@@ -59,7 +59,10 @@ Prod public certificate. The host's own Secure Boot is independent.
 
 `checks.x86_64-linux.network-policy` runs the generated host/bridge rules inside
 an isolated NixOS VM, with synthetic LAN, WAN, tailnet interface and two guests.
-It tests both address families, including a missing IPv4 or IPv6 default route.
+It tests both address families, including a missing IPv4 or IPv6 default route,
+with bridge-netfilter both enabled and disabled. The inet forwarding policy
+explicitly preserves same-bridge IPv6 neighbor solicitation/advertisement when
+bridge-netfilter sends those packets through both firewall families.
 The synthetic tailnet interface tests firewall boundaries. A separate test runs
 real Tailscale daemons for the host, two guests and a LAN peer against a temporary
 local Headscale control server. It checks direct encrypted connections on IPv4-only

@@ -81,6 +81,10 @@ in
             iifname "tailscale0" drop
             oifname "tailscale0" drop
             ct state { established, related } accept
+            # br_netfilter can also send same-bridge neighbor discovery through
+            # this hook. Preserve only NS/NA here; application isolation still
+            # applies in both the inet and bridge tables.
+            iifname "incusbr0" oifname "incusbr0" meta l4proto ipv6-icmp icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
             iifname "incusbr0" udp dport 41641 accept
             iifname "incusbr0" jump destination
             iifname "incusbr0" oifname != "incusbr0" accept
