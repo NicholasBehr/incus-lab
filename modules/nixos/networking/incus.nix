@@ -16,53 +16,6 @@
         };
       }
     ];
-    projects =
-      map
-        (name: {
-          inherit name;
-          config = {
-            "features.images" = "true";
-            "features.profiles" = "true";
-            "features.networks" = "false";
-            "features.storage.volumes" = "true";
-            restricted = "true";
-            "restricted.networks.access" = "incusbr0";
-            "restricted.devices.nic" = "managed";
-            "restricted.devices.disk" = "managed";
-            "restricted.containers.privilege" = "unprivileged";
-            "restricted.containers.nesting" = "block";
-            "restricted.virtual-machines.nesting" = "block";
-          };
-        })
-        [
-          "prod"
-          "testing"
-        ];
-    profiles =
-      map
-        (project: {
-          inherit project;
-          name = "default";
-          config."security.secureboot" = if project == "prod" then "true" else "false";
-          devices = {
-            eth0 = {
-              type = "nic";
-              name = "eth0";
-              network = "incusbr0";
-              "security.ipv4_filtering" = "true";
-              "security.ipv6_filtering" = "true";
-            };
-            root = {
-              type = "disk";
-              path = "/";
-              pool = "fast";
-            };
-          };
-        })
-        [
-          "prod"
-          "testing"
-        ];
   };
   networking.firewall.interfaces.incusbr0 = {
     allowedTCPPorts = [ 53 ];
