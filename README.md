@@ -4,13 +4,14 @@ Minimal NixOS Incus host for an i5-14500 with 32 GB RAM. Physical networking
 uses DHCP; administration uses Tailscale SSH and MagicDNS HTTPS.
 
 No encryption, unattended host upgrades, relay or guests are provisioned by this MVP.
-Restricted `prod` and `testing` projects share a controlled egress network.
+Restricted `prod` and `test` projects share a controlled egress network.
+See [Incus defaults](docs/incus.md) for resource budgets and workload lifecycle.
 
 ## Layout
 
 - `hosts/incus-lab/`: hardware, identity, Disko layout, boot/root reset and
   the host's Incus storage pools/import dependencies.
-- `modules/nixos/networking/`: uplink, host/bridge firewall boundaries and Incus network/project controls.
+- `modules/nixos/networking/`: uplink, host/bridge firewall boundaries and the Incus bridge.
 - `modules/nixos/base.nix`: common OS, administrator and logging
   configuration, including account/journal persistence.
 - `modules/nixos/persistence.nix`: early persistent mounts and common OS identity/state.

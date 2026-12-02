@@ -72,7 +72,7 @@ Use `https://incus-lab.<tailnet>.ts.net/ui/`. Enroll each Incus client separatel
 the server certificate does not grant client access. Create a trust token locally
 with `sudo incus config trust add <client-name>`. Explicitly specify the full
 external HTTPS address during client enrollment if discovery contains loopback.
-Use project-restricted credentials for `prod` and `testing`; reserve unrestricted
+Use project-restricted credentials for `prod` and `test`; reserve unrestricted
 Incus administrator credentials for host administration.
 
 ## Acceptance checks
