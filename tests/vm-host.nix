@@ -1,3 +1,4 @@
+# Override disk paths, identity, and drivers to boot the physical host configuration in a VM.
 { lib, ... }:
 let
   disk = n: "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_disk${toString n}";
@@ -22,7 +23,6 @@ let
   );
 in
 {
-  imports = [ ../hosts/incus-lab ];
   disko.devices.disk = fast // bulk;
   networking = {
     hostName = lib.mkForce "incus-lab-test";

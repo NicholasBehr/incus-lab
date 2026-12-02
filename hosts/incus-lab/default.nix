@@ -2,6 +2,7 @@
   imports = [
     ./hardware-configuration.nix
     ./disk-config.nix
+    ./zfs.nix
     ./boot.nix
     ./incus.nix
     ./network.nix
@@ -15,6 +16,7 @@
     ../../modules/nixos/incus-tailscale.nix
   ];
 
+  time.timeZone = "Europe/Zurich";
   networking.hostName = "incus-lab";
   # Stable identity for ZFS imports; change this if cloning the host.
   networking.hostId = "1c051ab0";

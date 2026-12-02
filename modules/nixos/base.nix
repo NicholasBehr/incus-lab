@@ -1,3 +1,4 @@
+# Set host-wide Nix, administrator account, and journal policy.
 {
   nix.settings = {
     experimental-features = [
@@ -11,7 +12,6 @@
     trusted-users = [ "root" ];
   };
 
-  time.timeZone = "Etc/UTC";
   documentation.nixos.enable = false;
   services = {
     resolved.enable = true;

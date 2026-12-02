@@ -1,3 +1,4 @@
+# Run the Incus daemon with AppArmor confinement and persistent state.
 { lib, pkgs, ... }:
 {
   virtualisation.incus = {

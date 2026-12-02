@@ -1,3 +1,4 @@
+# Check the ZFS topology and verify that invalid disk inventories are rejected.
 # Evaluate with: nix-instantiate --eval --strict tests/storage-layout.nix
 {
   lib ? (import <nixpkgs> { }).lib,

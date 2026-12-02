@@ -1,3 +1,4 @@
+# Enable Tailscale SSH and preserve the host’s tailnet identity.
 {
   services.tailscale = {
     enable = true;

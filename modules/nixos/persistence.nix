@@ -1,3 +1,4 @@
+# Mount persistent filesystems early and retain host identity across root rollbacks.
 {
   fileSystems."/persist".neededForBoot = true;
   fileSystems."/nix".neededForBoot = true;

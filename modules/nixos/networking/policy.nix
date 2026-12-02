@@ -1,3 +1,4 @@
+# Generate nftables rules for the host boundary and guest network isolation.
 { config, lib, ... }:
 let
   cfg = config.lab.network;

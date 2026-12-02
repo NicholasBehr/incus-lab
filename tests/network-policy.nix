@@ -1,3 +1,4 @@
+# Run guest isolation and Tailscale discovery tests against the generated firewall rules.
 { pkgs, ... }:
 pkgs.testers.runNixOSTest {
   name = "host-network-policy";
