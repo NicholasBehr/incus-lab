@@ -13,26 +13,6 @@
 
   time.timeZone = "Etc/UTC";
   documentation.nixos.enable = false;
-  networking = {
-    useDHCP = false;
-    useNetworkd = true;
-    nftables.enable = true;
-    firewall = {
-      enable = true;
-      # Guest forwarding needs explicit rules when networks are provisioned.
-      filterForward = true;
-    };
-  };
-  systemd.network = {
-    enable = true;
-    networks."10-uplink" = {
-      matchConfig.Type = "ether";
-      matchConfig.Kind = "!bridge !veth !tun !tap !dummy";
-      networkConfig.DHCP = "yes";
-      linkConfig.RequiredForOnline = "routable";
-      dhcpV4Config.UseDNS = true;
-    };
-  };
   services = {
     resolved.enable = true;
     openssh.enable = false;

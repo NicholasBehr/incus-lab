@@ -1,9 +1,10 @@
 # Recovery
 
 Keep the configuration repository and guest backup credentials outside the host.
-No encryption, Secure Boot or automated host-state backup is configured.
+No encryption or automated host-state backup is configured. Secure Boot requires
+the separately provisioned and backed-up keys described in `secure-boot.md`.
 
-For a bad deployment, choose a previous GRUB generation or boot NixOS installer
+For a bad deployment, choose a previous signed boot generation or boot NixOS installer
 media. Mount `/nix` and `/persist` before repairs. Root reset deliberately fails
 if `fast/host/root@blank` is missing. Do not recursively roll back parent datasets.
 Newer root snapshots can block the nonrecursive rollback; investigate before

@@ -4,6 +4,10 @@
     ./disk-config.nix
     ./boot.nix
     ./incus.nix
+    ./network.nix
+    ../../modules/nixos/networking/uplink.nix
+    ../../modules/nixos/networking/policy.nix
+    ../../modules/nixos/networking/incus.nix
     ../../modules/nixos/base.nix
     ../../modules/nixos/persistence.nix
     ../../modules/nixos/incus.nix

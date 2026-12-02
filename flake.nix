@@ -3,6 +3,10 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    lanzaboote = {
+      url = "github:nix-community/lanzaboote/v1.2.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     disko = {
       url = "github:nix-community/disko";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -17,17 +21,37 @@
     {
       self,
       nixpkgs,
+      lanzaboote,
       disko,
       impermanence,
     }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      hosts.incus-lab = nixpkgs.lib.nixosSystem {
+      storageTest = nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [
           disko.nixosModules.disko
+          ./tests/vm-storage.nix
+        ];
+      };
+      vmHost = nixpkgs.lib.nixosSystem {
+        inherit system;
+        specialArgs = { inherit lanzaboote; };
+        modules = [
+          disko.nixosModules.disko
           impermanence.nixosModules.impermanence
+          lanzaboote.nixosModules.lanzaboote
+          ./tests/vm-host.nix
+        ];
+      };
+      hosts.incus-lab = nixpkgs.lib.nixosSystem {
+        inherit system;
+        specialArgs = { inherit lanzaboote; };
+        modules = [
+          disko.nixosModules.disko
+          impermanence.nixosModules.impermanence
+          lanzaboote.nixosModules.lanzaboote
           ./hosts/incus-lab
         ];
       };
@@ -36,7 +60,25 @@
       nixosConfigurations = hosts;
 
       formatter.${system} = pkgs.nixfmt;
-      packages.${system}.disko = disko.packages.${system}.disko;
+      packages.${system} = {
+        disko = disko.packages.${system}.disko;
+        inherit (pkgs) sbctl;
+        vm-disko = storageTest.config.system.build.diskoScript;
+        vm-system = vmHost.config.system.build.toplevel;
+        vm-uki = vmHost.config.system.build.uki;
+        vm-boot-tools = pkgs.symlinkJoin {
+          name = "vm-boot-tools";
+          paths = [
+            pkgs.sbctl
+            pkgs.sbsigntool
+            pkgs.openssl
+          ];
+        };
+        vm-efi-tools = pkgs.python3.withPackages (p: [
+          p.pefile
+          p.virt-firmware
+        ]);
+      };
 
       devShells.${system}.default = pkgs.mkShellNoCC {
         packages = with pkgs; [
@@ -48,6 +90,15 @@
       };
 
       checks.${system} = {
+        network-policy = import ./tests/network-policy.nix { inherit pkgs; };
+        incus-management = import ./tests/incus-management.nix { inherit pkgs; };
+        workflows = pkgs.runCommand "workflow-analysis" { nativeBuildInputs = [ pkgs.actionlint ]; } ''
+          actionlint ${self}/.github/workflows/*.yml
+          touch "$out"
+        '';
+        storage-layout =
+          assert import ./tests/storage-layout.nix { inherit (nixpkgs) lib; };
+          pkgs.runCommand "storage-layout" { } "touch $out";
         formatting = pkgs.runCommand "nix-formatting" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
           cd ${self}
           find . -name '*.nix' -type f -exec nixfmt --check {} +

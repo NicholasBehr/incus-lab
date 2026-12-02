@@ -1,0 +1,63 @@
+name: Propose dependency update
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 6 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
+      - name: Update and validate the locked inputs
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/update-source"
+          mkdir -p "$source_dir"
+          git archive HEAD | tar -x -C "$source_dir"
+          nix flake update --flake "path:$source_dir"
+          nix flake check "path:$source_dir" --no-update-lock-file --print-build-logs
+          cp "$source_dir/flake.lock" flake.lock
+      - name: Propose the verified update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git diff --quiet -- flake.lock && exit 0
+          gh auth setup-git
+          git switch -c automation/dependency-update
+          git config user.name 'Dependency update bot'
+          git config user.email 'dependency-update@users.noreply.github.com'
+          git add flake.lock
+          git commit -m 'Update pinned Nix dependencies'
+          # Refuse to overwrite someone else's update branch. Existing update
+          # PRs must be merged or closed/deleted before the next proposal.
+          git push origin HEAD:refs/heads/automation/dependency-update
+          cat > "$RUNNER_TEMP/pr-body.md" <<'EOF'
+          Updates the pinned Nix inputs. The candidate passed `nix flake check` before publication; PR CI must also pass.
+
+          Review upstream security and migration notes. This workflow does not deploy, reboot, change firmware trust, or receive Host/Prod signing keys. After merge, stage the reviewed commit on the host using the documented Secure Boot update procedure.
+          EOF
+          gh pr create --head automation/dependency-update --title 'Update pinned Nix dependencies' --body-file "$RUNNER_TEMP/pr-body.md"
+          # Explicit dispatch works with GITHUB_TOKEN and attaches check runs
+          # to the proposed commit without storing a separate bot credential.
+          gh workflow run ci.yml --ref automation/dependency-update
