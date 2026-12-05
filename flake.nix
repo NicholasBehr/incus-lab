@@ -38,6 +38,36 @@
       vmHost = hosts.incus-lab.extendModules {
         modules = [ ./tests/vm-host.nix ];
       };
+      t3Guest = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [
+          ./guests/t3
+          (
+            {
+              config,
+              lib,
+              pkgs,
+              modulesPath,
+              ...
+            }:
+            {
+              imports = [ (modulesPath + "/virtualisation/incus-virtual-machine.nix") ];
+              # The image installer copies the complete closure into an inner
+              # tmpfs VM; its 1 GiB default is too small for T3 and Codex.
+              system.build.qemuImage = lib.mkForce (
+                import (modulesPath + "/../lib/make-disk-image.nix") {
+                  inherit pkgs lib config;
+                  partitionTableType = "efi";
+                  format = "qcow2-compressed";
+                  copyChannel = false;
+                  memSize = 4096;
+                  additionalSpace = "4G";
+                }
+              );
+            }
+          )
+        ];
+      };
       hosts.incus-lab = nixpkgs.lib.nixosSystem {
         inherit system;
         specialArgs = { inherit lanzaboote; };
@@ -50,7 +80,9 @@
       };
     in
     {
-      nixosConfigurations = hosts;
+      nixosConfigurations = hosts // {
+        t3 = t3Guest;
+      };
 
       formatter.${system} = pkgs.nixfmt;
       packages.${system} = {
@@ -71,6 +103,11 @@
           p.pefile
           p.virt-firmware
         ]);
+        t3-vm = pkgs.runCommand "t3-incus-image" { } ''
+          mkdir -p "$out"
+          ln -s ${t3Guest.config.system.build.qemuImage}/*.qcow2 "$out/root.qcow2"
+          ln -s ${t3Guest.config.system.build.metadata}/tarball/*.tar.xz "$out/metadata.tar.xz"
+        '';
       };
 
       devShells.${system}.default = pkgs.mkShellNoCC {
@@ -83,6 +120,7 @@
       };
 
       checks.${system} = {
+        t3-vm = t3Guest.config.system.build.toplevel;
         network-policy = import ./tests/network-policy.nix { inherit pkgs; };
         incus-management = import ./tests/incus-management.nix { inherit pkgs; };
         workflows = pkgs.runCommand "workflow-analysis" { nativeBuildInputs = [ pkgs.actionlint ]; } ''
