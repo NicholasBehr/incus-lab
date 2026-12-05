@@ -31,6 +31,11 @@ QCOW2 from NixOS's `incus-virtual-machine` module. Import it with the matching
 Incus metadata tarball. Do not import an unverified download or use the host's
 `vm-disko` output for this guest.
 
+The `prod` default profile requires Secure Boot, while this candidate uses the
+upstream unsigned systemd-boot image. Production deployment needs a signed
+boot artifact and trusted-key enrollment before using that profile. Do not
+disable the profile's Secure Boot setting to promote this test artifact.
+
 The `test` project has a 6 GiB memory allocation budget. Set a candidate to
 2 CPUs and 4 GiB RAM, and ensure the rest of the project's stopped and running
 instances leave room. Create a dedicated 64 GiB **block** volume on `fast`:
@@ -102,3 +107,5 @@ The checked-in configuration and `test` project do not grant permission to
 deploy to `prod` or change the physical host. Live results should record the
 image revision, Incus project and instance, volume identity, observed checks,
 and any untested boundary.
+
+The first candidate's observations are in the [2026-12-05 test receipt](t3-vm-test-2026-12-05.md).
