@@ -45,8 +45,8 @@ in
             "restricted.devices.nic" = "managed";
             "restricted.devices.disk" = "managed";
             "restricted.containers.privilege" = "unprivileged";
-            "restricted.containers.nesting" = "block";
-            "restricted.virtual-machines.nesting" = "block";
+            "restricted.containers.nesting" = "allow";
+            "restricted.virtual-machines.nesting" = "allow";
           };
         })
         [

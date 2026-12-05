@@ -42,7 +42,7 @@ does not traverse the IP forwarding hook. Incus retains its own NAT and anti-spo
 rules. Firewall reloads replace only our tables, never flush Incus tables.
 
 The `prod` and `test` projects are restricted to managed NICs on `incusbr0`
-and managed disks. Privileged containers, low-level configuration and nesting are
+and managed disks. Privileged containers and low-level configuration are
 restricted by project policy. Default profiles enable MAC/IP anti-spoof filtering.
 Use project-restricted client credentials; an unrestricted Incus administrator
 can change host networking and is effectively a host administrator. Do not attach

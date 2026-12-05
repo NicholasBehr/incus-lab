@@ -11,9 +11,9 @@ restricted to its project.
 
 Both default profiles provide 2 CPUs, 2 GiB RAM and a 32 GiB root disk on `fast`.
 Override these per instance when a workload needs more. CPU pinning is not used.
-Both profiles explicitly disable nesting. Incus enables nesting by default for
-VMs, while these restricted projects block it; without the profile setting,
-even an ordinary VM launch is rejected.
+Both projects permit nesting, but both default profiles explicitly disable it.
+Set `security.nesting=true` on an individual instance only when it needs nested
+containers or KVM. This is required for a VM used as a NixOS image builder.
 
 | Project | Memory budget | CPU allocation budget | `fast` budget | `bulk` budget |
 | --- | --- | --- | --- | --- |
