@@ -11,6 +11,9 @@ restricted to its project.
 
 Both default profiles provide 2 CPUs, 2 GiB RAM and a 32 GiB root disk on `fast`.
 Override these per instance when a workload needs more. CPU pinning is not used.
+Both profiles explicitly disable nesting. Incus enables nesting by default for
+VMs, while these restricted projects block it; without the profile setting,
+even an ordinary VM launch is rejected.
 
 | Project | Memory budget | CPU allocation budget | `fast` budget | `bulk` budget |
 | --- | --- | --- | --- | --- |
@@ -51,6 +54,33 @@ deletes it. Persistent test environments can omit `--ephemeral`:
 ```sh
 incus launch images:debian/13 scratch --project test --ephemeral
 ```
+
+For agents on a Mac, use a separate client certificate restricted on the server
+to the `test` project. Issue a token on the host:
+
+```sh
+sudo incus config trust add mac-agents --restricted --projects test
+```
+
+On the Mac, generate a dedicated certificate, then add the remote using the
+full tailnet URL **including port 443**. Enter the token at the prompt, not in
+the command line:
+
+```sh
+(umask 077; incus remote generate-certificate \
+  --tls-cert ~/.config/incus/agent-test.crt \
+  --tls-key ~/.config/incus/agent-test.key)
+incus remote add lab-test https://incus-lab.<tailnet>.ts.net:443 \
+  --project test \
+  --tls-cert ~/.config/incus/agent-test.crt \
+  --tls-key ~/.config/incus/agent-test.key
+```
+
+The Incus CLI otherwise assumes port 8443, which the tailnet policy blocks.
+`--project test` selects the default project but does not restrict access; the
+server-side certificate restriction does. Keep the local default remote
+unchanged and use `lab-test:` in agent commands. Verify the client sees only
+`test` and receives a permission error when reading `prod`.
 
 Snapshots and copies on `bulk` remain on the same host. Production needs an
 independent backup destination and a restore procedure; no external backup job is

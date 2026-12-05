@@ -60,6 +60,7 @@ in
           name = "default";
           config = {
             "security.secureboot" = if project == "prod" then "true" else "false";
+            "security.nesting" = "false";
             "limits.cpu" = "2";
             "limits.memory" = "2GiB";
             "snapshots.schedule" = if project == "prod" then "@daily" else "";
