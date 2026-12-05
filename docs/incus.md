@@ -82,6 +82,22 @@ server-side certificate restriction does. Keep the local default remote
 unchanged and use `lab-test:` in agent commands. Verify the client sees only
 `test` and receives a permission error when reading `prod`.
 
+For an end-to-end agent smoke test, launch a disposable VM, run a command in
+it, and stop it. Stopping an ephemeral VM removes it:
+
+```sh
+incus project list lab-test:
+incus project show lab-test:prod # Expected: permission denied
+incus launch images:debian/13 lab-test:agent-smoke --vm --ephemeral
+incus exec lab-test:agent-smoke -- uname -s
+incus stop lab-test:agent-smoke
+incus list lab-test: # Expected: empty
+```
+
+An agent running in a restricted shell may need network permission to reach
+the tailnet. That shell permission is separate from the Incus project
+restriction.
+
 Snapshots and copies on `bulk` remain on the same host. Production needs an
 independent backup destination and a restore procedure; no external backup job is
 configured here because its destination and credentials are not yet defined.
