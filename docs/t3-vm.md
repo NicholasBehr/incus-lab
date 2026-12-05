@@ -3,8 +3,8 @@
 `nixosConfigurations.t3` is a dedicated NixOS VM for T3 Code. It does not
 alter the Incus host configuration. The root image is replaceable; a separate
 block volume on `fast`, mounted at `/persist`, holds Tailscale identity, T3
-pairing and conversations, Codex credentials, and workspaces. Replacing the
-root disk must never recreate or attach the same state volume to two running
+pairing and conversations, Codex and Incus client credentials, and workspaces.
+Replacing the root disk must never recreate or attach the same state volume to two running
 VMs. A reboot does **not** reset the root; disposability is achieved by
 replacing the VM from the reviewed image.
 The service account has fixed UID 996 and GID 994 so it retains ownership of
@@ -12,8 +12,10 @@ the bind-mounted home across root replacements.
 
 The service runs as `t3code`, listens only on `127.0.0.1:3773`, and is exposed
 through tailnet-only Tailscale Serve on 443. Public Funnel, LAN listening,
-OpenSSH and T3 Connect are disabled. The guest firewall opens Tailscale's UDP
-transport port and TCP 443 only on `tailscale0`. Pairing and the Codex login are
+OpenSSH and T3 Connect are disabled. The guest includes an Incus CLI and an
+`incus-test-deploy` Codex skill under `/etc/codex/skills`; both rotate with the
+root image. The guest firewall opens Tailscale's UDP transport port and TCP
+443 only on `tailscale0`. Pairing and the Codex login are
 interactive operator steps.
 The T3 policy limits sessions to the native Codex provider and at most Auto
 permission mode. This is one credential-bearing account: all paired clients
@@ -89,7 +91,36 @@ tailscale funnel status
 The last command must show no Funnel. Create a short-lived pairing link as
 `t3code` in a private interactive session; do not log its output. Authenticate
 Codex under the same account. Do not grant that account access to the host
-Incus API or socket.
+Incus socket.
+
+For each new T3 state volume, enroll a dedicated Incus client certificate. On
+the host, create a one-time trust token restricted to `test`:
+
+```sh
+sudo incus config trust add <unique-t3-client-name> --restricted --projects test
+```
+
+After attaching the persistent volume and booting the new T3 instance, run
+the image-provided helper as `t3code` in a private terminal and finish the
+fingerprint and token prompts:
+
+```sh
+incus exec <t3-instance> --project test -- sh -c \
+  'PATH=/run/current-system/sw/bin:$PATH; setpriv --reuid=t3code --regid=t3code --clear-groups env HOME=/var/lib/t3code t3-incus-enroll'
+```
+
+The helper places the Incus CLI config and key in the persistent home, sets
+`lab-test` to the host's tailnet HTTPS address on port 443, and confirms that
+`prod` is denied. The operator must verify on the host that the new trusted
+certificate has `restricted: true` and `projects: [test]`. Neither the token
+nor key belongs in the image, Nix store, logs, or repository. On certificate
+rotation, revoke the old trust entry on the host and replace the persisted
+Incus client config; replacing the root image alone leaves the credential in
+place. An existing state volume retains its enrollment across root changes.
+Codex's workspace sandbox blocks network calls by default. A T3 agent using
+the deployment skill may request approval for its Incus command; review and
+approve the specific test-project operation in T3 rather than broadening the
+guest's default network access.
 
 Acceptance checks from the actual VM and an authorized client:
 
@@ -101,6 +132,8 @@ Acceptance checks from the actual VM and an authorized client:
    unpaired client cannot create an authenticated T3 session.
 3. Make an expendable workspace and complete a real Codex turn. Confirm the
    workspace and conversation survive T3 restart and VM reboot.
+   Verify the Incus skill is visible to Codex and that its restricted client
+   can create and clean up a disposable VM in `test` while `prod` is denied.
 4. Stop the VM, detach the volume, launch a fresh root from the same reviewed
    image, attach the volume exclusively, and verify state survives replacement.
    Keep the old root stopped until the replacement is accepted.

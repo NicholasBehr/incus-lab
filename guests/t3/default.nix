@@ -6,6 +6,16 @@
 }:
 let
   t3 = pkgs.callPackage ../../pkgs/t3-headless.nix { };
+  incusEnroll = pkgs.writeShellApplication {
+    name = "t3-incus-enroll";
+    runtimeInputs = [
+      pkgs.incus
+      pkgs.coreutils
+      pkgs.util-linux
+      pkgs.gnugrep
+    ];
+    text = builtins.readFile ./incus-enroll.sh;
+  };
   home = "/var/lib/t3code";
 in
 {
@@ -96,6 +106,7 @@ in
       ];
       path = [
         codex
+        pkgs.incus
         pkgs.git
         pkgs.bashInteractive
       ];
@@ -149,8 +160,15 @@ in
     systemPackages = [
       t3
       pkgs.git
+      pkgs.incus
+      incusEnroll
       codex
     ];
+    etc."codex/skills/incus-test-deploy/SKILL.md" = {
+      source = ./skills/incus-test-deploy/SKILL.md;
+      # Codex does not discover this admin skill through NixOS's /etc symlink.
+      mode = "0444";
+    };
     etc."t3code/policy.json".text = builtins.toJSON {
       schemaVersion = 1;
       organization = "T3 lab";
