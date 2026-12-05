@@ -1,4 +1,9 @@
-{ pkgs, lib, ... }:
+{
+  pkgs,
+  lib,
+  codex,
+  ...
+}:
 let
   t3 = pkgs.callPackage ../../pkgs/t3-headless.nix { };
   home = "/var/lib/t3code";
@@ -66,6 +71,9 @@ in
       description = "Check and prepare persistent T3 state";
       requires = [ "persist.mount" ];
       after = [ "persist.mount" ];
+      # The bind mount belongs to local-fs.target; prepare its source before
+      # basic.target so systemd does not break the mount's ordering cycle.
+      unitConfig.DefaultDependencies = false;
       serviceConfig.Type = "oneshot";
       serviceConfig.RemainAfterExit = true;
       path = [ pkgs.coreutils ];
@@ -87,7 +95,7 @@ in
         "tailscaled.service"
       ];
       path = [
-        pkgs.codex
+        codex
         pkgs.git
         pkgs.bashInteractive
       ];
@@ -141,7 +149,7 @@ in
     systemPackages = [
       t3
       pkgs.git
-      pkgs.codex
+      codex
     ];
     etc."t3code/policy.json".text = builtins.toJSON {
       schemaVersion = 1;
@@ -154,7 +162,7 @@ in
         maxRuntimeMode = "auto";
         providers.allowedDrivers = [ "codex" ];
         providers.instances.codex = {
-          binaryPath = lib.getExe pkgs.codex;
+          binaryPath = lib.getExe codex;
           locked = true;
         };
         updates.mode = "off";

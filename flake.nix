@@ -3,6 +3,8 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    # T3 v0.1.13 requires Codex >= 0.159; the OS pin ships 0.146.
+    codexPkgs.url = "github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c";
     lanzaboote = {
       url = "github:nix-community/lanzaboote/v1.2.0";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -21,6 +23,7 @@
     {
       self,
       nixpkgs,
+      codexPkgs,
       lanzaboote,
       disko,
       impermanence,
@@ -40,6 +43,7 @@
       };
       t3Guest = nixpkgs.lib.nixosSystem {
         inherit system;
+        specialArgs.codex = codexPkgs.legacyPackages.${system}.codex;
         modules = [
           ./guests/t3
           (

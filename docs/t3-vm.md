@@ -30,6 +30,8 @@ The image output is the Incus VM
 QCOW2 from NixOS's `incus-virtual-machine` module. Import it with the matching
 Incus metadata tarball. Do not import an unverified download or use the host's
 `vm-disko` output for this guest.
+T3 v0.1.13 requires Codex 0.159 or newer, so the guest pins Codex 0.172.0
+from a separate Nixpkgs input while the host keeps its existing OS pin.
 
 The `prod` default profile requires Secure Boot, while this candidate uses the
 upstream unsigned systemd-boot image. Production deployment needs a signed
