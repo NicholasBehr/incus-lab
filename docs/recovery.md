@@ -17,6 +17,17 @@ ESP and reinstall boot files. Never rerun Disko's fresh-install destructive mode
 to repair an existing pool. Avoid pool feature upgrades that old recovery media
 or boot generations cannot import.
 
+The four NVMe ESPs were boot-tested individually under Secure Boot. With the
+NVMe holding `/boot3` absent, firmware fell back to `/boot`, the `fast` pool
+imported degraded and the host started normally. After shutting down and
+reinserting that same drive in its original slot, ZFS automatically resilvered
+it and the firmware recreated its boot entry with a new number. Check the
+partition UUID rather than relying on an old EFI boot entry number. For a
+temporarily removed drive that rejoins, inspect SMART and `zpool status -v`,
+then run `zpool scrub fast` and wait for completion. Only after a clean scrub
+and no hardware fault should `zpool clear fast` reset historical error counters.
+Do not use this reinsert procedure for a failed or replaced disk.
+
 For total loss, reinstall from Git, create a new administrator password, enroll
 Tailscale again, remove the old node, issue a new certificate and re-enroll Incus
 clients. Recreate guest definitions and restore their in-guest backups. The MVP
