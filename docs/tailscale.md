@@ -1,37 +1,101 @@
 # Tailnet policy
 
-Merge this fragment into the tailnet's existing policy; replace the example identity:
+The replacement lab uses groups for people and tags for device roles. The
+current host has `tag:incus-host`. Future T3 Code environments use `tag:t3`;
+future user-facing services use `tag:app`. T3's [linked environments](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md#link-another-environment)
+connect to each other's HTTPS address. With Tailscale Serve on 443, only TCP
+443 is required between T3 nodes. Links are one-way unless explicitly linked
+back; the same-tag grant below allows either direction once linked. T3 also
+uses the Incus API through this host's private HTTPS address on TCP 443.
 
-```json
+The target policy is below. Add the new `tag:incus-host` access before enrolling
+the host. Retain old lab rules until their devices are retired, then remove the
+obsolete grants, tags and tests. Grants are additive; an old broad grant can
+still permit traffic absent from this target policy.
+
+```hujson
 {
   "groups": {
-    "group:lab-admins": ["replace-with-your-admin@example.com"]
+    "group:infra-admins": ["NicholasBehr@github"],
+    "group:users": ["NicholasBehr@github"]
   },
   "tagOwners": {
-    "tag:incus-host": ["group:lab-admins"]
+    "tag:incus-host": ["group:infra-admins"],
+    "tag:t3": ["group:infra-admins"],
+    "tag:app": ["group:infra-admins"]
   },
+  "acls": [],
   "grants": [
     {
-      "src": ["group:lab-admins"],
+      "src": ["group:infra-admins"],
       "dst": ["tag:incus-host"],
       "ip": ["tcp:22", "tcp:443"]
+    },
+    {
+      "src": ["group:infra-admins"],
+      "dst": ["tag:t3"],
+      "ip": ["tcp:443"]
+    },
+    {
+      "src": ["group:users"],
+      "dst": ["tag:app"],
+      "ip": ["tcp:443"]
+    },
+    {
+      "src": ["tag:t3"],
+      "dst": ["tag:t3", "tag:incus-host"],
+      "ip": ["tcp:443"]
     }
   ],
   "ssh": [
     {
       "action": "check",
-      "src": ["group:lab-admins"],
+      "src": ["group:infra-admins"],
       "dst": ["tag:incus-host"],
       "users": ["admin"]
+    }
+  ],
+  "tests": [
+    {
+      "src": "NicholasBehr@github",
+      "proto": "tcp",
+      "accept": ["tag:incus-host:22", "tag:incus-host:443", "tag:t3:443", "tag:app:443"],
+      "deny": ["tag:incus-host:8443", "tag:app:22"]
+    },
+    {
+      "src": "tag:t3",
+      "proto": "tcp",
+      "accept": ["tag:t3:443", "tag:incus-host:443"],
+      "deny": ["tag:t3:22", "tag:incus-host:22", "tag:app:443"]
+    },
+    {
+      "src": "tag:app",
+      "proto": "tcp",
+      "deny": ["tag:app:443", "tag:t3:443", "tag:incus-host:22"]
+    }
+  ],
+  "sshTests": [
+    {
+      "src": "NicholasBehr@github",
+      "dst": ["tag:incus-host"],
+      "check": ["admin"],
+      "deny": ["root"]
     }
   ]
 }
 ```
 
-Remove/limit existing broad allow rules that also match this host. Grants are
-additive: a narrow grant does not override allow-all. Test permitted and denied
-identities in the Tailscale policy editor. SSH check mode requires reauthentication;
-sudo separately needs the local administrator password.
+`tag:t3` belongs only on T3 nodes. No grant permits other service tags to
+initiate connections to each other. The future `group:users` to `tag:app` grant
+permits user HTTPS access without granting app-to-app traffic. Keep T3's web UI
+operator-only: its sessions share one service account and credentials. If a new
+service needs a peer, add a specific role-to-role grant and tests rather than
+adding it to `tag:t3`. The Incus API separately requires a project-restricted
+client certificate; tailnet reachability alone is not authorization.
+
+Test the target policy in the Tailscale editor before saving it. SSH check mode
+requires reauthentication; sudo separately needs the local administrator
+password.
 
 Enroll interactively, assign the tag and check node key expiry explicitly.
 Adding a tag after enrollment does not necessarily disable expiry. Persisted
