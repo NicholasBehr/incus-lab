@@ -111,3 +111,7 @@ pool topology or dataset names. Verify device paths before running Disko: it
 will erase the supplied disks.
 
 See [VM testing](docs/vm-testing.md) for the disposable storage test and its limits.
+
+The standalone [T3 VM candidate](docs/t3-vm.md) has a replaceable root image and
+an exclusively attached `/persist` block volume on `fast`. It is built and
+tested separately from the Incus host configuration.

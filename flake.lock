@@ -1,5 +1,21 @@
 {
   "nodes": {
+    "codexPkgs": {
+      "locked": {
+        "lastModified": 1796087880,
+        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+        "type": "github"
+      }
+    },
     "crane": {
       "locked": {
         "lastModified": 1789760033,
@@ -157,6 +173,7 @@
     },
     "root": {
       "inputs": {
+        "codexPkgs": "codexPkgs",
         "disko": "disko",
         "impermanence": "impermanence",
         "lanzaboote": "lanzaboote",
