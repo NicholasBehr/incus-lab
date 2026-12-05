@@ -14,10 +14,10 @@ separately from the host key hierarchy. Disposable test VMs use temporary test
 keys generated for each test; those keys do not need a long-term backup.
 
 The host key bundle lives in `/persist/secureboot` and must not enter Git, the
-Nix store, build artifacts or CI logs. Maintain a protected offline backup of
-all PK, KEK and db private keys, certificates and the sbctl GUID; 1Password can
-store a protected backup, subject to your account's recovery policy. Routine
-host signing needs access to the db private key. Keep enrollment keys protected
+Nix store, build artifacts or CI logs. Back up all PK, KEK and db private keys,
+certificates and the sbctl GUID in a protected 1Password attachment; recovery
+then depends on access to that account. Routine host signing needs access to
+the db private key. Keep enrollment keys protected
 and do not put host keys in CI. Back up the public certificates and record their
 fingerprints and the recovery procedure separately. Test recovery before relying
 on the backup. This host has no disk encryption: someone who can read its disks
@@ -52,8 +52,36 @@ boot chain and its backups have been verified, use the machine's UEFI setup and
 sbctl enrollment procedure to enroll the host public keys and enable Secure
 Boot. Preserve vendor keys required for firmware and Option ROMs, and retain
 and update the dbx revocation database. These firmware-specific steps must be
-performed at the physical machine with recovery media available. Verify
-`bootctl status` reports Secure Boot enabled and `sbctl verify` reports the
+performed at the physical machine with recovery media available.
+
+On the ASRock Rack W680D4U-2L2T/G5, go to Security → Secure Boot → Key
+Management and delete **Platform Key (PK) only**. Save and reboot. Do not use
+“Clear Secure Boot keys”: that firmware action also clears dbx. Check that
+`sbctl status` shows Setup Mode enabled and that dbx is still populated, then
+enroll the persistent host keys:
+
+```sh
+sudo sbctl enroll-keys --microsoft --firmware-builtin
+```
+
+If sbctl reports that KEK and db are immutable, remove the Linux efivarfs
+write-protection flag on those two variables only, then retry enrollment:
+
+```sh
+sudo nix shell nixpkgs#e2fsprogs -c chattr -i \
+  /sys/firmware/efi/efivars/KEK-* /sys/firmware/efi/efivars/db-*
+sudo sbctl enroll-keys --microsoft --firmware-builtin
+```
+
+Leave dbx untouched. Confirm that the PK variable exists and dbx remains
+populated. Setup Mode may still read enabled until a reboot. Once it reads
+disabled, return to firmware setup and set Secure Boot to Enabled. Keep Secure
+Boot Mode on Custom and Factory Key Provision disabled; do not reinstall
+factory keys. Save and reboot. Verify `sbctl status` shows Secure Boot enabled,
+and `stat -c '%s %n' /sys/firmware/efi/efivars/dbx-*` still reports a populated
+revocation list.
+
+Verify `bootctl status` reports Secure Boot enabled and `sbctl verify` reports the
 boot artifacts signed. The upstream guide explains which `kernel-*.efi` files
 are expected to appear unsigned. To check each signed fallback loader, run:
 

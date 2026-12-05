@@ -107,10 +107,17 @@ name, stages files in a root-only runtime directory, and updates Incus only when
 the certificate changes. Failed issuance leaves the installed certificate intact.
 Do not enable Funnel or replace raw TCP forwarding with HTTPS termination.
 
-Use `https://incus-lab.<tailnet>.ts.net/ui/`. Enroll each Incus client separately;
-the server certificate does not grant client access. Create a trust token locally
-with `sudo incus config trust add <client-name>`. Explicitly specify the full
-external HTTPS address during client enrollment if discovery contains loopback.
+Use `https://incus-lab.<tailnet>.ts.net/ui/`, including the full hostname. The
+short MagicDNS name does not match the HTTPS certificate. Enroll each Incus
+client separately; the server certificate does not grant client access. For a
+new browser certificate, use the UI's Generate flow, download its `.crt` and
+`.pfx`, copy only the public `.crt` to the host, and run
+`sudo incus config trust add-certificate /path/to/incus-ui.crt`. Import the
+private `.pfx` into the browser and restart it before opening the full URL.
+For a client that already has a certificate, create a trust token locally with
+`sudo incus config trust add <client-name>`. Explicitly specify the full
+external HTTPS address during CLI client enrollment if discovery contains
+loopback.
 Use project-restricted credentials for `prod` and `test`; reserve unrestricted
 Incus administrator credentials for host administration.
 
