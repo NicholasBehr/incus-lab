@@ -1,5 +1,8 @@
 # Set host-wide Nix, administrator account, and journal policy.
+{ pkgs, ... }:
 {
+  environment.systemPackages = [ pkgs.git ];
+
   nix.settings = {
     experimental-features = [
       "nix-command"

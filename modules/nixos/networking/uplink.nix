@@ -11,6 +11,8 @@
   };
   systemd.network = {
     enable = true;
+    # Several physical ports may be unplugged; one routable uplink is enough.
+    wait-online.anyInterface = true;
     networks."10-uplink" = {
       matchConfig.Type = "ether";
       matchConfig.Kind = "!bridge !veth !tun !tap !dummy";

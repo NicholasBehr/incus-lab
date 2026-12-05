@@ -24,6 +24,13 @@ zfs list -t snapshot fast/host/root@blank
 findmnt -R /mnt
 ```
 
+If Nix reports `unknown object format 'sha256'` while reading a local Git
+checkout, use an explicit path flake reference instead of `.`. For example,
+from a checkout at `/tmp/incus-lab`, use `path:/tmp/incus-lab#disko` for
+`nix run` and `path:/tmp/incus-lab#incus-lab` for both Disko's `--flake`
+argument and `nixos-install --flake`. This avoids Nix's Git reader; it does
+not change the selected configuration.
+
 Prepare the Secure Boot key bundle under `/mnt/persist/secureboot` using the
 procedure in `secure-boot.md` before `nixos-install`. All four ESPs must be
 mounted or the bootloader install will fail closed.
@@ -41,6 +48,38 @@ nixos-install --flake .#incus-lab --no-root-passwd
 Root's password is locked. `admin` can log in locally and use password-protected
 sudo. The hash file must exist before installation, or admin may be locked out.
 The administrator home is persistent. Other state survives only where declared.
+
+Before the first reboot, check that `nixos-install` finished successfully,
+all four ESPs contain `EFI/BOOT/BOOTX64.EFI`, and both pools are healthy. Then
+unmount the target and cleanly export the pools from the installer:
+
+```sh
+ls /mnt/boot*/EFI/BOOT/BOOTX64.EFI
+zpool status -x
+umount -R /mnt
+zpool export bulk
+zpool export fast
+reboot
+```
+
+If an unmount or export fails, inspect the mounts and resolve the busy target
+before rebooting; do not use `zpool export -f`. If the first boot instead fails
+at `Import ZFS pool 'fast'`, boot the installer again. In the observed case,
+both pools were online and could be imported without `-f`; importing them
+without mounting datasets and then exporting them cleanly allowed the next boot:
+
+```sh
+zpool import
+zpool import -N fast
+zpool import -N bulk
+zpool status -x
+zpool export bulk
+zpool export fast
+reboot
+```
+
+Check the import output before proceeding. This recovery applies when both
+pools are available and healthy; investigate device or pool errors separately.
 
 ## Enrollment
 
