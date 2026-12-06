@@ -1,7 +1,7 @@
 { lib, pkgs, ... }:
 let
   # Match the same physical disks used by Disko, independent of /dev/sdX order.
-  hddIds = (import ./disk-inventory.nix).hddIds;
+  inherit (import ./disk-inventory.nix) hddIds;
   serials = map (id: lib.removePrefix "/dev/disk/by-id/ata-" id) hddIds;
 in
 {
