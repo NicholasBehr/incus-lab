@@ -1,7 +1,7 @@
 {
   imports = [
     ./hardware-configuration.nix
-    ./disk-config.nix
+    (import ../../modules/nixos/storage/zfs-layout.nix (import ./disk-inventory.nix))
     ./hdd-spindown.nix
     ./zfs.nix
     ./boot.nix
