@@ -13,7 +13,7 @@ See [Incus defaults](docs/incus.md) for resource budgets and workload lifecycle.
 | --- | --- |
 | `flake.nix` and `flake.lock` | Define the host, VM build outputs, checks and development shell, and pin their inputs. |
 | `hosts/incus-lab/default.nix` | Select modules for this machine and set its hostname, timezone, ZFS host ID and NixOS state version. |
-| `hosts/incus-lab/{hardware-configuration,boot,disk-config,zfs}.nix` | Describe physical hardware, signed boot, the physical disk inventory, and ZFS import, scrub and root rollback. |
+| `hosts/incus-lab/{hardware-configuration,boot,disk-inventory,disk-config,hdd-spindown,zfs}.nix` | Describe physical hardware, signed boot, the physical disk inventory, HDD standby timer, and ZFS import, scrub and root rollback. |
 | `hosts/incus-lab/{incus,network}.nix` | Select Incus pools, project budgets and profiles, and declare local network prefixes. |
 | `modules/nixos/{base,persistence}.nix` | Configure host accounts, logging, early mounts and persistent OS state. |
 | `modules/nixos/{incus,tailscale,incus-tailscale}.nix` | Configure each daemon and its persistent state, then connect the Incus API to the tailnet. |
@@ -51,6 +51,10 @@ See [Secure Boot](docs/secure-boot.md) before installing or migrating.
 Disko provisions the seven by-id devices in `disk-config.nix`. `fast` contains
 two mirrored NVMe vdevs; `bulk` is three HDDs in RAIDZ1. Each NVMe has an
 independent 2 GiB FAT ESP with signed bootloader, kernel and initrd copies.
+The three bulk HDDs get a 15 minute ATA standby timer through udev rules matched
+by serial number. The timer is reapplied when a disk appears; actual spindown
+depends on whether ZFS and guests leave the pool idle. See
+[HDD spindown](docs/hdd-spindown.md) for physical-host verification.
 
 `fast/host/root` rolls back to `@blank` in initrd on every boot. `/nix` and
 `/persist` survive. Incus owns `fast/incus` and `bulk/incus`; its database is
@@ -103,7 +107,7 @@ Keep any on-host checkout under `/persist`, since `/etc/nixos` is disposable.
 Reboot when required; five boot generations are retained by Lanzaboote. Store garbage
 collection is manual for the MVP.
 
-The disk inventory is defined in `hosts/incus-lab/disk-config.nix`, separate
+The disk inventory is defined in `hosts/incus-lab/disk-inventory.nix`, separate
 from the shared `modules/nixos/storage/zfs-layout.nix`. The layout requires
 four distinct fast disks and three distinct bulk disks and accepts an optional
 ESP size for test environments. Changing the inventory does not change the

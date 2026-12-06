@@ -2,6 +2,7 @@
   imports = [
     ./hardware-configuration.nix
     ./disk-config.nix
+    ./hdd-spindown.nix
     ./zfs.nix
     ./boot.nix
     ./incus.nix
