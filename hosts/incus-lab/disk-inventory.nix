@@ -1,5 +1,4 @@
-# Physical inventory only. The layout is shared with the VM test configuration.
-import ../../modules/nixos/storage/zfs-layout.nix {
+{
   nvmeIds = [
     "/dev/disk/by-id/nvme-CT2000P3PSSD8_2339E8794C2C"
     "/dev/disk/by-id/nvme-CT2000P3PSSD8_2414E8A3D454"

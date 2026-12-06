@@ -14,7 +14,7 @@ let
     })
       { inherit lib; };
   disks = config.disko.devices.disk;
-  production = (import ../hosts/incus-lab/disk-config.nix) { inherit lib; };
+  production = (layout (import ../hosts/incus-lab/disk-inventory.nix)) { inherit lib; };
   pools = config.disko.devices.zpool;
   rejects =
     args: !(builtins.tryEval (builtins.deepSeq ((layout args) { inherit lib; }) true)).success;
