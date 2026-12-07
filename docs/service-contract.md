@@ -54,7 +54,17 @@ deletes it, so it is not a candidate for `incus rebuild`.
    to persistence, such as `/var/lib/app` to `/persist/state/app` and
    `/var/lib/tailscale` to `/persist/tailscale`. Start applications only after
    validating the actual mount source, filesystem type, and expected volume
-   identity. A bare directory at `/persist` is not sufficient.
+   identity. A bare directory at `/persist` is not sufficient. The reusable
+   `modules/nixos/guest-persistence.nix` module makes application units depend
+   on a mount guard. Set its project, service name, instance type, optional
+   secondary volume, and application unit names. Provision each volume with
+   a `.incus-service-volume` file containing
+   `PROJECT:SERVICE:ROLE:SERVICE-ROLE`, for example
+   `prod:immich:persist:immich-persist`. The guard checks the exact mount point,
+   marker, and VirtioFS filesystem type for VMs on each application start.
+   The marker catches accidental misattachment; it is not an authentication
+   mechanism. Host lifecycle tooling must also verify Incus device source,
+   pool, volume type, and exclusivity before starting or rebuilding a service.
 5. Configure tailscaled inside the guest with state on `/persist`. Bind the
    application to the tailnet interface or enforce guest firewall rules that
    deny LAN and public ingress. Keep the existing controlled egress network.
@@ -83,8 +93,8 @@ Use `incus rebuild` as the normal root-rotation mechanism. It replaces the root
 and retains the instance's Incus configuration. Stop the instance gracefully
 first; never use `--force` to obtain an upgrade stop. A disposable test service
 is recreated instead of rebuilt. Keep the same independent production custom
-volumes attached, then
-verify their actual identities and mount paths before application startup.
+volumes attached, then verify their actual identities and mount paths before
+application startup.
 
 Incus permits rebuild only when the instance has **no instance snapshots**.
 The default profiles do not schedule instance snapshots. A service MUST NOT
@@ -180,7 +190,7 @@ planned for a later implementation stage and has not yet been implemented.
 
 ## Current implementation state
 
-This document defines the contract for future services. The repository does not
-yet provision a reference container or VM, enforce guest mount guards, or run
-the production backup service. Do not treat these instructions as evidence of
-successful production validation.
+This document defines the contract for future services. The repository has a
+reusable NixOS guest mount guard but does not yet provision a reference
+container or VM or run the production backup service. Do not treat these
+instructions as evidence of successful production validation.

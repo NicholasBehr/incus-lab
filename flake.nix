@@ -115,6 +115,7 @@
         });
         network-policy = import ./tests/network-policy.nix { inherit pkgs; };
         incus-management = import ./tests/incus-management.nix { inherit pkgs; };
+        guest-persistence = import ./tests/guest-persistence.nix { inherit pkgs; };
         workflows = pkgs.runCommand "workflow-analysis" { nativeBuildInputs = [ pkgs.actionlint ]; } ''
           actionlint ${self}/.github/workflows/*.yml
           touch "$out"
@@ -140,6 +141,7 @@
         '';
         shellcheck = pkgs.runCommand "shell-analysis" { nativeBuildInputs = [ pkgs.shellcheck ]; } ''
           shellcheck --shell=bash ${./modules/nixos/scripts/incus-tailscale.sh}
+          shellcheck --shell=bash ${./modules/nixos/scripts/check-service-mount.sh}
           shellcheck --shell=bash ${./tests/incus-backup-plan.sh}
           touch "$out"
         '';
