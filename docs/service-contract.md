@@ -96,9 +96,11 @@ snapshot scheduling disabled, and remove legacy instance snapshots through an
 explicit operator migration. Verify the resulting expanded configuration does
 not schedule instance snapshots. Do not use instance-root snapshots as the
 pre-upgrade recovery point. Independent custom-volume snapshots remain usable
-because they are separate from instance snapshots. Until this migration is
-complete, rebuild is unavailable for that service; defer the upgrade or plan
-an explicitly reviewed alternative rather than silently clearing snapshots.
+because they are separate from instance snapshots and do not block rebuild.
+Disabling the instance schedule prevents new instance snapshots but does not
+remove any already present. Until that migration is complete, rebuild is
+unavailable for that service; defer the upgrade or plan an explicitly reviewed
+alternative rather than silently clearing snapshots.
 
 ### Upgrade procedure
 
