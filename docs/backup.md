@@ -64,16 +64,16 @@ Local tests initialize disposable encrypted Borg repositories, extract both
 volumes, verify exclusions, and exercise that retry path. The runtime does not
 yet prepare this staging directory or call the archive step automatically.
 
-A disposable Debian VM in the outer `test` project was used as a synthetic
-Incus host. It ran nested Incus with file-backed `fast` and `bulk` ZFS pools
-and a synthetic inner `prod` project. The host-local Rust backend captured
-both volumes of a container and a VirtioFS VM. The test mounted the resulting
-Incus ZFS snapshots read-only, used the Rust Borg step to create encrypted
-archives, extracted them, and restored data into fresh Incus volumes and
-guests. For the VM exercise, the original VM and volumes were deleted after
-the archive was verified, and `/persist-data` was restored from `bulk` onto
-`fast`. Both restored markers were read from the new VM. This lab used only
-synthetic credentials and has not exercised Borg over SSH.
+A disposable VM in the outer `test` project now runs this repository's NixOS
+`backup-lab` host configuration. It uses loop backed `fast` and `bulk` ZFS
+pools on an ext4 VM disk and a synthetic inner `prod` project. The host-local
+Rust backend captured both volumes of a container and a VirtioFS VM. The test
+mounted the resulting ZFS snapshots read only, created encrypted Borg
+archives, and restored data into fresh Incus volumes and guests. For the VM
+exercise, the original synthetic VM and volumes were deleted after the archive
+was verified, and `/persist-data` was restored from `bulk` onto `fast`. Both
+restored markers were read from the new VM. This lab used only synthetic
+credentials and has not exercised Borg over SSH.
 See [backup-testing.md](backup-testing.md) for the disposable host-lab procedure.
 
 ## Read-only plan
