@@ -4,6 +4,15 @@ The repository currently provides a read-only `incus-backup plan` command. It
 does **not** create backups, stop instances, snapshot volumes, contact BorgBase,
 or install a systemd timer. Do not rely on it as protection for production data.
 
+The intended runner is a host-local, unattended systemd oneshot triggered by a
+timer. Each run covers all eligible `prod` services. Host `/persist`, host root,
+and `/nix` are excluded. The schedule and credentials belong to the host service,
+not to an agent token.
+Host recovery therefore follows the Git-based rebuild procedure in
+`recovery.md`. Secure Boot material and Borg recovery credentials need their
+separate off-host recovery copies; new host and tailnet identities can be
+enrolled during reconstruction.
+
 The Rust library now includes a recovery journal store. It uses an exclusive
 filesystem lock, creates journals before side effects, synchronizes each
 temporary file and directory, and atomically replaces phase records. Journal

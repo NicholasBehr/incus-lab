@@ -75,7 +75,9 @@ incus launch images:debian/13 scratch --project test --ephemeral
 ```
 
 For agents on a Mac, use a separate client certificate restricted on the server
-to the `test` project. Issue a token on the host:
+to the `test` project. Agents do not need production read access. Production
+inspection and image promotion are manual operator actions; the unattended
+backup runner uses the host's local Incus socket. Issue a token on the host:
 
 ```sh
 sudo incus config trust add mac-agents --restricted --projects test

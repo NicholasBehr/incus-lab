@@ -23,6 +23,15 @@ exercise persistence. The administrative `default` project is not a workload
 project. A test must never attach production volumes or reuse production
 Tailscale or backup identity.
 
+Agent Incus certificates are restricted to `test`; they are not granted
+production read access. The intended release flow is to build a pinned image
+artifact in CI, import and rehearse it in `test`, then hand the same artifact
+and its fingerprint to the operator for manual production import and upgrade.
+The current CI builds NixOS guest configurations but does not yet publish
+bootable Incus images, so this release flow is not operational yet. Production
+preflight can be run locally by the operator and reviewed through a redacted
+report without sharing a production token.
+
 For a disposable `test` instance, an exclusive custom volume may be attached
 with `dependent=true` so Incus deletes it with the instance. This is useful for
 ephemeral test containers: stopping the container removes both compute and
@@ -179,14 +188,19 @@ remain disconnected. See [tailnet policy](tailscale.md) and
 
 ## Backup boundary
 
-The production backup unit is a service instance. The strict allowlist is its
-`/persist` filesystem volume, optional `/persist-data` filesystem volume, and
+The unattended host-local backup runs once per eligible production service.
+The strict allowlist is its `/persist` filesystem volume, optional
+`/persist-data` filesystem volume, and
 recovery metadata. The root, `/data`, other external mounts, unrelated custom
 volumes, and all `test` or `default` resources are excluded. The backup runner
 must inspect expanded devices, including inherited profiles, and reject missing,
 duplicate, shared, dependent, wrong-pool, or unsupported mounts. For VMs it
 must also reject persistence devices lacking VirtioFS. The backup service is
 planned for a later implementation stage and has not yet been implemented.
+
+Host `/persist`, host root, and `/nix` are outside the backup archive boundary.
+The host timer runs with local privileges; agent credentials remain restricted
+to `test`.
 
 ## Current implementation state
 

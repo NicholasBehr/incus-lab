@@ -9,6 +9,7 @@ See `docs/service-contract.md` for procedures and examples.
 - Disposable `test` instances MAY use dependent custom volumes so their storage is deleted with the instance. Production persistence MUST remain independent of instance deletion.
 - Containers and VMs MUST satisfy the same storage, lifecycle, network, and backup contract. A service consists of declarative configuration, persistent volumes, and a network identity; its instance root is disposable.
 - Agents MUST NOT deploy disruptive changes, stop or delete production instances, destroy production volumes or snapshots, change live networking, access production secrets, or operate a real BorgBase repository. Privileged integration tests MUST run in disposable infrastructure with synthetic credentials.
+- Agent Incus credentials MUST be restricted to the `test` project. Production inspection and deployment belong to the operator; the scheduled backup runner executes locally on the host with its own Incus and ZFS access. Agent workflows MUST NOT require a production read token.
 
 ## Persistence and lifecycle
 
@@ -23,5 +24,6 @@ See `docs/service-contract.md` for procedures and examples.
 
 - Service ingress and service-to-service traffic MUST use Tailscale. LAN or public application ingress, Incus proxy application exposure, and Tailscale Funnel are prohibited. Guest firewall or binding rules MUST enforce the ingress boundary. Tailscale state MUST persist through root rotation.
 - Production backup discovery MUST be restricted to `prod` and MUST reject ephemeral production instances without stopping them. It MUST include exactly `/persist`, optional `/persist-data`, and recovery metadata. It MUST exclude roots, `/data`, all other external mounts, unattached volumes, and every non-production instance.
+- The unattended host-local backup runner MUST back up production service persistence only. Host `/persist`, host root, and `/nix` are outside its archive boundary.
 - Backups MUST capture all included volumes at one quiesced application recovery point, resume a previously running service before upload, encrypt off-site archives, preserve a durable recovery journal, and never publish incomplete archives. Backup credentials MUST be append-only; maintenance and recovery credentials MUST be separate.
 - Development and CI MUST use disposable local Borg repositories or synthetic Borg servers, never production resources. Completion MUST be demonstrated with real Incus, ZFS, and Borg backup and restore tests for both containers and VirtioFS VMs. Do not claim a test passed unless it ran.
