@@ -15,9 +15,11 @@
     ../incus-lab/incus.nix
   ];
 
-  networking.hostName = "incus-backup-lab";
-  networking.hostId = "bacc001a";
-  networking.nftables.enable = true;
+  networking = {
+    hostName = "incus-backup-lab";
+    hostId = "bacc001a";
+    nftables.enable = true;
+  };
   time.timeZone = "Europe/Zurich";
   system.stateVersion = "26.05";
   boot.supportedFilesystems = [ "zfs" ];
