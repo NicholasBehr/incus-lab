@@ -1,0 +1,318 @@
+use crate::journal::{Journal, JournalStore, Phase, SnapshotIntent};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstanceState {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub ephemeral: bool,
+}
+
+/// Implementations must scope every lookup and action to `project`, and
+/// `volume_attached` must prove the named custom filesystem volume has exactly
+/// this instance as its owner and is mounted at the contract path.
+pub trait SnapshotBackend {
+    fn instance(&self, project: &str, name: &str) -> Result<InstanceState, String>;
+    fn volume_attached(
+        &self,
+        project: &str,
+        name: &str,
+        volume: &SnapshotIntent,
+    ) -> Result<bool, String>;
+    fn snapshot_exists(&self, project: &str, volume: &SnapshotIntent) -> Result<bool, String>;
+    fn stop_gracefully(&self, project: &str, name: &str) -> Result<(), String>;
+    fn create_snapshot(&self, project: &str, volume: &SnapshotIntent) -> Result<(), String>;
+    fn start(&self, project: &str, name: &str) -> Result<(), String>;
+}
+
+fn expect_instance<B: SnapshotBackend>(
+    backend: &B,
+    journal: &Journal,
+    expected_status: &str,
+) -> Result<(), String> {
+    let current = backend.instance(&journal.project, &journal.instance)?;
+    if current.id != journal.instance_id
+        || current.kind != journal.instance_kind
+        || current.status != expected_status
+        || current.ephemeral
+    {
+        return Err(format!(
+            "instance identity or state changed; expected {} {}",
+            journal.instance_id, expected_status
+        ));
+    }
+    Ok(())
+}
+
+/// Capture one quiesced snapshot set. This does not create a Borg archive or
+/// remove snapshots. On any error the journal remains for reconciliation; a
+/// partial set is never labeled snapshotted or resumed.
+pub fn capture<B: SnapshotBackend>(
+    store: &JournalStore,
+    backend: &B,
+    intent: &Journal,
+) -> Result<Journal, String> {
+    intent.validate()?;
+    if intent.phase != Phase::Prepared {
+        return Err("capture requires a prepared intent".into());
+    }
+    if !store.pending()?.is_empty() {
+        return Err("pending recovery point requires reconciliation".into());
+    }
+    expect_instance(backend, intent, &intent.original_status)?;
+    for volume in &intent.snapshots {
+        if !backend.volume_attached(&intent.project, &intent.instance, volume)? {
+            return Err(format!(
+                "{} is no longer attached exclusively",
+                volume.volume
+            ));
+        }
+        if backend.snapshot_exists(&intent.project, volume)? {
+            return Err(format!("snapshot already exists: {}", volume.snapshot));
+        }
+    }
+
+    store.create(intent)?;
+    let mut journal = intent.clone();
+    journal.phase = Phase::Quiescing;
+    store.advance(&journal)?;
+
+    if intent.original_status == "Running" {
+        backend.stop_gracefully(&intent.project, &intent.instance)?;
+    }
+    expect_instance(backend, intent, "Stopped")?;
+
+    for volume in &intent.snapshots {
+        expect_instance(backend, intent, "Stopped")?;
+        if !backend.volume_attached(&intent.project, &intent.instance, volume)? {
+            return Err(format!(
+                "{} attachment changed during capture",
+                volume.volume
+            ));
+        }
+        backend.create_snapshot(&intent.project, volume)?;
+        if !backend.snapshot_exists(&intent.project, volume)? {
+            return Err(format!(
+                "snapshot missing after creation: {}",
+                volume.snapshot
+            ));
+        }
+    }
+    expect_instance(backend, intent, "Stopped")?;
+    journal.phase = Phase::Snapshotted;
+    store.advance(&journal)?;
+
+    if intent.original_status == "Running" {
+        backend.start(&intent.project, &intent.instance)?;
+        expect_instance(backend, intent, "Running")?;
+        journal.phase = Phase::Resumed;
+        store.advance(&journal)?;
+    }
+    Ok(journal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct Mock {
+        state: RefCell<InstanceState>,
+        snapshots: RefCell<BTreeSet<String>>,
+        events: RefCell<Vec<String>>,
+        fail_snapshot: Option<String>,
+        attached: bool,
+        stop_keeps_running: bool,
+        fail_start: bool,
+    }
+
+    impl Mock {
+        fn new(status: &str) -> Self {
+            Self {
+                state: RefCell::new(InstanceState {
+                    id: "fixture-uuid".into(),
+                    kind: "virtual-machine".into(),
+                    status: status.into(),
+                    ephemeral: false,
+                }),
+                snapshots: RefCell::new(BTreeSet::new()),
+                events: RefCell::new(Vec::new()),
+                fail_snapshot: None,
+                attached: true,
+                stop_keeps_running: false,
+                fail_start: false,
+            }
+        }
+    }
+
+    impl SnapshotBackend for Mock {
+        fn instance(&self, _project: &str, _name: &str) -> Result<InstanceState, String> {
+            Ok(self.state.borrow().clone())
+        }
+        fn volume_attached(
+            &self,
+            _project: &str,
+            _name: &str,
+            _volume: &SnapshotIntent,
+        ) -> Result<bool, String> {
+            Ok(self.attached)
+        }
+        fn snapshot_exists(&self, _project: &str, volume: &SnapshotIntent) -> Result<bool, String> {
+            Ok(self.snapshots.borrow().contains(&volume.volume))
+        }
+        fn stop_gracefully(&self, _project: &str, _name: &str) -> Result<(), String> {
+            self.events.borrow_mut().push("stop".into());
+            if !self.stop_keeps_running {
+                self.state.borrow_mut().status = "Stopped".into();
+            }
+            Ok(())
+        }
+        fn create_snapshot(&self, _project: &str, volume: &SnapshotIntent) -> Result<(), String> {
+            self.events
+                .borrow_mut()
+                .push(format!("snapshot:{}", volume.volume));
+            if self.fail_snapshot.as_deref() == Some(&volume.volume) {
+                return Err("injected snapshot failure".into());
+            }
+            self.snapshots.borrow_mut().insert(volume.volume.clone());
+            Ok(())
+        }
+        fn start(&self, _project: &str, _name: &str) -> Result<(), String> {
+            self.events.borrow_mut().push("start".into());
+            if self.fail_start {
+                return Err("injected start failure".into());
+            }
+            self.state.borrow_mut().status = "Running".into();
+            Ok(())
+        }
+    }
+
+    fn intent(status: &str) -> Journal {
+        Journal {
+            schema_version: 1,
+            project: "test".into(),
+            instance: "app".into(),
+            instance_kind: "virtual-machine".into(),
+            instance_id: "fixture-uuid".into(),
+            original_status: status.into(),
+            recovery_point: "incus-backup-1".into(),
+            snapshots: vec![
+                SnapshotIntent {
+                    pool: "fast".into(),
+                    volume: "app-persist".into(),
+                    snapshot: "incus-backup-1".into(),
+                },
+                SnapshotIntent {
+                    pool: "bulk".into(),
+                    volume: "app-persist-data".into(),
+                    snapshot: "incus-backup-1".into(),
+                },
+            ],
+            phase: Phase::Prepared,
+        }
+    }
+
+    fn temporary_root() -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "incus-backup-capture-{}-{nonce}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn captures_both_volumes_before_resuming_running_service() {
+        let root = temporary_root();
+        let store = JournalStore::open(&root).unwrap();
+        let backend = Mock::new("Running");
+        let result = capture(&store, &backend, &intent("Running")).unwrap();
+        assert_eq!(result.phase, Phase::Resumed);
+        assert_eq!(store.pending().unwrap(), vec![result]);
+        assert_eq!(
+            backend.events.into_inner(),
+            vec![
+                "stop",
+                "snapshot:app-persist",
+                "snapshot:app-persist-data",
+                "start"
+            ]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn preserves_stopped_service_state() {
+        let root = temporary_root();
+        let store = JournalStore::open(&root).unwrap();
+        let backend = Mock::new("Stopped");
+        let result = capture(&store, &backend, &intent("Stopped")).unwrap();
+        assert_eq!(result.phase, Phase::Snapshotted);
+        assert_eq!(backend.state.borrow().status, "Stopped");
+        assert!(!backend
+            .events
+            .borrow()
+            .iter()
+            .any(|event| event == "start" || event == "stop"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn incomplete_set_never_resumes_or_advances() {
+        let root = temporary_root();
+        let store = JournalStore::open(&root).unwrap();
+        let mut backend = Mock::new("Running");
+        backend.fail_snapshot = Some("app-persist-data".into());
+        assert!(capture(&store, &backend, &intent("Running")).is_err());
+        assert_eq!(store.pending().unwrap()[0].phase, Phase::Quiescing);
+        assert_eq!(backend.state.borrow().status, "Stopped");
+        assert!(!backend.events.borrow().iter().any(|event| event == "start"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_ephemeral_or_preexisting_snapshot_before_journal() {
+        let root = temporary_root();
+        let store = JournalStore::open(&root).unwrap();
+        let backend = Mock::new("Running");
+        backend.state.borrow_mut().ephemeral = true;
+        assert!(capture(&store, &backend, &intent("Running")).is_err());
+        assert!(store.pending().unwrap().is_empty());
+        backend.state.borrow_mut().ephemeral = false;
+        backend.snapshots.borrow_mut().insert("app-persist".into());
+        assert!(capture(&store, &backend, &intent("Running")).is_err());
+        assert!(store.pending().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refuses_snapshots_when_graceful_stop_does_not_quiesce() {
+        let root = temporary_root();
+        let store = JournalStore::open(&root).unwrap();
+        let mut backend = Mock::new("Running");
+        backend.stop_keeps_running = true;
+        assert!(capture(&store, &backend, &intent("Running")).is_err());
+        assert_eq!(store.pending().unwrap()[0].phase, Phase::Quiescing);
+        assert_eq!(backend.events.borrow().as_slice(), ["stop"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_restart_keeps_complete_snapshot_set() {
+        let root = temporary_root();
+        let store = JournalStore::open(&root).unwrap();
+        let mut backend = Mock::new("Running");
+        backend.fail_start = true;
+        assert!(capture(&store, &backend, &intent("Running")).is_err());
+        assert_eq!(store.pending().unwrap()[0].phase, Phase::Snapshotted);
+        assert_eq!(backend.snapshots.borrow().len(), 2);
+        assert_eq!(backend.state.borrow().status, "Stopped");
+        fs::remove_dir_all(root).unwrap();
+    }
+}

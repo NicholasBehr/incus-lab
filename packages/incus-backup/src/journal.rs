@@ -245,6 +245,9 @@ fn write_atomic(directory: &Path, journal: &Journal) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
     fn fixture() -> Journal {
         Journal {
@@ -277,8 +280,9 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!(
-            "incus-backup-journal-{}-{nonce}",
-            std::process::id()
+            "incus-backup-journal-{}-{nonce}-{}",
+            std::process::id(),
+            NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed)
         ))
     }
 

@@ -26,8 +26,15 @@ temporary file and directory, and atomically replaces phase records. Journal
 validation binds one recovery point to the canonical `/persist` volume and
 optional `/persist-data` volume. Incomplete or corrupt records fail closed.
 The host declares `/var/lib/incus-backup` persistent across root rollback. The
-production CLI does not yet invoke the journal store; snapshot capture and
-interruption reconciliation are still pending.
+Rust library now has a snapshot capture state machine. It checks instance
+identity and exclusive volume attachment, writes the journal before stopping a
+running service, verifies it is stopped, snapshots every declared volume, then
+resumes only a service that was running. A stopped service stays stopped. If
+capture fails, the journal and any completed snapshots remain, and the service
+stays stopped for explicit reconciliation. Tests cover successful two-volume
+capture and partial failure. The backend in those tests is mocked; the
+production CLI does not yet connect the state machine to Incus. No timed
+backup can run yet.
 
 ## Read-only plan
 
@@ -57,13 +64,12 @@ not a recovery manifest or proof that a dataset is accessible.
 
 ## Required work before production backup
 
-The backup runner must still resolve and verify backing ZFS datasets; coordinate
-with root rotation; capture a durable journal before stopping an instance;
-gracefully quiesce it; snapshot all owned volumes as one recovery point; resume
-the instance; expose immutable snapshot contents; create and verify an encrypted
-Borg archive; and reconcile interrupted work without deleting complete pending
-snapshots. Runtime mount checks, repository credentials, retention,
-verification, and restoration remain unimplemented.
+The backup runner must still connect capture to the Incus CLI, resolve and
+verify backing ZFS datasets, coordinate with root rotation, expose immutable
+snapshot contents, create and verify an encrypted Borg archive, and reconcile
+interrupted work without deleting complete pending snapshots. Runtime mount
+checks, repository credentials, retention, verification, and restoration remain
+unimplemented.
 
 No production credentials belong in Git or Nix store paths. Testing must use
 disposable Incus, ZFS, and Borg resources, including a synthetic Borg SSH server.
