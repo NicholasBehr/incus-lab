@@ -14,6 +14,22 @@ let
     ;
   validCredential =
     value: value != null && lib.hasPrefix "/" value && !lib.hasPrefix "/nix/store/" value;
+  borgPath = with pkgs; [
+    borgbackup
+    coreutils
+    openssh
+  ];
+  borgEnvironment = {
+    BORG_REPO = cfg.repository;
+    BORG_PASSCOMMAND = "${pkgs.coreutils}/bin/cat %d/borg-passphrase";
+    BORG_RSH = "${pkgs.openssh}/bin/ssh -i %d/ssh-key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%d/known-hosts -o PasswordAuthentication=no";
+    BORG_BASE_DIR = "/var/cache/incus-backup/borg";
+  };
+  borgCredentials = [
+    "borg-passphrase:${toString cfg.passphraseFile}"
+    "ssh-key:${toString cfg.sshKeyFile}"
+    "known-hosts:${toString cfg.knownHostsFile}"
+  ];
 in
 {
   options.services.incusBackup = {
@@ -27,6 +43,11 @@ in
       type = types.str;
       default = "*-*-* 02:00:00";
       description = "Systemd OnCalendar expression in the host's timezone.";
+    };
+    verificationSchedule = mkOption {
+      type = types.str;
+      default = "Sun *-*-* 03:00:00";
+      description = "Systemd OnCalendar expression for full Borg data verification.";
     };
     repository = mkOption {
       type = types.str;
@@ -71,21 +92,16 @@ in
     ];
     systemd.services.incus-backup = {
       description = "Back up production Incus service persistence";
-      path = with pkgs; [
-        incus
-        zfs
-        util-linux
-        borgbackup
-        coreutils
-        hostname
-        openssh
-      ];
-      environment = {
-        BORG_REPO = cfg.repository;
-        BORG_PASSCOMMAND = "${pkgs.coreutils}/bin/cat %d/borg-passphrase";
-        BORG_RSH = "${pkgs.openssh}/bin/ssh -i %d/ssh-key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%d/known-hosts -o PasswordAuthentication=no";
-        BORG_BASE_DIR = "/var/cache/incus-backup/borg";
-      };
+      path =
+        with pkgs;
+        [
+          incus
+          zfs
+          util-linux
+          hostname
+        ]
+        ++ borgPath;
+      environment = borgEnvironment;
       requires = [ "incus.service" ];
       after = [
         "incus.service"
@@ -100,11 +116,7 @@ in
         Type = "oneshot";
         User = "root";
         ExecStart = if cfg.package == null then "/bin/false" else "${cfg.package}/bin/incus-backup run";
-        LoadCredential = [
-          "borg-passphrase:${toString cfg.passphraseFile}"
-          "ssh-key:${toString cfg.sshKeyFile}"
-          "known-hosts:${toString cfg.knownHostsFile}"
-        ];
+        LoadCredential = borgCredentials;
         StateDirectory = "incus-backup";
         StateDirectoryMode = "0700";
         CacheDirectory = "incus-backup";
@@ -122,6 +134,35 @@ in
         Persistent = true;
         AccuracySec = "1min";
         Unit = "incus-backup.service";
+      };
+    };
+    systemd.services.incus-backup-verify = {
+      description = "Verify production Incus Borg backup data";
+      path = borgPath;
+      environment = borgEnvironment;
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      unitConfig.RequiresMountsFor = [ "/persist" ];
+      serviceConfig = {
+        Type = "oneshot";
+        User = "root";
+        ExecStart = if cfg.package == null then "/bin/false" else "${cfg.package}/bin/incus-backup verify";
+        LoadCredential = borgCredentials;
+        StateDirectory = "incus-backup";
+        StateDirectoryMode = "0700";
+        CacheDirectory = "incus-backup";
+        CacheDirectoryMode = "0700";
+        UMask = "0077";
+      };
+    };
+    systemd.timers.incus-backup-verify = {
+      description = "Weekly production Incus Borg data verification schedule";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = cfg.verificationSchedule;
+        Persistent = true;
+        AccuracySec = "1min";
+        Unit = "incus-backup-verify.service";
       };
     };
   };

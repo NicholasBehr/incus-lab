@@ -151,6 +151,7 @@ fn encrypted_archive_restores_only_declared_volumes_and_replays_after_commit() {
         .archive_and_record(&store, &point, "testhost", &stage)
         .unwrap();
     assert_eq!(store.pending().unwrap()[0].phase, Phase::Archived);
+    client.verify_data().unwrap();
 
     let restored = root.join("restored");
     fs::create_dir(&restored).unwrap();
@@ -201,6 +202,7 @@ fn unencrypted_repository_is_rejected_before_archive_creation() {
     assert!(client
         .archive_and_record(&store, &point, "testhost", &stage)
         .is_err());
+    assert!(client.verify_data().is_err());
     assert_eq!(store.pending().unwrap()[0].phase, Phase::Resumed);
     fs::remove_dir_all(root).unwrap();
 }

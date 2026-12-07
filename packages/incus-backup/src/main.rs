@@ -422,11 +422,27 @@ fn run_backup() -> Result<(), String> {
     Ok(())
 }
 
+fn verify_backup() -> Result<(), String> {
+    let repository = std::env::var("BORG_REPO").map_err(|_| "BORG_REPO is required")?;
+    let borg = BorgClient::new(&repository)?;
+    let _store = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))?;
+    borg.verify_data()?;
+    println!("Borg repository data verified");
+    Ok(())
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().collect();
-    if args.len() != 2 || !matches!(args[1].as_str(), "plan" | "run") {
-        eprintln!("usage: incus-backup <plan|run>");
+    if args.len() != 2 || !matches!(args[1].as_str(), "plan" | "run" | "verify") {
+        eprintln!("usage: incus-backup <plan|run|verify>");
         std::process::exit(2);
+    }
+    if args[1] == "verify" {
+        if let Err(error) = verify_backup() {
+            eprintln!("incus-backup: {error}");
+            std::process::exit(1);
+        }
+        return;
     }
     if args[1] == "run" {
         if let Err(error) = run_backup() {

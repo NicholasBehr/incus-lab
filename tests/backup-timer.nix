@@ -12,6 +12,7 @@ let
           enable = true;
           package = runner;
           schedule = "*-*-* 03:17:00";
+          verificationSchedule = "Sat *-*-* 04:19:00";
           repository = "ssh://borg@example.invalid/./repo";
           passphraseFile = "/var/lib/incus-backup-credentials/passphrase";
           sshKeyFile = "/var/lib/incus-backup-credentials/ssh-key";
@@ -26,6 +27,8 @@ let
   };
   service = configured.config.systemd.services.incus-backup;
   timer = configured.config.systemd.timers.incus-backup;
+  verifyService = configured.config.systemd.services.incus-backup-verify;
+  verifyTimer = configured.config.systemd.timers.incus-backup-verify;
 in
 assert service.serviceConfig.ExecStart == "${runner}/bin/incus-backup run";
 assert builtins.elem "borg-passphrase:/var/lib/incus-backup-credentials/passphrase"
@@ -36,5 +39,14 @@ assert builtins.elem "/persist" service.unitConfig.RequiresMountsFor;
 assert timer.timerConfig.OnCalendar == "*-*-* 03:17:00";
 assert timer.timerConfig.Persistent;
 assert timer.timerConfig.Unit == "incus-backup.service";
+assert verifyService.serviceConfig.ExecStart == "${runner}/bin/incus-backup verify";
+assert verifyService.serviceConfig.LoadCredential == service.serviceConfig.LoadCredential;
+assert verifyService.environment.BORG_REPO == service.environment.BORG_REPO;
+assert verifyService.environment.BORG_PASSCOMMAND == service.environment.BORG_PASSCOMMAND;
+assert verifyService.environment.BORG_RSH == service.environment.BORG_RSH;
+assert verifyTimer.timerConfig.OnCalendar == "Sat *-*-* 04:19:00";
+assert verifyTimer.timerConfig.Persistent;
+assert verifyTimer.timerConfig.Unit == "incus-backup-verify.service";
 assert !(disabled.config.systemd.timers ? incus-backup);
+assert !(disabled.config.systemd.timers ? incus-backup-verify);
 true

@@ -191,6 +191,13 @@ impl BorgClient {
         self.repository_archives().map(|_| ())
     }
 
+    /// Read every encrypted archive and data chunk without repairing or pruning.
+    pub fn verify_data(&self) -> Result<(), String> {
+        self.preflight()?;
+        self.run(&["check", "--verify-data", &self.repository], None)?;
+        Ok(())
+    }
+
     fn verify_archive(
         &self,
         archive: &str,

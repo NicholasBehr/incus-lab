@@ -171,6 +171,14 @@ started and returned `A`, while the original returned `B`; the restored
 recovery and moving data from `bulk` to `fast` without using the original
 instance or volumes.
 
+The VM-only overlay then activated the `incus-backup-verify.service` unit with
+the same synthetic systemd credentials while keeping both timers disabled.
+`systemctl start incus-backup-verify.service` completed successfully against
+the SSH repository, and the unit logged `Borg repository data verified`.
+Local Borg tests also exercise the full data check on an encrypted archive
+and reject an unencrypted repository. The Nix timer assertion and formatting
+checks passed in the lab VM. No production repository has been checked.
+
 Remove the outer VM when the test is complete:
 
 ```sh

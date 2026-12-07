@@ -77,6 +77,22 @@ one journal lock. It refuses partial capture journals for explicit
 reconciliation. Completed archives and host snapshots are retained; automatic
 retention is not implemented yet.
 
+`incus-backup verify` acquires the same journal lock and runs Borg 1
+`check --verify-data` against the encrypted repository. This reads archive
+metadata and data for integrity without repair or pruning. A separate weekly
+systemd timer defaults to Sunday 03:00, and `verificationSchedule` accepts a
+systemd calendar expression. It uses the same host-local credentials as the
+backup unit. The full data check can take a long time as the repository grows;
+the lock prevents it from overlapping the backup runner. [Borg check](https://borgbackup.readthedocs.io/en/stable/usage/check.html).
+
+If a journal remains in `quiescing`, inspect the service state and each named
+snapshot before taking any further backup. The runner leaves the partial set
+untouched and stops. A service may have run between snapshots, so the existing
+snapshots cannot automatically be treated as a consistent set. An operator
+must decide whether to preserve the partial point for recovery or discard it
+and take a new clean-shutdown capture. There is no automatic deletion path for
+these journals or snapshots yet.
+
 A disposable VM in the outer `test` project now runs this repository's NixOS
 `backup-lab` host configuration. It uses loop backed `fast` and `bulk` ZFS
 pools on an ext4 VM disk and a synthetic inner `prod` project. The host-local
@@ -138,7 +154,7 @@ not a recovery manifest or proof that a dataset is accessible.
 
 Before production use, the runner must coordinate with root rotation,
 reconcile partial capture after interruption, implement bounded retention for
-remote archives and host snapshots, periodically verify archives, and complete
+remote archives and host snapshots, validate scheduled full verification, and complete
 automated restoration tests. A manual PostgreSQL recovery test passed, but
 database recovery across schema upgrades remains to be tested. Actual production
 credentials and their off-host recovery copies are not provisioned. The timer
