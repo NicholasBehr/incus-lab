@@ -18,6 +18,19 @@ pub struct ManifestVolume {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RecoveryMetadata {
+    /// Unix seconds are UTC; use the first snapshot's ZFS creation time.
+    pub capture_timestamp_unix: u64,
+    pub configuration_revision: Option<String>,
+    pub root_image: Option<String>,
+    pub image_properties: BTreeMap<String, String>,
+    pub ownership_mapping: BTreeMap<String, String>,
+    pub persistence_devices: BTreeMap<String, BTreeMap<String, String>>,
+    pub external_dependencies: BTreeMap<String, BTreeMap<String, String>>,
+    pub volume_properties: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Manifest {
     pub schema_version: u32,
     pub host: String,
@@ -29,6 +42,8 @@ pub struct Manifest {
     pub consistency: String,
     pub root_included: bool,
     pub volumes: Vec<ManifestVolume>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_metadata: Option<RecoveryMetadata>,
 }
 
 impl Manifest {
@@ -162,6 +177,9 @@ impl BorgClient {
                 String::from_utf8_lossy(&result.stderr).trim()
             ));
         }
+        if arguments.first() == Some(&"prune") {
+            eprint!("{}", String::from_utf8_lossy(&result.stderr));
+        }
         Ok(result.stdout)
     }
 
@@ -196,6 +214,108 @@ impl BorgClient {
         self.preflight()?;
         self.run(&["check", "--verify-data", &self.repository], None)?;
         Ok(())
+    }
+
+    /// Discover historical service series from authenticated repository metadata.
+    /// Validate every selected archive before any destructive command is issued.
+    pub fn prune(&self, host: &str, dry_run: bool) -> Result<Vec<String>, String> {
+        if !safe_name(host) {
+            return Err("unsafe retention host".into());
+        }
+        let archives = self.repository_archives()?;
+        let namespace = format!("{host}--prod--");
+        let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for archive in archives.iter().filter(|name| name.starts_with(&namespace)) {
+            let target = format!("{}::{archive}", self.repository);
+            let manifest: Manifest = serde_json::from_slice(
+                &self.run(&["extract", "--stdout", &target, "manifest.json"], None)?,
+            )
+            .map_err(|error| format!("retention manifest: {error}"))?;
+            if manifest.schema_version != 1
+                || manifest.host != host
+                || manifest.project != "prod"
+                || !safe_name(&manifest.instance)
+                || !safe_name(&manifest.recovery_point)
+                || !manifest.recovery_point.starts_with("incus-backup-")
+                || manifest.consistency != "clean-shutdown"
+                || manifest.root_included
+                || *archive
+                    != format!(
+                        "{host}--prod--{}--{}",
+                        manifest.instance, manifest.recovery_point
+                    )
+            {
+                return Err(format!("invalid retention identity: {archive}"));
+            }
+            let prefix = format!("{host}--prod--{}--incus-backup-", manifest.instance);
+            groups.entry(prefix).or_default().insert(archive.clone());
+        }
+        for (prefix, expected) in &groups {
+            let selected: BTreeSet<_> = archives
+                .iter()
+                .filter(|name| name.starts_with(prefix))
+                .cloned()
+                .collect();
+            if &selected != expected {
+                return Err(format!("ambiguous retention series: {prefix}"));
+            }
+        }
+        if !dry_run {
+            self.verify_data()?;
+        }
+        let mut reports = Vec::new();
+        for prefix in groups.keys() {
+            let pattern = format!("{prefix}*");
+            let mut args = vec![
+                "prune",
+                "--list",
+                "--keep-daily=7",
+                "--keep-weekly=4",
+                "--keep-monthly=12",
+                "--keep-yearly=3",
+                "--glob-archives",
+                &pattern,
+            ];
+            if dry_run {
+                args.push("--dry-run");
+            }
+            args.push(&self.repository);
+            self.run(&args, None)?;
+            reports.push(format!(
+                "{} {prefix}",
+                if dry_run {
+                    "planned retention"
+                } else {
+                    "pruned"
+                }
+            ));
+        }
+        Ok(reports)
+    }
+
+    pub fn compact(&self) -> Result<(), String> {
+        self.verify_data()?;
+        self.run(&["compact", &self.repository], None)?;
+        Ok(())
+    }
+
+    pub fn committed_manifest(&self, journal: &Journal, host: &str) -> Result<Manifest, String> {
+        journal.validate()?;
+        if journal.phase != Phase::Archived || !safe_name(host) {
+            return Err("cleanup requires an archived recovery point".into());
+        }
+        self.preflight()?;
+        let target = format!(
+            "{}::{host}--{}--{}--{}",
+            self.repository, journal.project, journal.instance, journal.recovery_point
+        );
+        let manifest: Manifest = serde_json::from_slice(
+            &self.run(&["extract", "--stdout", &target, "manifest.json"], None)?,
+        )
+        .map_err(|e| format!("read committed manifest: {e}"))?;
+        manifest.validate(journal, host)?;
+        self.run(&["check", "--verify-data", &target], None)?;
+        Ok(manifest)
     }
 
     fn verify_archive(

@@ -27,10 +27,15 @@ Agent Incus certificates are restricted to `test`; they are not granted
 production read access. The intended release flow is to build a pinned image
 artifact in CI, import and rehearse it in `test`, then hand the same artifact
 and its fingerprint to the operator for manual production import and upgrade.
-The current CI builds NixOS guest configurations but does not yet publish
-bootable Incus images, so this release flow is not operational yet. Production
+The manual CI `stage_service_images` input builds the reference container and VM
+images with metadata, source revision, locked inputs and checksums. Those
+reference guests are test-only; production workloads need their own declared
+image outputs and release rehearsal. Production
 preflight can be run locally by the operator and reviewed through a redacted
-report without sharing a production token.
+report without sharing a production token. GitHub's generated artifacts expire
+(after 30 days in this workflow); retain approved payloads, checksums and old
+root fingerprints for the full recovery window. Use revision-specific Incus
+image aliases, not a moving `latest` alias, in an upgrade plan.
 
 For a disposable `test` instance, an exclusive custom volume may be attached
 with `dependent=true` so Incus deletes it with the instance. This is useful for
@@ -46,7 +51,8 @@ deletes it, so it is not a candidate for `incus rebuild`.
 ## Provisioning
 
 1. Define a versioned guest root and its Incus project, type, profile, limits,
-   devices, and network configuration. Keep the existing project and profile
+   devices, and network configuration. Set `user.service.revision` to the
+   immutable declarative source revision so archives record it. Keep the existing project and profile
    budgets in `hosts/incus-lab/incus.nix`.
 2. Create `immich-persist` as an Incus custom **filesystem** volume on `fast`.
    Give it an explicit size. Create `immich-persist-data` on `fast` or `bulk`
@@ -129,7 +135,13 @@ while the service is stopped for a consistent recovery point.
    writes or arrange an off-host archive of the exact pre-upgrade state when
    that loss window is unacceptable. Defer a state-changing upgrade when these
    prerequisites are unmet.
-3. Acquire the same per-service lock used by backup and lifecycle operations.
+3. Acquire the host-wide lock used by backup and lifecycle operations with
+   `incus-backup with-lock -- /path/to/reviewed-upgrade-script`. It refuses
+   pending recovery points and retains the lock in the child even if its
+   supervisor dies. Failed or interrupted lifecycle commands leave a durable
+   marker blocking backup and maintenance until the operator inspects state
+   and runs `incus-backup resolve-lifecycle ID`. The upgrade script must not launch another backup command
+   while holding this lock. Complete and verify the off-host backup first.
    Record the starting instance state and intended revision. Gracefully stop
    the instance and confirm it is stopped; abort without forcing shutdown if
    it does not stop.
@@ -195,8 +207,10 @@ recovery metadata. The root, `/data`, other external mounts, unrelated custom
 volumes, and all `test` or `default` resources are excluded. The backup runner
 must inspect expanded devices, including inherited profiles, and reject missing,
 duplicate, shared, dependent, wrong-pool, or unsupported mounts. For VMs it
-must also reject persistence devices lacking VirtioFS. The backup service is
-planned for a later implementation stage and has not yet been implemented.
+must also reject persistence devices lacking VirtioFS or using unsafe caching.
+The implemented runner reports invalid services without touching them and
+continues with independently valid services. Any failure makes the overall
+run fail, so monitoring must check the unit result as well as archive age.
 
 Host `/persist`, host root, and `/nix` are outside the backup archive boundary.
 The host timer runs with local privileges; agent credentials remain restricted
@@ -206,10 +220,41 @@ to `test`.
 
 The repository has a reusable NixOS guest mount guard and minimal test-only
 container and VM configurations under `examples/`. They guard both tailscaled
-and a loopback-only HTTP workload, with Tailscale state on `/persist`. They are
-NixOS modules, not bootable Incus images or deployed services. The HTTP service
+and a loopback-only HTTP workload, with Tailscale state on `/persist`. They have
+Incus image build outputs and are not deployed services. The HTTP service
 can be exposed through authenticated Tailscale Serve after a disposable test
 identity is enrolled; it has no LAN listener. `tests/incus-reference-rebuild.sh`
 checks root replacement against independent `fast` and `bulk` custom volumes
 using cached test images. It requires a restricted `test` project and never
-touches `prod`. The production backup service remains unimplemented.
+touches `prod`. The host-local Rust backup service, verification, retention,
+and configurable systemd timers are implemented. See [backup](backup.md) and
+the [acceptance ledger](backup-acceptance.md) for executed evidence and remaining
+acceptance work. Production enablement and credentials belong to the operator.
+
+## Exclusive VirtioFS mmap
+
+The pinned Incus/VirtioFS combination starts filesystem devices with caching
+disabled; without an explicit mmap opt-in, SQLite WAL fails with `ENODEV` on
+shared mmap. The host module supplies a narrowly scoped wrapper:
+
+```nix
+services.incusExclusiveVirtiofs.services = [
+  { project = "prod"; instance = "immich"; devices = [ "persist" "persist-data" ]; }
+];
+```
+
+Use the canonical device names and guest paths shown above. Only those exact
+device directories receive `--allow-mmap`; other instances and external mounts
+retain upstream defaults. Apply the host configuration and gracefully restart
+the affected VM before validating the workload. Never use `io.cache=unsafe`.
+The opt-in is an exclusivity promise: no second guest or live host access may
+touch those directories while the VM runs. Restore into stopped volumes;
+backup staging accesses separate immutable snapshots. Incus attachment checks
+enforce one guest owner at capture, but cannot prevent an administrator from
+accessing the live directory directly.
+
+The synthetic VM recovery test verifies SQLite WAL, cross-process locking,
+mmap/flush, fsync, ownership, ACLs and xattrs, destroys the originals, and
+restores both volumes on `fast`. This proves those tested semantics; each
+production database still needs its version-specific migration and workload
+performance rehearsal.

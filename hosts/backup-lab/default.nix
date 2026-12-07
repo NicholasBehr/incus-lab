@@ -61,14 +61,23 @@
   };
 
   # There is no boot-time bulk import: Incus creates both lab pools itself.
-  systemd.services.incus = {
-    requires = lib.mkForce [ "apparmor.service" ];
-    after = lib.mkForce [ "apparmor.service" ];
+  systemd = {
+    services.incus = {
+      requires = lib.mkForce [ "apparmor.service" ];
+      after = lib.mkForce [ "apparmor.service" ];
+    };
+    # Tests provision credentials and explicitly trigger each unit.
+    timers = {
+      incus-backup.wantedBy = lib.mkForce [ ];
+      incus-backup-verify.wantedBy = lib.mkForce [ ];
+      incus-backup-maintain.wantedBy = lib.mkForce [ ];
+    };
   };
 
   # Host /persist is deliberately out of the service archive boundary. The
   # disk image keeps lab state without the production root-rollback mechanism.
   environment = {
+    etc."incus-backup-synthetic-host-lab".text = "Disposable nested host; no real production data.\n";
     persistence."/persist".enable = lib.mkForce false;
     systemPackages = with pkgs; [
       borgbackup
@@ -81,5 +90,24 @@
     ];
   };
 
-  services.incusBackup.enable = false;
+  services = {
+    incusBackup = {
+      enable = true;
+      package = pkgs.callPackage ../../packages/incus-backup/package.nix { };
+      repository = "ssh://borg@10.78.0.3/./repo";
+      passphraseFile = "/root/borg-passphrase";
+      sshKeyFile = "/root/borg-backup-key";
+      knownHostsFile = "/root/borg-known-hosts";
+      maintenance = {
+        enable = true;
+        sshKeyFile = "/root/borg-hostlab-key";
+      };
+    };
+    incusExclusiveVirtiofs.services = [
+      {
+        project = "prod";
+        instance = "hostlab-restore-virtual-machine";
+      }
+    ];
+  };
 }

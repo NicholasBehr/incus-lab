@@ -89,6 +89,7 @@ fn stage(root: &Path, point: &Journal) -> PathBuf {
     .unwrap();
     fs::write(stage.join("excluded-sentinel"), "must not appear\n").unwrap();
     let manifest = Manifest {
+        recovery_metadata: None,
         schema_version: 1,
         host: "testhost".into(),
         project: point.project.clone(),
@@ -204,5 +205,96 @@ fn unencrypted_repository_is_rejected_before_archive_creation() {
         .is_err());
     assert!(client.verify_data().is_err());
     assert_eq!(store.pending().unwrap()[0].phase, Phase::Resumed);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
+    let root = root();
+    fs::create_dir(&root).unwrap();
+    let repo = root.join("repo");
+    let repo = repo.to_str().unwrap();
+    assert!(borg(&["init", "--encryption=repokey", repo], &root, None)
+        .status
+        .success());
+    let mut point = journal();
+    point.project = "prod".into();
+    let stage = stage(&root, &point);
+    let mut expected = Vec::new();
+    for service in ["deleted-service", "deleted-service-extra"] {
+        for index in 1..=3 {
+            let mut manifest: Manifest =
+                serde_json::from_slice(&fs::read(stage.join("manifest.json")).unwrap()).unwrap();
+            manifest.instance = service.into();
+            manifest.recovery_point = format!("incus-backup-123-{index}");
+            fs::write(
+                stage.join("manifest.json"),
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+            let name = format!("testhost--prod--{service}--incus-backup-123-{index}");
+            let target = format!("{repo}::{name}");
+            let timestamp = format!("2020-01-01T00:00:0{index}");
+            assert!(borg(
+                &[
+                    "create",
+                    "--timestamp",
+                    &timestamp,
+                    &target,
+                    "manifest.json"
+                ],
+                &root,
+                Some(&stage)
+            )
+            .status
+            .success());
+            if index == 1 || index == 3 {
+                expected.push(name);
+            }
+        }
+    }
+    for name in [
+        "unrelated",
+        "otherhost--prod--service--incus-backup-1",
+        "testhost--test--service--incus-backup-1",
+    ] {
+        assert!(borg(
+            &["create", &format!("{repo}::{name}"), "manifest.json"],
+            &root,
+            Some(&stage)
+        )
+        .status
+        .success());
+        expected.push(name.into());
+    }
+    let client = BorgClient::new(repo)
+        .unwrap()
+        .with_environment("BORG_PASSPHRASE", PASSPHRASE)
+        .with_environment("BORG_BASE_DIR", root.join("borg-state").to_str().unwrap());
+    client.prune("testhost", true).unwrap();
+    let before = borg(&["list", "--short", repo], &root, None);
+    assert_eq!(String::from_utf8(before.stdout).unwrap().lines().count(), 9);
+    client.prune("testhost", false).unwrap();
+    client.compact().unwrap();
+    let after = borg(&["list", "--short", repo], &root, None);
+    let mut actual: Vec<_> = String::from_utf8(after.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    actual.sort();
+    expected.sort();
+    assert_eq!(actual, expected);
+    client.verify_data().unwrap();
+    // A forged name must fail the entire preflight before touching any series.
+    let forged = format!("{repo}::testhost--prod--wrong--incus-backup-forged");
+    assert!(
+        borg(&["create", &forged, "manifest.json"], &root, Some(&stage))
+            .status
+            .success()
+    );
+    let before = borg(&["list", "--short", repo], &root, None).stdout;
+    assert!(client.prune("testhost", false).is_err());
+    assert_eq!(borg(&["list", "--short", repo], &root, None).stdout, before);
     fs::remove_dir_all(root).unwrap();
 }

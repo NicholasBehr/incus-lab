@@ -52,15 +52,19 @@ pub fn capture<B: SnapshotBackend>(
     backend: &B,
     intent: &Journal,
 ) -> Result<Journal, String> {
+    store.require_no_lifecycle()?;
     intent.validate()?;
     if intent.phase != Phase::Prepared {
         return Err("capture requires a prepared intent".into());
     }
-    if store
-        .pending()?
-        .iter()
-        .any(|journal| journal.phase != Phase::Archived)
-    {
+    if store.pending()?.iter().any(|journal| {
+        journal.project == intent.project
+            && journal.instance == intent.instance
+            && !matches!(
+                journal.phase,
+                Phase::Archived | Phase::Cleaned | Phase::Abandoned
+            )
+    }) {
         return Err("pending recovery point requires reconciliation".into());
     }
     expect_instance(backend, intent, &intent.original_status)?;
@@ -146,6 +150,47 @@ pub fn resume_if_needed<B: SnapshotBackend>(
     resumed.phase = Phase::Resumed;
     store.advance(&resumed)?;
     Ok(resumed)
+}
+
+/// Explicit operator recovery: preserve incomplete snapshots, never archive them.
+/// The durable abandoning phase makes a failed restart retryable.
+pub fn abandon_capture<B: SnapshotBackend>(
+    store: &JournalStore,
+    backend: &B,
+    journal: &Journal,
+) -> Result<Journal, String> {
+    journal.validate()?;
+    if !matches!(
+        journal.phase,
+        Phase::Prepared | Phase::Quiescing | Phase::Abandoning
+    ) {
+        return Err("only an incomplete capture may be abandoned".into());
+    }
+    let state = backend.instance(&journal.project, &journal.instance)?;
+    if state.id != journal.instance_id
+        || state.kind != journal.instance_kind
+        || state.ephemeral
+        || !matches!(state.status.as_str(), "Running" | "Stopped")
+    {
+        return Err("instance changed before capture abandonment".into());
+    }
+    for volume in &journal.snapshots {
+        if !backend.volume_attached(&journal.project, &journal.instance, volume)? {
+            return Err("volume changed before capture abandonment".into());
+        }
+    }
+    let mut abandoned = journal.clone();
+    if abandoned.phase != Phase::Abandoning {
+        abandoned.phase = Phase::Abandoning;
+        store.advance(&abandoned)?;
+    }
+    if journal.original_status == "Running" && state.status == "Stopped" {
+        backend.start(&journal.project, &journal.instance)?;
+        expect_instance(backend, journal, "Running")?;
+    }
+    abandoned.phase = Phase::Abandoned;
+    store.advance(&abandoned)?;
+    Ok(abandoned)
 }
 
 #[cfg(test)]
@@ -265,6 +310,25 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_pending_capture_does_not_block_an_exclusive_service() {
+        let root = temporary_root();
+        let store = JournalStore::open(&root).unwrap();
+        let mut pending = intent("Running");
+        pending.instance = "other".into();
+        for volume in &mut pending.snapshots {
+            volume.volume = volume.volume.replace("app-", "other-");
+        }
+        store.create(&pending).unwrap();
+        let backend = Mock::new("Running");
+        assert_eq!(
+            capture(&store, &backend, &intent("Running")).unwrap().phase,
+            Phase::Resumed
+        );
+        assert!(capture(&store, &backend, &intent("Running")).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn captures_both_volumes_before_resuming_running_service() {
         let root = temporary_root();
         let store = JournalStore::open(&root).unwrap();
@@ -325,6 +389,21 @@ mod tests {
         assert_eq!(store.pending().unwrap()[0].phase, Phase::Quiescing);
         assert_eq!(backend.state.borrow().status, "Stopped");
         assert!(!backend.events.borrow().iter().any(|event| event == "start"));
+        let pending = store.pending().unwrap().remove(0);
+        let preserved = backend.snapshots.borrow().clone();
+        backend.state.borrow_mut().id = "replacement".into();
+        assert!(abandon_capture(&store, &backend, &pending).is_err());
+        assert_eq!(backend.state.borrow().status, "Stopped");
+        backend.state.borrow_mut().id = pending.instance_id.clone();
+        backend.fail_start = true;
+        assert!(abandon_capture(&store, &backend, &pending).is_err());
+        let retry = store.pending().unwrap().remove(0);
+        assert_eq!(retry.phase, Phase::Abandoning);
+        backend.fail_start = false;
+        let abandoned = abandon_capture(&store, &backend, &retry).unwrap();
+        assert_eq!(abandoned.phase, Phase::Abandoned);
+        assert_eq!(backend.state.borrow().status, "Running");
+        assert_eq!(*backend.snapshots.borrow(), preserved);
         fs::remove_dir_all(root).unwrap();
     }
 

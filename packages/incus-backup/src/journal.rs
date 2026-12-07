@@ -22,6 +22,9 @@ pub enum Phase {
     Snapshotted,
     Resumed,
     Archived,
+    Cleaned,
+    Abandoning,
+    Abandoned,
 }
 
 impl Phase {
@@ -33,6 +36,10 @@ impl Phase {
                 | (Self::Snapshotted, Self::Resumed)
                 | (Self::Snapshotted, Self::Archived)
                 | (Self::Resumed, Self::Archived)
+                | (Self::Archived, Self::Cleaned)
+                | (Self::Prepared, Self::Abandoning)
+                | (Self::Quiescing, Self::Abandoning)
+                | (Self::Abandoning, Self::Abandoned)
         )
     }
 }
@@ -122,6 +129,66 @@ pub struct JournalStore {
 }
 
 impl JournalStore {
+    pub fn require_no_lifecycle(&self) -> Result<(), String> {
+        match fs::symlink_metadata(self.root.join(".lifecycle")) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+            Ok(_) => Err(
+                "interrupted lifecycle requires explicit resolve-lifecycle ID; inspect .lifecycle"
+                    .into(),
+            ),
+        }
+    }
+
+    pub fn begin_lifecycle(&self, id: &str, command: &[String]) -> Result<(), String> {
+        self.require_no_lifecycle()?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(self.root.join(".lifecycle"))
+            .map_err(|e| e.to_string())?;
+        serde_json::to_writer_pretty(
+            &mut file,
+            &serde_json::json!({"id": id, "command": command}),
+        )
+        .map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        sync_directory(&self.root)
+    }
+
+    pub fn resolve_lifecycle(&self, id: &str) -> Result<(), String> {
+        let path = self.root.join(".lifecycle");
+        if !fs::symlink_metadata(&path)
+            .map_err(|e| e.to_string())?
+            .is_file()
+        {
+            return Err("invalid lifecycle journal".into());
+        }
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        if record["id"].as_str() != Some(id) {
+            return Err("lifecycle ID mismatch".into());
+        }
+        fs::remove_file(path).map_err(|e| e.to_string())?;
+        sync_directory(&self.root)
+    }
+
+    /// Keep the lock in the lifecycle child if its supervising process dies.
+    pub fn inherit_lock(&self) -> Result<(), String> {
+        use std::os::fd::AsRawFd;
+        let fd = self._lock.as_raw_fd();
+        // SAFETY: fd is owned by this store and remains open for both calls.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } < 0 {
+            return Err(format!(
+                "inherit lifecycle lock: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
     pub fn open(root: &Path) -> Result<Self, String> {
         let mut builder = DirBuilder::new();
         builder.recursive(true).mode(0o700);
@@ -181,7 +248,7 @@ impl JournalStore {
         let mut journals = Vec::new();
         for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
-            if entry.file_name() == ".lock" {
+            if entry.file_name() == ".lock" || entry.file_name() == ".lifecycle" {
                 continue;
             }
             if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
@@ -284,6 +351,25 @@ mod tests {
             std::process::id(),
             NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed)
         ))
+    }
+
+    #[test]
+    fn lifecycle_marker_survives_reopen_and_requires_exact_resolution() {
+        let root = temporary_root();
+        {
+            let store = JournalStore::open(&root).unwrap();
+            store
+                .begin_lifecycle("lifecycle-test", &["upgrade".into()])
+                .unwrap();
+            assert!(store.require_no_lifecycle().is_err());
+            assert!(store.pending().unwrap().is_empty());
+        }
+        let store = JournalStore::open(&root).unwrap();
+        assert!(store.require_no_lifecycle().is_err());
+        assert!(store.resolve_lifecycle("wrong").is_err());
+        store.resolve_lifecycle("lifecycle-test").unwrap();
+        store.require_no_lifecycle().unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

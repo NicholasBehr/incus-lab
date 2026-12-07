@@ -59,6 +59,24 @@ fn metadata<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
 }
 
 impl IncusCli {
+    pub fn delete_snapshot(&self, project: &str, volume: &SnapshotIntent) -> Result<(), String> {
+        self.check_scope(project)?;
+        if !safe_name(&volume.volume) || !safe_name(&volume.snapshot) {
+            return Err("unsafe snapshot identity".into());
+        }
+        self.run(&[
+            "storage",
+            "volume",
+            "snapshot",
+            "delete",
+            &self.target(&volume.pool)?,
+            &volume.volume,
+            &volume.snapshot,
+            "--project",
+            project,
+        ])?;
+        Ok(())
+    }
     /// The unattended runner can only address the host-local production daemon.
     pub fn production_local() -> Self {
         Self {

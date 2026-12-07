@@ -1,185 +1,151 @@
 # Disposable NixOS backup host lab
 
-The outer Incus `test` project runs a disposable NixOS VM. Inside it, this
-repository's `backup-lab` host configuration runs Incus with synthetic `prod`
-services. Its `fast` and `bulk` pools are loop backed ZFS pools on the VM's
-ext4 root disk. The nested bridge uses `10.78.0.0/24` so it does not collide
-with the outer test network. No production instance, pool, credential, or Borg
-repository is used. The production backup timer stays disabled.
+The outer Incus `test` project runs a disposable NixOS VM containing this
+repository's `hosts/backup-lab` configuration. Its inner `prod` workloads and
+Borg credentials are entirely synthetic. Loop-backed ZFS pools (`fast` 8 GiB,
+`bulk` 4 GiB) sit on the VM's ext4 disk. The nested bridge uses `10.78.0.0/24`,
+separate from the outer `10.77.0.0/24` network. No production access is needed.
 
-From the repository root, launch a public NixOS VM and copy this branch into it:
+The lab declares the same backup module as production, with synthetic credential
+paths, repository URL and separate maintenance key. All three timers are
+excluded from `timers.target`; tests start units explicitly. The production
+host still has backup disabled. The marker in `/etc` identifies this disposable
+host, and privileged test scripts refuse to run without it.
+
+## Bootstrap
+
+From a committed checkout, using a remote restricted to the outer test project:
 
 ```sh
 hostlab=codex-nixos-hostlab
 incus launch images:nixos/26.11 "lab-test:$hostlab" --vm --project test \
   -c limits.cpu=2 -c limits.memory=4GiB -c security.nesting=true \
-  -d root,size=30GiB
-tar -czf /tmp/incus-lab-hostsrc.tar.gz --exclude=.git --exclude=target .
-incus file push /tmp/incus-lab-hostsrc.tar.gz "lab-test:$hostlab/root/source.tar.gz" --project test
-incus exec "lab-test:$hostlab" --project test -- sh -ec '
+  -d root,size=40GiB
+git archive HEAD | gzip >/tmp/incus-lab-source.tar.gz
+incus file push /tmp/incus-lab-source.tar.gz "lab-test:$hostlab/root/source.tar.gz" --project test
+incus exec "lab-test:$hostlab" --project test -- sh -lec '
   mkdir -p /root/incus-lab
   tar -xzf /root/source.tar.gz -C /root/incus-lab
-  nixos-rebuild boot --install-bootloader --flake path:/root/incus-lab#backup-lab
+  cd /root/incus-lab
+  nixos-rebuild boot --install-bootloader --flake .#backup-lab \
+    --option experimental-features "nix-command flakes"
 '
-incus restart "lab-test:$hostlab" --project test
+incus restart "lab-test:$hostlab" --project test --timeout 120
 ```
 
-The reboot is necessary when the public image has a different kernel.
-Activating the configuration before reboot can make the Incus preseed fail
-because the old kernel has no matching ZFS module. Verify the new host:
+Reboot before relying on Incus preseed: the public image's running kernel may
+not have the ZFS module required by the rebuilt system. Check `hostname`,
+`systemctl is-active incus incus-preseed`, `zpool list`, and `incus project list`.
+Use additional VM memory if permitted by the test-project quota; do not change
+that quota or request production access to make a test fit.
+
+Inside the VM, import Debian fixtures, record their immutable fingerprints,
+and provision the synthetic SSH repository and base workloads:
 
 ```sh
-incus exec "lab-test:$hostlab" --project test -- sh -ec '
-  hostname
-  systemctl is-active incus incus-preseed
-  zpool list -o name,size,health
-  incus project list
-  incus storage list
-  systemctl is-enabled incus-backup.timer || true
-'
+incus image copy images:debian/13 local: --project prod --alias hostlab-container
+incus image copy images:debian/13 local: --project prod --alias hostlab-vm --vm
+cimage=$(incus image list --project prod --format json | jq -r '.[] | select(any(.aliases[]; .name == "hostlab-container")) | .fingerprint')
+vimage=$(incus image list --project prod --format json | jq -r '.[] | select(any(.aliases[]; .name == "hostlab-vm")) | .fingerprint')
+cd /root/incus-lab
+bash tests/hostlab-setup.sh "$cimage"
+cargo build --locked --manifest-path packages/incus-backup/Cargo.toml --examples
+runner=$(systemctl show incus-backup.service -p ExecStart --value | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
+capture=/root/incus-lab/packages/incus-backup/target/debug/examples/capture-hostlab
 ```
 
-The expected host name is `incus-backup-lab`; both services are active; `fast`
-and `bulk` are online ZFS pools; `prod` and `test` exist; and the backup timer
-is absent. Create the synthetic container and VirtioFS VM:
+Setup refuses existing instances or credentials. It creates `hostlab-app` and
+`hostlab-db` with fast/bulk volumes, `hostlab-stopped` with fast/fast volumes,
+and `borg-server` in nested test at `10.78.0.3`. The `hostlab-db` base fixture is
+an ordinary container; database recovery is exercised by the full-restore
+SQLite probe. The separate PostgreSQL experiment recorded below installed a
+real PostgreSQL cluster explicitly. Setup pins the server key by reading it
+through Incus, generates disposable SSH keys, forces append-only access for the
+backup key and normal restricted Borg access for maintenance, and initializes
+an encrypted repository. No 1Password or production secrets are needed.
+
+## Acceptance commands
+
+Run these **serially** inside the VM. Finish Nix image builds before deleting
+or rebuilding guest roots: a concurrent sandboxed build can retain mount
+references and make ZFS root deletion report `dataset is busy`.
 
 ```sh
-incus exec "lab-test:$hostlab" --project test -- sh -ec '
-  touch /etc/incus-backup-synthetic-host-lab
-  for name in hostlab-app hostlab-vm; do
-    incus storage volume create fast "${name}-persist" size=512MiB --project prod
-    incus storage volume create bulk "${name}-persist-data" size=512MiB --project prod
-  done
-  incus init images:debian/13 hostlab-app --project prod \
-    -c limits.cpu=1 -c limits.memory=512MiB -d root,size=4GiB
-  incus config device add hostlab-app persist disk pool=fast \
-    source=hostlab-app-persist path=/persist --project prod
-  incus config device add hostlab-app persist-data disk pool=bulk \
-    source=hostlab-app-persist-data path=/persist-data --project prod
-  incus start hostlab-app --project prod
-  incus init images:debian/13 hostlab-vm --vm --project prod \
-    -c limits.cpu=1 -c limits.memory=1GiB -d root,size=6GiB
-  incus config device add hostlab-vm persist disk pool=fast \
-    source=hostlab-vm-persist path=/persist io.bus=virtiofs --project prod
-  incus config device add hostlab-vm persist-data disk pool=bulk \
-    source=hostlab-vm-persist-data path=/persist-data io.bus=virtiofs --project prod
-  incus start hostlab-vm --project prod
-  for name in hostlab-app hostlab-vm; do
-    for n in $(seq 1 30); do
-      if incus exec "$name" --project prod -- true >/dev/null 2>&1; then break; fi
-      sleep 2
-    done
-    incus exec "$name" --project prod -- sh -c \
-      "printf before > /persist/marker; printf secondary-before > /persist-data/marker"
-  done
-  cd /root/incus-lab/packages/incus-backup
-  cargo build --locked --examples
-'
+bash tests/borg-ssh-access.sh 10.78.0.3 /root/borg-backup-key /root/borg-hostlab-key /root/borg-known-hosts
+bash tests/hostlab-discovery.sh "$runner" "$cimage"
+bash tests/hostlab-outage.sh
+bash tests/hostlab-cleanup.sh
+bash tests/hostlab-crash.sh "$runner" "$capture"
+bash tests/hostlab-backend-failures.sh "$runner"
+bash tests/hostlab-upload-interruption.sh
+bash tests/hostlab-commit-interruption.sh "$capture" packages/incus-backup/target/debug/examples/interrupt-archive-hostlab
+bash tests/hostlab-full-restore.sh container "$cimage" tests/guest-storage-probe.py
+bash tests/hostlab-full-restore.sh virtual-machine "$vimage" tests/guest-storage-probe.py
+bash tests/hostlab-dedup.sh
+bash tests/hostlab-timers.sh
+bash tests/hostlab-reboot.sh prepare "$capture"
 ```
 
-For each fixture, capture the two volumes and run the encrypted Borg archive
-and fresh-volume restore exercise. The VM exercise deletes its original
-synthetic VM and volumes after verifying the archive. The test script removes
-only the fresh recovered fixture, leaving the archive and journal for inspection.
+Then gracefully reboot the **outer lab VM** from the client and run
+`bash /root/incus-lab/tests/hostlab-reboot.sh verify unused` inside it.
+The reboot test compares boot IDs and requires the same complete journal to
+be replayed. Keep build/command logs outside fixture directories for review.
+
+The full-restore test creates a fresh container or VM, tests SQLite WAL,
+locking, mmap, fsync, ownership, permissions, ACLs, xattrs, hard links, sparse
+files and identity, backs it up, applies an incompatible schema change, deletes
+its original instance and volumes, and recovers onto fresh fast/fast volumes.
+Set `KEEP_FAILED_FIXTURE=1` to preserve a failing fixture for inspection; remove
+only that identified fixture before retrying. The VM's exact persistence device
+paths are declared in the lab's exclusive VirtioFS mmap allowlist. External
+mounts are excluded from that opt-in and from archive contents.
+
+The crash suite injects termination before/after stop, after each snapshot and
+before/after restart; it checks partial-point refusal and explicit abandonment,
+complete-point replay, inherited locking, and durable lifecycle reconciliation.
+The upload test kills an actual rate-limited upload and requires replay of the
+same point. Timers receive temporary short triggers, then their original
+configuration is restored. Retention integration tests cover similarly named
+historical services and other-host/project exclusion. Append-only SSH tests
+check retained segments and denied repository deletion, not a false assumption
+that logical archive deletion is impossible.
+
+## Built reference images
+
+Build `reference-container-image`, `reference-container-metadata`,
+`reference-vm-image` and `reference-vm-metadata` from the flake, or dispatch CI
+with `stage_service_images=true` and download both artifacts. Verify their
+`SHA256SUMS`, retain `source-revision.txt` and `flake.lock`, then import into the
+nested test project:
 
 ```sh
-incus exec "lab-test:$hostlab" --project test -- sh -ec '
-  binary=/root/incus-lab/packages/incus-backup/target/debug/examples
-  for name in hostlab-app hostlab-vm; do
-    kind=container
-    if [ "$name" = hostlab-vm ]; then kind=virtual-machine; fi
-    point="incus-backup-${name}-nixos"
-    journal="/var/lib/incus-backup-${name}-nixos"
-    "$binary/capture-hostlab" "$name" "$journal" "$point"
-    bash /root/incus-lab/tests/nested-host-borg.sh \
-      "$binary/archive-hostlab" "$point" "$journal" "$name" "$kind"
-  done
-'
+incus image import CONTAINER_METADATA.tar.xz CONTAINER_ROOTFS.tar.xz \
+  --project test --alias hostlab-reference-container
+incus image import VM_METADATA.tar.xz VM_ROOTFS.qcow2 \
+  --project test --alias hostlab-reference-vm
+bash tests/hostlab-reference-images.sh "$runner" \
+  hostlab-reference-container hostlab-reference-vm
 ```
 
-Both fixture types passed on the NixOS host: the restored guest read the
-pre-capture markers, and `/persist-data` was restored from `bulk` onto `fast`.
-The archive script currently assumes that fixture layout.
+This checks the actual image's mount guards, loopback workload and persistence
+across rebuild under the lifecycle wrapper. It also checks that instance
+snapshots block rebuild while independent custom-volume snapshots do not.
+These images use test identities and are examples, not production services.
+Production uses the same pinned-artifact promotion procedure with a separately
+declared service image; agents never need production read credentials.
 
-The Rust staging adapter was also exercised on this NixOS host. Use a fresh
-recovery point and journal directory after the earlier exercise:
+## Evidence and cleanup
 
-```sh
-incus exec "lab-test:$hostlab" --project test -- sh -ec '
-  binary=/root/incus-lab/packages/incus-backup/target/debug/examples
-  point=incus-backup-managed-nixos
-  journal=/var/lib/incus-backup-managed-nixos
-  "$binary/capture-hostlab" hostlab-app "$journal" "$point"
-  export BORG_PASSPHRASE=synthetic-only-hostlab-passphrase
-  export BORG_BASE_DIR=/var/tmp/incus-backup-synthetic-borg-state
-  "$binary/archive-managed-hostlab" "$journal" \
-    /run/incus-backup-managed-app /var/tmp/incus-backup-rust-borg hostlab-app
-  test ! -e /run/incus-backup-managed-app
-'
-```
+The [acceptance ledger](backup-acceptance.md) distinguishes executed tests from
+outstanding gates. Earlier manual tests also restored PostgreSQL 17: row `A`
+was captured on bulk, the original advanced to `B`, and a fresh container
+restored on fast returned `A` while the original still returned `B`. This was
+a clean-shutdown database restore, not an online database snapshot.
 
-This passed: the archive contained the pre-capture marker and the temporary
-mounts were removed. A further test left a read only mount to an older
-snapshot in the stage directory. The adapter rejected it without unmounting
-it. Replacing it with the journal's exact snapshot allowed the retry to clear
-the stale stage and complete the archive.
-
-A synthetic Borg SSH server was then created as a Debian container in the
-nested `test` project. It ran `openssh-server` and Borg 1.4 with a dedicated
-`borg` user and an authorized key forced to
-`borg serve --restrict-to-path /home/borg`. The NixOS host pinned the server's
-Ed25519 host key from Incus, then used `BORG_RSH` with `BatchMode=yes`,
-`IdentitiesOnly=yes`, and strict host checking. It initialized a `repokey`
-encrypted repository over SSH. A fresh `hostlab-app` recovery point was
-archived through `archive-managed-hostlab` to `borg@10.78.0.3:repo`; Borg
-extracted both marker files from the remote archive successfully. The SSH key,
-passphrase, server, and repository were synthetic. Production credential
-provisioning, retention, database recovery, and capture crash injection remain
-open gates.
-
-The full `incus-backup run` command was then tested against the same SSH
-repository. It archived the running `hostlab-app`, restored both markers from
-the new archive, left the service running, and removed the staging mounts. A
-complete but unarchived recovery point was created with `capture-hostlab` in
-`/var/lib/incus-backup/journals`; the next `run` archived that point exactly
-once without taking an additional snapshot. A plaintext Borg repository was
-rejected during preflight, before any new journal or service stop.
-
-A VM-only NixOS overlay enabled `services.incusBackup` with the synthetic
-`ssh://borg@10.78.0.3/./repo` URL and three files under `/root`: a passphrase,
-an SSH private key, and a pinned `known_hosts` file. Its timer was excluded
-from `timers.target`, and `systemctl start incus-backup.service` exercised the
-real oneshot. The generated unit loaded the files with `LoadCredential=` and
-passed only credential paths to Borg and SSH. The first run passed for the
-running fast/bulk service. A second synthetic container, `hostlab-stopped`,
-used both `/persist` and `/persist-data` on `fast` and was stopped before the
-next run. That run exposed that Incus unmounts stopped guests' custom volumes;
-its complete snapshots remained journaled. After dataset resolution was fixed,
-the following run archived the pending point, restored both marker files, and
-left `hostlab-stopped` stopped. It also archived the running service. The
-repository's committed `backup-lab` configuration still disables the timer.
-
-A PostgreSQL 17 container, `hostlab-db`, then ran with its data directory at
-`/persist-data/postgresql` on `bulk` and `/persist` on `fast`. The database
-`appdb` contained row `A` when `systemctl start incus-backup.service` took the
-backup. After the service resumed, the row was updated to `B`. The archived
-volumes were extracted and copied into new `fast` volumes attached to a fresh
-`hostlab-db-recovered` container. With its PostgreSQL cluster stopped, the
-fresh data directory was replaced by the archived one. The recovered cluster
-started and returned `A`, while the original returned `B`; the restored
-`/persist/marker` read `db-primary`. The test demonstrates clean shutdown
-recovery and moving data from `bulk` to `fast` without using the original
-instance or volumes.
-
-The VM-only overlay then activated the `incus-backup-verify.service` unit with
-the same synthetic systemd credentials while keeping both timers disabled.
-`systemctl start incus-backup-verify.service` completed successfully against
-the SSH repository, and the unit logged `Borg repository data verified`.
-Local Borg tests also exercise the full data check on an encrypted archive
-and reject an unencrypted repository. The Nix timer assertion and formatting
-checks passed in the lab VM. No production repository has been checked.
-
-Remove the outer VM when the test is complete:
+All fixture names and credentials are synthetic. Failed journals intentionally
+remain for inspection, and abandoned partial snapshots require an explicit
+cleanup decision. To discard the entire lab after collecting evidence, delete
+only its outer test VM:
 
 ```sh
 incus delete "lab-test:$hostlab" --force --project test

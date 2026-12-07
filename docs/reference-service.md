@@ -1,37 +1,49 @@
-# Reference service gate
+# Reference service images
 
-`examples/reference-container.nix` and `examples/reference-vm.nix` are minimal
-NixOS guest modules. Both import the shared reference workload, guard tailscaled
-and a read-only HTTP service with `incusGuestPersistence`, and keep Tailscale
-state on `/persist`. The HTTP listener binds only to `127.0.0.1:8080`; a test
-operator may expose it through authenticated Tailscale Serve after enrolling a
-disposable `test` identity. No production identity or secret is included. The
-modules are evaluated in CI; the container system and HTTP workload are also
-built and tested there. They are not bootable Incus images or deployed instances.
+`examples/reference-container.nix` and `examples/reference-vm.nix` build bootable
+Incus images from the locked NixOS input. Both share a minimal HTTP workload,
+guard tailscaled and the application with `incusGuestPersistence`, and keep
+Tailscale state on `/persist`. HTTP binds only to `127.0.0.1:8080`. The examples
+use the `test` project and contain no production identity or secret.
 
-## Live rebuild proof
+The flake exports `reference-container-image`, `reference-container-metadata`,
+`reference-vm-image` and `reference-vm-metadata`. Dispatch CI with
+`stage_service_images=true` to obtain importable artifacts containing metadata,
+root payload, source revision, locked inputs and SHA256 checksums. Download and
+verify an artifact before importing it into `test`; retain the same bytes and
+fingerprint for any later operator-controlled promotion of a production service
+built by the equivalent procedure. These reference images themselves are test
+workloads, not production deployments.
 
-The following test uses a remote whose certificate is restricted to the `test`
-project. It requires cached Debian container and VM image fingerprints. Find
-them with `incus image list lab-test: --format json`; select one fingerprint of
-each type. Then run:
+## Tested behavior
 
-```sh
-bash tests/incus-reference-rebuild.sh lab-test CONTAINER_FINGERPRINT VM_FINGERPRINT
-```
+`tests/hostlab-reference-images.sh` boots both actual built images on the nested
+NixOS host. It verifies that missing and incorrect volume markers prevent the
+application from starting. It then creates an instance snapshot, confirms that
+rebuild is rejected, removes that test snapshot, creates an independent custom
+volume snapshot, and successfully rebuilds the root under `incus-backup
+with-lock`. The root sentinel disappears while service content and synthetic
+persistent identity remain. The loopback HTTP workload starts after rebuild.
+Both container and VM tests passed on 2026-12-07. The VM fixture uses a 6 GiB
+root disk because the generated image exceeds 4 GiB.
 
-The script first verifies that `test` is restricted. It creates uniquely named,
-non-ephemeral instances and independent filesystem custom volumes, with the VM
-using `fast` for `/persist`, `bulk` for `/persist-data`, and explicit VirtioFS.
-It records data on the volumes and a sentinel on each root, stops the guest,
-snapshots the owned volumes, and rebuilds from the same pinned image without
-`--force`. After restarting, it checks that the root sentinel is gone, both
-volume data and markers remain, and the mount guard accepts the actual mounts.
-It deletes only the fixtures it created, including on failure.
+The same test uses the real lifecycle wrapper; a failed child leaves a durable
+record requiring explicit reconciliation. The separate crash suite checks
+supervisor death, failed children and incorrect reconciliation IDs. Full
+container and VM archive recovery, database schema rollback and filesystem
+metadata tests are described in [backup testing](backup-testing.md).
 
-The test was run on 2026-12-07 against the restricted `lab-test` remote. Both
-container and VM rebuilds passed, and `fast` and `bulk` had no leftover custom
-volumes from the test. This exercises rebuild and mount semantics with Debian
-images. It does not prove that the NixOS modules boot as Incus images or that
-Tailscale enrollment, Serve, or tailnet ingress works. Those require a separate
-test with bootable NixOS images and disposable test identities.
+The earlier `tests/incus-reference-rebuild.sh` also passed with cached Debian
+container and VM images through a restricted outer test-project certificate.
+That lightweight test exercises root replacement and independent volume
+snapshots without deploying the NixOS workload.
+
+CI additionally checks the startup guard, HTTP listener, guest declarations and
+host network policy. No real Tailscale identity is enrolled by these tests.
+Authenticated Serve and a specific service's tailnet ACLs require a disposable
+identity rehearsal before that service is deployed; do not reuse a production
+identity in the lab. Workload-specific database migrations and performance
+likewise belong in that service's release acceptance plan.
+
+For setup and commands see [virtual-host testing](backup-testing.md). For the
+upgrade and paired root/data recovery policy see [the service contract](service-contract.md).

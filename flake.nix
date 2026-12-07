@@ -77,6 +77,10 @@
         disko = disko.packages.${system}.disko;
         inherit (pkgs) sbctl;
         incus-backup = backupPackage;
+        reference-container-image = referenceContainer.config.system.build.tarball;
+        reference-container-metadata = referenceContainer.config.system.build.metadata;
+        reference-vm-image = referenceVm.config.system.build.qemuImage;
+        reference-vm-metadata = referenceVm.config.system.build.metadata;
         backup-lab-image = backupLab.config.system.build.qemuImage;
         backup-lab-metadata = backupLab.config.system.build.metadata;
         vm-disko = storageTest.config.system.build.diskoScript;
@@ -135,6 +139,7 @@
         network-policy = import ./tests/network-policy.nix { inherit pkgs; };
         incus-management = import ./tests/incus-management.nix { inherit pkgs; };
         guest-persistence = import ./tests/guest-persistence.nix { inherit pkgs; };
+        exclusive-virtiofs = import ./tests/exclusive-virtiofs.nix { inherit pkgs backupLab; };
         backup-timer =
           assert import ./tests/backup-timer.nix { inherit nixpkgs pkgs; };
           pkgs.runCommand "backup-timer" { } "touch $out";
@@ -173,10 +178,7 @@
         shellcheck = pkgs.runCommand "shell-analysis" { nativeBuildInputs = [ pkgs.shellcheck ]; } ''
           shellcheck --shell=bash ${./modules/nixos/scripts/incus-tailscale.sh}
           shellcheck --shell=bash ${./modules/nixos/scripts/check-service-mount.sh}
-          shellcheck --shell=bash ${./tests/incus-backup-plan.sh}
-          shellcheck --shell=bash ${./tests/incus-reference-rebuild.sh}
-          shellcheck --shell=bash ${./tests/incus-live-capture.sh}
-          shellcheck --shell=bash ${./tests/nested-host-borg.sh}
+          shellcheck --shell=bash ${self}/tests/*.sh
           touch "$out"
         '';
       }

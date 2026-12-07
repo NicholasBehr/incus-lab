@@ -59,10 +59,10 @@ automatic instance snapshots add no consistent recovery point for independent
 persistent volumes and would block `incus rebuild`. A manually created instance
 snapshot must be reviewed and removed before rebuilding.
 Instance snapshots do not include attached custom volumes. They are not a
-service backup. The planned production backup service will stop an instance
-gracefully, snapshot its owned persistent volumes as one recovery point, then
-restart it before upload. It is not yet implemented; arrange an independently
-verified backup before placing irreplaceable data in production.
+service backup. The implemented [backup runner](backup.md) stops an instance
+gracefully, snapshots its owned persistence as one recovery point, and resumes
+an originally running instance before upload. Production enablement and real
+credentials remain operator steps; verify restoration before relying on it.
 `incus rebuild` requires an instance without instance snapshots. Independent
 custom-volume snapshots do not block it. See the
 [production upgrade policy](service-contract.md#production-upgrade-and-root-rotation).

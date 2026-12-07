@@ -1,8 +1,9 @@
-use crate::archive::{Manifest, ManifestVolume};
+use crate::archive::{Manifest, ManifestVolume, RecoveryMetadata};
 use crate::incus_backend::IncusCli;
 use crate::journal::{Journal, Phase, SnapshotIntent};
 use crate::snapshot::SnapshotBackend;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -115,7 +116,7 @@ fn role(
     }
 }
 
-fn backing_snapshot(
+pub fn backing_snapshot(
     journal: &Journal,
     intent: &SnapshotIntent,
 ) -> Result<(String, String), String> {
@@ -186,6 +187,36 @@ pub struct Stage {
 }
 
 impl Stage {
+    /// A process can die after committing its journal but before unmounting.
+    /// Only remove mounts belonging to the remotely verified recovery point.
+    pub fn cleanup_committed(
+        root: &Path,
+        journal: &Journal,
+        manifest: &Manifest,
+    ) -> Result<(), String> {
+        if !root.try_exists().map_err(|e| e.to_string())? {
+            return Ok(());
+        }
+        plain_directory(root)?;
+        let stored = root.join("manifest.json");
+        if stored.exists() {
+            let staged: Manifest =
+                serde_json::from_slice(&fs::read(stored).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            staged.validate(journal, &manifest.host)?;
+        }
+        for volume in &manifest.volumes {
+            let target = root.join(&volume.archive_path);
+            if let Some(source) = mount_source(&target)? {
+                if source != format!("{}@snapshot-{}", volume.dataset, volume.snapshot) {
+                    return Err(format!("unexpected committed staging mount: {source}"));
+                }
+                command("umount", &[target.to_str().ok_or("invalid stage path")?])?;
+            }
+        }
+        remove_stage_tree(root)
+    }
+
     pub fn path(&self) -> &Path {
         &self.root
     }
@@ -261,7 +292,14 @@ impl Stage {
         fs::create_dir(root.join("volumes")).map_err(|error| error.to_string())?;
         let mut volumes = Vec::new();
         let mut volume_metadata = Vec::<Value>::new();
+        let mut volume_properties = BTreeMap::new();
+        let mut capture_timestamp_unix = u64::MAX;
         for (intent, name, mount, dataset, guid, snapshot) in resolved {
+            capture_timestamp_unix = capture_timestamp_unix.min(
+                single_line("zfs", &["get", "-Hp", "-o", "value", "creation", &snapshot])?
+                    .parse::<u64>()
+                    .map_err(|e| e.to_string())?,
+            );
             let target = root.join("volumes").join(name);
             fs::create_dir(&target).map_err(|error| error.to_string())?;
             command(
@@ -297,7 +335,13 @@ impl Stage {
                 intent.pool, intent.volume, journal.project
             );
             let raw = command("incus", &["--force-local", "query", &path])?;
-            volume_metadata.push(serde_json::from_str(&raw).map_err(|error| error.to_string())?);
+            let details: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+            let payload = details.get("metadata").unwrap_or(&details);
+            let properties: BTreeMap<String, String> =
+                serde_json::from_value(payload["config"].clone())
+                    .map_err(|error| error.to_string())?;
+            volume_properties.insert(intent.volume.clone(), properties);
+            volume_metadata.push(details);
             volumes.push(ManifestVolume {
                 pool: intent.pool.clone(),
                 source: intent.volume.clone(),
@@ -308,6 +352,43 @@ impl Stage {
                 archive_path: format!("volumes/{name}"),
             });
         }
+        #[derive(serde::Deserialize)]
+        struct RecoveryInstance {
+            expanded_config: BTreeMap<String, String>,
+            expanded_devices: BTreeMap<String, BTreeMap<String, String>>,
+        }
+        let raw = command(
+            "incus",
+            &[
+                "--force-local",
+                "query",
+                &format!(
+                    "/1.0/instances/{}?project={}",
+                    journal.instance, journal.project
+                ),
+            ],
+        )?;
+        let details: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let instance: RecoveryInstance =
+            serde_json::from_value(details.get("metadata").unwrap_or(&details).clone())
+                .map_err(|e| e.to_string())?;
+        let mut persistence_devices = BTreeMap::new();
+        let mut external_dependencies = BTreeMap::new();
+        for (name, device) in instance.expanded_devices {
+            if device.get("type").map(String::as_str) != Some("disk") {
+                continue;
+            }
+            match device.get("path").map(String::as_str) {
+                Some("/persist" | "/persist-data") => {
+                    persistence_devices.insert(name, device);
+                }
+                Some("/") => {}
+                _ => {
+                    external_dependencies.insert(name, device);
+                }
+            }
+        }
+        let config = instance.expanded_config;
         let manifest = Manifest {
             schema_version: 1,
             host: host.into(),
@@ -319,6 +400,26 @@ impl Stage {
             consistency: "clean-shutdown".into(),
             root_included: false,
             volumes,
+            recovery_metadata: Some(RecoveryMetadata {
+                capture_timestamp_unix,
+                configuration_revision: config.get("user.service.revision").cloned(),
+                root_image: config.get("volatile.base_image").cloned(),
+                image_properties: config
+                    .iter()
+                    .filter(|(key, _)| key.starts_with("image."))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+                ownership_mapping: config
+                    .iter()
+                    .filter(|(key, _)| {
+                        key.contains("idmap") || key.as_str() == "security.privileged"
+                    })
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+                persistence_devices,
+                external_dependencies,
+                volume_properties,
+            }),
         };
         manifest.validate(journal, host)?;
         let instance = &journal.instance;

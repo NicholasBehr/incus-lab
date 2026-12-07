@@ -22,8 +22,12 @@ let
   borgEnvironment = {
     BORG_REPO = cfg.repository;
     BORG_PASSCOMMAND = "${pkgs.coreutils}/bin/cat %d/borg-passphrase";
-    BORG_RSH = "${pkgs.openssh}/bin/ssh -i %d/ssh-key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%d/known-hosts -o PasswordAuthentication=no";
+    BORG_RSH = "${pkgs.openssh}/bin/ssh -i %d/ssh-key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%d/known-hosts -o PasswordAuthentication=no -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3";
     BORG_BASE_DIR = "/var/cache/incus-backup/borg";
+    # Network-dependent auto-detection can change when test wrappers or host
+    # interfaces change, preventing Borg from recognizing its own stale locks.
+    BORG_HOST_ID = "%H@%m";
+    BORG_SECURITY_DIR = "/var/lib/incus-backup/borg-security";
   };
   borgCredentials = [
     "borg-passphrase:${toString cfg.passphraseFile}"
@@ -44,10 +48,28 @@ in
       default = "*-*-* 02:00:00";
       description = "Systemd OnCalendar expression in the host's timezone.";
     };
+    minimumFreeBytes = mkOption {
+      type = types.ints.positive;
+      default = 268435456;
+      description = "Minimum free bytes in each source pool before capture; a 10 percent reserve also applies.";
+    };
     verificationSchedule = mkOption {
       type = types.str;
       default = "Sun *-*-* 03:00:00";
       description = "Systemd OnCalendar expression for full Borg data verification.";
+    };
+    maintenance = {
+      enable = mkEnableOption "scheduled Borg pruning and compaction";
+      sshKeyFile = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Separate host-local maintenance SSH key, never loaded by backup.";
+      };
+      schedule = mkOption {
+        type = types.str;
+        default = "Sun *-*-* 05:00:00";
+        description = "Systemd calendar for per-service retention and compaction.";
+      };
     };
     repository = mkOption {
       type = types.str;
@@ -74,6 +96,12 @@ in
   config = mkIf cfg.enable {
     assertions = [
       {
+        assertion =
+          !cfg.maintenance.enable
+          || (validCredential cfg.maintenance.sshKeyFile && cfg.maintenance.sshKeyFile != cfg.sshKeyFile);
+        message = "incusBackup maintenance requires a separate host-local SSH key";
+      }
+      {
         assertion = cfg.package != null;
         message = "incusBackup requires a runner package";
       }
@@ -92,6 +120,36 @@ in
     ];
     systemd = {
       services = {
+        incus-backup-maintain = mkIf cfg.maintenance.enable {
+          description = "Prune and compact production service backups";
+          path = borgPath ++ [ pkgs.hostname ];
+          environment = borgEnvironment;
+          after = [ "network-online.target" ];
+          wants = [ "network-online.target" ];
+          unitConfig.RequiresMountsFor = [ "/persist" ];
+          serviceConfig = {
+            Type = "oneshot";
+            User = "root";
+            ExecStart =
+              if cfg.package == null then
+                [ "/bin/false" ]
+              else
+                [
+                  "${cfg.package}/bin/incus-backup prune"
+                  "${cfg.package}/bin/incus-backup compact"
+                ];
+            LoadCredential = [
+              "borg-passphrase:${toString cfg.passphraseFile}"
+              "ssh-key:${toString cfg.maintenance.sshKeyFile}"
+              "known-hosts:${toString cfg.knownHostsFile}"
+            ];
+            StateDirectory = "incus-backup";
+            StateDirectoryMode = "0700";
+            CacheDirectory = "incus-backup";
+            CacheDirectoryMode = "0700";
+            UMask = "0077";
+          };
+        };
         incus-backup = {
           description = "Back up production Incus service persistence";
           path =
@@ -103,7 +161,9 @@ in
               hostname
             ]
             ++ borgPath;
-          environment = borgEnvironment;
+          environment = borgEnvironment // {
+            INCUS_BACKUP_MIN_FREE_BYTES = toString cfg.minimumFreeBytes;
+          };
           requires = [ "incus.service" ];
           after = [
             "incus.service"
@@ -149,6 +209,15 @@ in
         };
       };
       timers = {
+        incus-backup-maintain = mkIf cfg.maintenance.enable {
+          description = "Production backup retention schedule";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnCalendar = cfg.maintenance.schedule;
+            Persistent = true;
+            Unit = "incus-backup-maintain.service";
+          };
+        };
         incus-backup = {
           description = "Daily production Incus service backup schedule";
           wantedBy = [ "timers.target" ];

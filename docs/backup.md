@@ -1,165 +1,154 @@
-# Production backup implementation status
+# Service backups
 
-The repository provides `incus-backup plan` and an unattended `incus-backup run`
-command. The runner has passed synthetic NixOS host tests, but the production
-timer is disabled and retention and full recovery checks are incomplete. Do
-not rely on it yet as protection for production data.
+`incus-backup` is a host-local Rust runner packaged by Nix. It backs up each
+eligible `prod` service's exclusive `/persist` filesystem volume and optional
+`/persist-data` filesystem volume, plus recovery metadata. It excludes instance
+roots, host state, `/data`, other external mounts, unattached volumes, and every
+non-production project. Agents use only the outer `test` project; the unattended
+runner uses the host's local Incus socket and ZFS tools.
 
-The intended runner is a host-local, unattended systemd oneshot triggered by a
-timer. Each run covers all eligible `prod` services. Host `/persist`, host root,
-and `/nix` are excluded. The schedule and credentials belong to the host service,
-not to an agent token.
-`modules/nixos/incus-backup.nix` provides the service and timer definitions,
-with a default daily schedule of 02:00 in the host timezone (`Europe/Zurich`).
-The `schedule` option accepts a systemd calendar expression. `Persistent=true`
-causes a missed run to start after the timer becomes active again. The module is
-imported by the host but disabled. It accepts an SSH repository URL and three
-host-local files for the Borg passphrase, SSH private key, and pinned SSH host
-key. Systemd loads those files as credentials at service start; no secret
-content is placed in a Nix store path. The Borg passphrase is read through
-`BORG_PASSCOMMAND`, and SSH runs with strict host-key checking. Borg 1 supports
-these environment variables, and systemd expands `%d` to the per-unit
-credential directory in environment settings. [Borg environment variables](https://borgbackup.readthedocs.io/en/stable/usage/general.html), [systemd credentials](https://freedesktop.org/software/systemd/man/latest/systemd.exec.html).
-Host recovery therefore follows the Git-based rebuild procedure in
-`recovery.md`. Secure Boot material and Borg recovery credentials need their
-separate off-host recovery copies; new host and tailnet identities can be
-enrolled during reconstruction.
+The production configuration keeps backup disabled. Consult the
+[acceptance ledger](backup-acceptance.md) for executed tests and outstanding
+release gates; enabling production and supplying real credentials are operator
+steps. No real production service or repository is used by the tests.
 
-The Rust library now includes a recovery journal store. It uses an exclusive
-filesystem lock, creates journals before side effects, synchronizes each
-temporary file and directory, and atomically replaces phase records. Journal
-validation binds one recovery point to the canonical `/persist` volume and
-optional `/persist-data` volume. Incomplete or corrupt records fail closed.
-The host declares `/var/lib/incus-backup` persistent across root rollback. The
-Rust library now has a snapshot capture state machine. It checks instance
-identity and exclusive volume attachment, writes the journal before stopping a
-running service, verifies it is stopped, snapshots every declared volume, then
-resumes only a service that was running. A stopped service stays stopped. If
-capture fails, the journal and any completed snapshots remain, and the service
-stays stopped for explicit reconciliation. Tests cover successful two-volume
-capture and partial failure. An Incus CLI backend now uses explicit project
-scope, validates each volume's exclusive attachment, and creates snapshots
-without reuse or automatic expiry. Remote access in this backend is restricted
-to `test`; production access is host-local only. The restricted test token does
-not reveal pool configuration, so its live test checks the ZFS driver and volume
-properties but cannot prove inherited `zfs.block_mode`. The host-local
-production path requires that configuration.
+## Configuration
 
-`tests/incus-live-capture.sh` has been run against the restricted `lab-test`
-project for a container with both volumes on `fast` and a VirtioFS VM split
-across `fast` and `bulk`. Both were stopped, snapshotted, and restarted by the
-Rust state machine. Fresh test volumes copied from each snapshot retained the
-pre-restart file contents, including a `bulk` to `fast` copy. The test cleaned up
-its own instances and volumes. Run it with:
-
-```sh
-cargo build --locked --manifest-path packages/incus-backup/Cargo.toml --example capture-test
-bash tests/incus-live-capture.sh lab-test CONTAINER_IMAGE_FINGERPRINT VM_IMAGE_FINGERPRINT \
-  packages/incus-backup/target/debug/examples/capture-test
+```nix
+services.incusBackup = {
+  enable = true;
+  package = pkgs.callPackage ../../packages/incus-backup/package.nix {};
+  repository = "ssh://REPOSITORY@HOST/./repo";
+  schedule = "*-*-* 02:00:00";
+  verificationSchedule = "Sun *-*-* 03:00:00";
+  passphraseFile = "/var/lib/incus-backup-credentials/passphrase";
+  sshKeyFile = "/var/lib/incus-backup-credentials/append-only-key";
+  knownHostsFile = "/var/lib/incus-backup-credentials/known-hosts";
+  maintenance = {
+    enable = true;
+    sshKeyFile = "/var/lib/incus-backup-credentials/maintenance-key";
+    schedule = "Sun *-*-* 05:00:00";
+  };
+};
 ```
 
-The library also has a Borg 1 archive step. It requires a private staging
-directory with a matching manifest, configured and expanded Incus metadata,
-and only the declared snapshot trees. It rejects repositories without Borg
-encryption, checks the committed archive's paths and manifest, and advances
-the journal to `archived` only after verification. If Borg committed before a
-crash, the same recovery point can recognize and verify that archive on retry.
-Local tests initialize disposable encrypted Borg repositories, extract both
-volumes, verify exclusions, and exercise that retry path. A host-local staging
-adapter now resolves each Incus volume's mounted ZFS dataset, verifies the
-named snapshot and GUID, mounts it read only, gathers scoped Incus metadata,
-and writes the recovery manifest. It unmounts after archiving. On retry, it
-only clears a stale stage whose mounts match the journal; an unexpected mount
-is left untouched and fails the run. The `run` command now validates every
-`prod` service and the encrypted Borg repository before capture, replays
-complete pending recovery points, then captures and archives each service under
-one journal lock. It refuses partial capture journals for explicit
-reconciliation. Completed archives and host snapshots are retained; automatic
-retention is not implemented yet.
+Schedules use the host timezone, currently `Europe/Zurich`. Persistent timers
+catch up missed runs. Choose verification and maintenance windows large enough
+for the repository: all commands share a nonblocking host-wide lock, and a
+conflicting invocation fails visibly rather than running concurrently. Monitor
+unit failures and the age of each service's latest verified archive.
 
-`incus-backup verify` acquires the same journal lock and runs Borg 1
-`check --verify-data` against the encrypted repository. This reads archive
-metadata and data for integrity without repair or pruning. A separate weekly
-systemd timer defaults to Sunday 03:00, and `verificationSchedule` accepts a
-systemd calendar expression. It uses the same host-local credentials as the
-backup unit. The full data check can take a long time as the repository grows;
-the lock prevents it from overlapping the backup runner. [Borg check](https://borgbackup.readthedocs.io/en/stable/usage/check.html).
+Systemd loads credential files at execution; secrets never enter the Nix store.
+SSH requires a pinned host key, noninteractive public-key authentication, and
+bounded connection/keepalive timeouts. Backup and verification use the
+append-only key. Maintenance loads a distinct key. The encrypted Borg 1
+repository must already exist; unencrypted repositories are rejected.
 
-If a journal remains in `quiescing`, inspect the service state and each named
-snapshot before taking any further backup. The runner leaves the partial set
-untouched and stops. A service may have run between snapshots, so the existing
-snapshots cannot automatically be treated as a consistent set. An operator
-must decide whether to preserve the partial point for recovery or discard it
-and take a new clean-shutdown capture. There is no automatic deletion path for
-these journals or snapshots yet.
+Borg security state and journals live under persistent `/var/lib/incus-backup`;
+rebuildable cache data lives under `/var/cache/incus-backup`. The systemd units
+set `BORG_HOST_ID=%H@%m` so changes in network interfaces or command PATH do not
+prevent recognition of stale local locks. Machine identity persists across
+host root rollback. Never clone that identity to a concurrently active host.
+See [Borg environment variables](https://borgbackup.readthedocs.io/en/1.4.4/usage/general.html).
 
-A disposable VM in the outer `test` project now runs this repository's NixOS
-`backup-lab` host configuration. It uses loop backed `fast` and `bulk` ZFS
-pools on an ext4 VM disk and a synthetic inner `prod` project. The host-local
-Rust backend captured both volumes of a container and a VirtioFS VM. The test
-mounted the resulting ZFS snapshots read only, created encrypted Borg
-archives, and restored data into fresh Incus volumes and guests. For the VM
-exercise, the original synthetic VM and volumes were deleted after the archive
-was verified, and `/persist-data` was restored from `bulk` onto `fast`. Both
-restored markers were read from the new VM. A further test used a synthetic
-Borg server in the nested `test` project, a pinned SSH host key, a restricted
-`borg serve` command, and an encrypted repository. The managed staging adapter
-archived over SSH and both markers were extracted from that remote archive.
-All credentials in the lab were disposable.
-The NixOS systemd oneshot was also activated through a VM-only test overlay.
-It loaded synthetic credentials from outside the Nix store, archived both a
-running fast/bulk container and a stopped fast/fast container, and kept the
-stopped container stopped. A failed first attempt revealed that Incus unmounts
-custom volumes of stopped guests. Dataset resolution now uses the ZFS pool
-identity from Incus and cross-checks any live mount. The next run replayed the
-stopped service's complete snapshot set and both marker files were extracted
-from its SSH Borg archive. The committed host leaves the timer disabled.
-The same oneshot also backed up a running PostgreSQL 17 container with
-`/persist` on `fast` and its data directory under `/persist-data` on `bulk`.
-After the backup, a row changed from `A` to `B` in the original database.
-The archived PostgreSQL data was restored into a fresh container with both
-volumes on `fast`. PostgreSQL started and returned `A` from the recovered
-database, while the original still returned `B`; the `/persist` marker was
-also recovered. This tests a clean shutdown database backup and a pool
-relocation, not an online database snapshot.
-See [backup-testing.md](backup-testing.md) for the disposable host-lab procedure.
+## Capture, upload and cleanup
 
-## Read-only plan
+`incus-backup plan` prints a read-only JSON plan and exits unsuccessfully for
+contract violations. Discovery uses Incus's structured API, explicit `prod`
+scope, and argument arrays. It validates canonical volume names, actual pool
+type, filesystem content, exclusivity, independence from instance deletion,
+allowed pool placement, and explicit VirtioFS without unsafe caching for VMs.
+An invalid service is reported and untouched; independent valid services may
+still complete, but the overall run reports failure.
 
-Build the `incus-backup` flake package on a Linux builder, then run:
+`incus-backup run` first checks encrypted repository access. Before each new
+capture it requires at least 10% free pool capacity and `minimumFreeBytes`
+(default 256 MiB). It durably records the instance UUID, original state and
+intended snapshot set, gracefully stops a running instance, verifies it is
+stopped, and snapshots every owned volume before restarting it. Intentionally
+stopped instances stay stopped. No forced shutdown is used.
 
-```sh
-incus-backup plan
+Upload reads read-only ZFS snapshot mounts at stable per-service staging paths
+under `/run/incus-backup`, never live persistence directories. Replay also
+cleans matching stale mounts left by process death after archive commit.
+One archive contains both volumes from one quiesced point:
+
+```
+manifest.json
+config/instance.yaml
+config/expanded.yaml
+config/volumes.json
+volumes/persist/
+volumes/persist-data/       # only if declared
 ```
 
-The command queries the local Incus daemon for `prod` instances only. Its JSON
-output lists each instance's included persistence volumes, excluded disks, and
-contract violations. It exits unsuccessfully if a query fails or any instance
-violates the checked rules. It does not access `test` or `default` instances.
+Archive names are `HOST--prod--SERVICE--incus-backup-UNIXNANOSECONDS-PID`.
+The manifest records logical paths, source pools and datasets, snapshot GUIDs,
+original state and clean-shutdown consistency. New manifests also contain the
+UTC capture time as Unix seconds, `user.service.revision` when available,
+`volatile.base_image`, image properties, ownership/idmap settings, device
+mappings, volume properties and excluded dependency references. Keep release
+artifacts and declarative source revisions independently; exported volatile
+configuration is evidence, not replayable desired state.
 
-The checked rules include production project classification, non-ephemeral
-lifecycle, running or stopped status, expanded device availability, exactly one
-`/persist` mount on `fast`, optional `/persist-data` on `fast` or `bulk`, and
-explicit VirtioFS for VM persistence. Included devices must refer to independent
-Incus custom filesystem volumes in a ZFS pool, with a single recorded owner.
-Root and external devices are excluded. Nested disks under the persistence
-paths are rejected until the archive implementation can prove safe traversal.
+The runner verifies committed archive paths and manifest. Before deleting local
+snapshots it performs Borg data verification, confirms the live instance and
+exclusive attachments still match, and checks snapshot dataset identity and
+GUID. Only its exact snapshots are deleted. A successfully cleaned journal is
+retained as an audit record. There is at most one active capture per service;
+upload failures preserve the complete set and retry that point before creating
+another. Successful local snapshots are therefore bounded by upload/verification
+completion, not an arbitrary expiry that could destroy the only pending copy.
 
-The planner queries Incus's structured API. It uses `--force-local`, explicit
-argument arrays, and a fixed `prod` project query. It does not print expanded
-guest configuration, which could contain secrets. Its JSON result is a plan,
-not a recovery manifest or proof that a dataset is accessible.
+## Interruption and lifecycle recovery
 
-## Required work before production backup
+| Durable phase | Next action |
+| --- | --- |
+| `prepared`, `quiescing` | Ambiguous or partial capture; automatic replay refuses this service. Inspect state and snapshots. |
+| `snapshotted` | Complete set; revalidate identity and resume only if originally running. |
+| `resumed` | Retry upload of the same set; an already committed matching archive is verified and reused. |
+| `archived` | Verify off-host data and retry exact snapshot cleanup. |
+| `cleaned` | Complete; no further action. |
+| `abandoning` | Retry the explicitly requested abandonment after checking identity. |
+| `abandoned` | Rejected capture; snapshots remain for operator inspection. |
 
-Before production use, the runner must coordinate with root rotation,
-reconcile partial capture after interruption, implement bounded retention for
-remote archives and host snapshots, validate scheduled full verification, and complete
-automated restoration tests. A manual PostgreSQL recovery test passed, but
-database recovery across schema upgrades remains to be tested. Actual production
-credentials and their off-host recovery copies are not provisioned. The timer
-remains disabled until those gates pass.
+After inspecting an ambiguous capture, `incus-backup abandon-capture POINT`
+resumes an originally running service only after identity and attachment checks,
+and marks that point abandoned. It never combines partial snapshots, deletes
+those snapshots, or restores data. The operator may separately remove the exact
+rejected snapshots after deciding they are no longer needed. Corrupt journals
+and changed identities require manual investigation.
 
-No production credentials belong in Git or Nix store paths. Testing must use
-disposable Incus, ZFS, and Borg resources, including a synthetic Borg SSH server.
-The complete backup and restore acceptance suite has not run.
+Use `incus-backup with-lock -- /path/to/reviewed-upgrade-script` for root changes
+and data migrations. It rejects pending captures, durably records the lifecycle
+operation, and passes its lock to the child. Successful exit clears the marker.
+Failure, a missing executable, supervisor death, or host reboot leaves the marker
+and blocks new captures and maintenance. Inspect the operation and service
+state, then explicitly run `incus-backup resolve-lifecycle ID`, using the ID in
+`/var/lib/incus-backup/journals/.lifecycle`. This acknowledges reconciliation;
+it does not repair or roll back the service. The lock prevents resolution while
+the child still holds it. Upgrade scripts must run synchronously and must not
+invoke another backup command while holding the lock.
+
+## Verification and retention
+
+`incus-backup verify` runs Borg `check --verify-data` without repair. The weekly
+verification unit does the same. `prune-dry-run` reports per-service retention;
+`prune` keeps 7 daily, 4 weekly, 12 monthly and 3 yearly points according to Borg
+1 semantics. It discovers historical services from repository manifests, so a
+deleted service still has a retention series. Exact archive-prefix membership
+is checked before mutation, and other hosts/projects are excluded. Invalid or
+ambiguous manifests fail closed. `compact` reclaims pruned segments. Mutation
+requires no pending captures or lifecycle operation and a full data check.
+The maintenance unit runs prune and compact with its separate credential.
+
+Borg append-only access protects committed segments from reclamation; it does
+**not** prohibit logical archive deletion. The synthetic SSH test verifies this
+distinction. Investigate unexpected missing archives before privileged
+compaction, because compaction can permanently remove logically deleted data.
+Keep maintenance/recovery access separate from the append-only backup key.
+See [Borg append-only behavior](https://borgbackup.readthedocs.io/en/stable/usage/notes.html#append-only-mode-forbid-compaction).
+
+For recovery use [the restore procedure](restore.md); for upgrades and schema
+compatibility use [the service contract](service-contract.md). Host recovery is
+Git-based and described in [recovery.md](recovery.md).

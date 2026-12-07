@@ -1,7 +1,59 @@
 use incus_backup::incus_backend::IncusCli;
 use incus_backup::journal::{Journal, JournalStore, Phase, SnapshotIntent};
-use incus_backup::snapshot::{capture, SnapshotBackend};
+use incus_backup::snapshot::{capture, InstanceState, SnapshotBackend};
+use std::cell::Cell;
 use std::path::Path;
+
+struct FaultBackend {
+    inner: IncusCli,
+    snapshots: Cell<usize>,
+    fault: String,
+}
+
+impl SnapshotBackend for FaultBackend {
+    fn instance(&self, project: &str, name: &str) -> Result<InstanceState, String> {
+        self.inner.instance(project, name)
+    }
+    fn volume_attached(
+        &self,
+        project: &str,
+        name: &str,
+        volume: &SnapshotIntent,
+    ) -> Result<bool, String> {
+        self.inner.volume_attached(project, name, volume)
+    }
+    fn snapshot_exists(&self, project: &str, volume: &SnapshotIntent) -> Result<bool, String> {
+        self.inner.snapshot_exists(project, volume)
+    }
+    fn stop_gracefully(&self, project: &str, name: &str) -> Result<(), String> {
+        if self.fault == "before-stop" {
+            std::process::exit(99);
+        }
+        self.inner.stop_gracefully(project, name)?;
+        if self.fault == "after-stop" {
+            std::process::exit(99);
+        }
+        Ok(())
+    }
+    fn create_snapshot(&self, project: &str, volume: &SnapshotIntent) -> Result<(), String> {
+        self.inner.create_snapshot(project, volume)?;
+        self.snapshots.set(self.snapshots.get() + 1);
+        if self.fault == format!("after-snapshot-{}", self.snapshots.get()) {
+            std::process::exit(99);
+        }
+        Ok(())
+    }
+    fn start(&self, project: &str, name: &str) -> Result<(), String> {
+        if self.fault == "before-start" {
+            std::process::exit(99);
+        }
+        self.inner.start(project, name)?;
+        if self.fault == "after-start" {
+            std::process::exit(99);
+        }
+        Ok(())
+    }
+}
 
 fn main() -> Result<(), String> {
     if !Path::new("/etc/incus-backup-synthetic-host-lab").is_file() {
@@ -11,7 +63,11 @@ fn main() -> Result<(), String> {
     if args.len() != 4 || !args[1].starts_with("hostlab-") {
         return Err("usage: capture-hostlab hostlab-INSTANCE JOURNAL_ROOT RECOVERY_POINT".into());
     }
-    let backend = IncusCli::production_local();
+    let backend = FaultBackend {
+        inner: IncusCli::production_local(),
+        snapshots: Cell::new(0),
+        fault: std::env::var("HOSTLAB_CAPTURE_FAULT").unwrap_or_default(),
+    };
     let state = backend.instance("prod", &args[1])?;
     let intent = Journal {
         schema_version: 1,
