@@ -1,0 +1,45 @@
+{ lib }:
+let
+  mk = import ../lib/service-devices.nix { inherit lib; };
+  container = mk {
+    name = "app";
+    type = "container";
+  };
+  vm = mk {
+    name = "app";
+    type = "virtual-machine";
+    secondaryPool = "bulk";
+  };
+  rejects = args: !(builtins.tryEval (builtins.deepSeq (mk args) true)).success;
+in
+assert
+  container.persist == {
+    type = "disk";
+    pool = "fast";
+    path = "/persist";
+    source = "app-persist";
+  };
+assert !(container ? persist-data);
+assert vm.persist."io.bus" == "virtiofs";
+assert
+  vm.persist-data == {
+    type = "disk";
+    pool = "bulk";
+    path = "/persist-data";
+    source = "app-persist-data";
+    "io.bus" = "virtiofs";
+  };
+assert rejects {
+  name = "App";
+  type = "container";
+};
+assert rejects {
+  name = "app";
+  type = "virtual-machine";
+  secondaryPool = "external";
+};
+assert rejects {
+  name = "app";
+  type = "vm";
+};
+true

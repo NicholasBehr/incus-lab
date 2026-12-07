@@ -1,0 +1,25 @@
+# Service architecture contract
+
+These rules apply to every present and future Incus service in this repository.
+See `docs/service-contract.md` for procedures and examples.
+
+## Boundaries
+
+- Production services MUST run in `prod`, MUST be non-ephemeral, and MUST use a replaceable root. `test` resources MUST NOT use production volumes, Tailscale identities, backup credentials, repositories, or recovery journals. `default` is administrative only. Unknown project classification MUST fail closed.
+- Containers and VMs MUST satisfy the same storage, lifecycle, network, and backup contract. A service consists of declarative configuration, persistent volumes, and a network identity; its instance root is disposable.
+- Agents MUST NOT deploy disruptive changes, stop or delete production instances, destroy production volumes or snapshots, change live networking, access production secrets, or operate a real BorgBase repository. Privileged integration tests MUST run in disposable infrastructure with synthetic credentials.
+
+## Persistence and lifecycle
+
+- Every production service MUST have an exclusive Incus-managed ZFS filesystem custom volume on `fast`, mounted at `/persist`. An optional exclusive filesystem volume on `fast` or `bulk` MUST mount at `/persist-data`. Both MUST survive instance deletion. Neither may be a raw block or ZFS block-mode volume.
+- `/persist` MUST hold authoritative configuration, databases, identity, secrets, and other state that cannot be recreated. `/persist-data` MAY hold independently sized service-owned data. The root MUST NOT be the sole location of irreplaceable state.
+- `/data` and other external mounts MUST remain outside service backup and SHOULD be read-only. Services MUST NOT assume their own backup protects external data. Persistent volumes MUST NOT be shared between production services; shared data belongs in separately managed external storage.
+- A service MUST fail startup when a declared persistent volume is absent or incorrect. A directory-existence check alone is insufficient. Provisioning and root rotation MUST recreate mounts and preserve volume and Tailscale identity. Lifecycle operations and backups MUST use coordinated locking.
+- VM persistence devices MUST explicitly use `io.bus=virtiofs`; silent 9p fallback is prohibited. VirtioFS ownership, ACLs, locking, mmap, fsync, database behavior, and performance MUST be validated for the workload before production use.
+
+## Network and backup
+
+- Service ingress and service-to-service traffic MUST use Tailscale. LAN or public application ingress, Incus proxy application exposure, and Tailscale Funnel are prohibited. Guest firewall or binding rules MUST enforce the ingress boundary. Tailscale state MUST persist through root rotation.
+- Production backup discovery MUST be restricted to `prod` and MUST reject ephemeral production instances without stopping them. It MUST include exactly `/persist`, optional `/persist-data`, and recovery metadata. It MUST exclude roots, `/data`, all other external mounts, unattached volumes, and every non-production instance.
+- Backups MUST capture all included volumes at one quiesced application recovery point, resume a previously running service before upload, encrypt off-site archives, preserve a durable recovery journal, and never publish incomplete archives. Backup credentials MUST be append-only; maintenance and recovery credentials MUST be separate.
+- Development and CI MUST use disposable local Borg repositories or synthetic Borg servers, never production resources. Completion MUST be demonstrated with real Incus, ZFS, and Borg backup and restore tests for both containers and VirtioFS VMs. Do not claim a test passed unless it ran.

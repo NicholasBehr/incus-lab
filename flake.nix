@@ -52,6 +52,8 @@
     {
       nixosConfigurations = hosts;
 
+      lib.mkServiceDevices = import ./lib/service-devices.nix { inherit (nixpkgs) lib; };
+
       formatter.${system} = pkgs.nixfmt;
       packages.${system} = {
         disko = disko.packages.${system}.disko;
@@ -92,6 +94,9 @@
         storage-layout =
           assert import ./tests/storage-layout.nix { inherit (nixpkgs) lib; };
           pkgs.runCommand "storage-layout" { } "touch $out";
+        service-devices =
+          assert import ./tests/service-devices.nix { inherit (nixpkgs) lib; };
+          pkgs.runCommand "service-devices" { } "touch $out";
         formatting = pkgs.runCommand "nix-formatting" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
           cd ${self}
           find . -name '*.nix' -type f -exec nixfmt --check {} +

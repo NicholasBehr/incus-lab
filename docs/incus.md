@@ -31,22 +31,34 @@ Give custom volumes explicit sizes. These budgets leave initial headroom, but do
 not replace monitoring ZFS physical usage, snapshots and the host datasets on
 `fast`. Revisit budgets as workloads grow.
 
-Use `fast` for root disks, databases and active application data. Use explicitly
-attached `bulk` volumes for large files, media and local backup copies. For example:
+Use `fast` for root disks and each production service's required `/persist`
+filesystem volume. An optional, service-owned `/persist-data` volume may live
+on `fast` or `bulk`. Large shared libraries and other data owned outside the
+service belong on separate external storage, normally mounted at `/data`, and
+are excluded from service backup. For example, create a service-owned secondary
+volume on `bulk` with an explicit size:
 
 ```sh
-incus storage volume create bulk app-data --project prod size=100GiB
-incus storage volume attach bulk app-data app /srv/data --project prod
+incus storage volume create bulk app-persist-data --project prod size=100GiB
+incus storage volume attach bulk app-persist-data app /persist-data --project prod
 ```
+
+First create and attach the mandatory `app-persist` filesystem volume on
+`fast` at `/persist`; the example only shows the optional secondary volume.
+Use independent custom volumes so instance deletion never deletes service data.
+For VMs, set `io.bus=virtiofs` explicitly on persistent disk devices. See the
+[service contract](service-contract.md) before provisioning.
 
 ## Snapshots and disposable tests
 
 Production instances default to daily snapshots, including stopped instances,
 with a seven-day expiry. The `test` project has no automatic snapshots; newly created manual
 snapshots default to a one-day expiry. Expiry changes do not update old snapshots.
-Instance snapshots do not include attached custom volumes: configure those
-volumes' snapshot/backup policy separately, and arrange application-consistent
-database backups where needed.
+Instance snapshots do not include attached custom volumes. They are not a
+service backup. The planned production backup service will stop an instance
+gracefully, snapshot its owned persistent volumes as one recovery point, then
+restart it before upload. It is not yet implemented; arrange an independently
+verified backup before placing irreplaceable data in production.
 
 Make disposable instances ephemeral explicitly; stopping an ephemeral instance
 deletes it. Persistent test environments can omit `--ephemeral`:
@@ -98,9 +110,9 @@ An agent running in a restricted shell may need network permission to reach
 the tailnet. That shell permission is separate from the Incus project
 restriction.
 
-Snapshots and copies on `bulk` remain on the same host. Production needs an
-independent backup destination and a restore procedure; no external backup job is
-configured here because its destination and credentials are not yet defined.
+Snapshots and copies on `bulk` remain on the same host. No external backup job
+or restore automation is configured yet. The [service contract](service-contract.md)
+defines the intended production backup boundary.
 
 ## Applying to an existing host
 

@@ -1,0 +1,38 @@
+# Build the persistent Incus disk devices for one service. Volume creation and
+# actual attachment verification are separate lifecycle operations.
+{ lib }:
+{
+  name,
+  type,
+  secondaryPool ? null,
+}:
+assert lib.assertMsg (
+  builtins.match "[a-z][a-z0-9-]*" name != null
+) "service name must contain only lowercase letters, digits and hyphens";
+assert lib.assertMsg (builtins.elem type [
+  "container"
+  "virtual-machine"
+]) "service type must be container or virtual-machine";
+assert lib.assertMsg (builtins.elem secondaryPool [
+  null
+  "fast"
+  "bulk"
+]) "secondary service volume must use fast or bulk";
+let
+  mkDisk =
+    pool: suffix: path:
+    {
+      type = "disk";
+      inherit pool path;
+      source = "${name}-${suffix}";
+    }
+    // lib.optionalAttrs (type == "virtual-machine") {
+      "io.bus" = "virtiofs";
+    };
+in
+{
+  persist = mkDisk "fast" "persist" "/persist";
+}
+// lib.optionalAttrs (secondaryPool != null) {
+  persist-data = mkDisk secondaryPool "persist-data" "/persist-data";
+}
