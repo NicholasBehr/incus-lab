@@ -90,79 +90,85 @@ in
         message = "incusBackup credentials must be absolute host paths outside /nix/store";
       }
     ];
-    systemd.services.incus-backup = {
-      description = "Back up production Incus service persistence";
-      path =
-        with pkgs;
-        [
-          incus
-          zfs
-          util-linux
-          hostname
-        ]
-        ++ borgPath;
-      environment = borgEnvironment;
-      requires = [ "incus.service" ];
-      after = [
-        "incus.service"
-        "network-online.target"
-      ];
-      wants = [ "network-online.target" ];
-      unitConfig.RequiresMountsFor = [
-        "/persist"
-        "/var/lib/incus"
-      ];
-      serviceConfig = {
-        Type = "oneshot";
-        User = "root";
-        ExecStart = if cfg.package == null then "/bin/false" else "${cfg.package}/bin/incus-backup run";
-        LoadCredential = borgCredentials;
-        StateDirectory = "incus-backup";
-        StateDirectoryMode = "0700";
-        CacheDirectory = "incus-backup";
-        CacheDirectoryMode = "0700";
-        RuntimeDirectory = "incus-backup";
-        RuntimeDirectoryMode = "0700";
-        UMask = "0077";
+    systemd = {
+      services = {
+        incus-backup = {
+          description = "Back up production Incus service persistence";
+          path =
+            with pkgs;
+            [
+              incus
+              zfs
+              util-linux
+              hostname
+            ]
+            ++ borgPath;
+          environment = borgEnvironment;
+          requires = [ "incus.service" ];
+          after = [
+            "incus.service"
+            "network-online.target"
+          ];
+          wants = [ "network-online.target" ];
+          unitConfig.RequiresMountsFor = [
+            "/persist"
+            "/var/lib/incus"
+          ];
+          serviceConfig = {
+            Type = "oneshot";
+            User = "root";
+            ExecStart = if cfg.package == null then "/bin/false" else "${cfg.package}/bin/incus-backup run";
+            LoadCredential = borgCredentials;
+            StateDirectory = "incus-backup";
+            StateDirectoryMode = "0700";
+            CacheDirectory = "incus-backup";
+            CacheDirectoryMode = "0700";
+            RuntimeDirectory = "incus-backup";
+            RuntimeDirectoryMode = "0700";
+            UMask = "0077";
+          };
+        };
+        incus-backup-verify = {
+          description = "Verify production Incus Borg backup data";
+          path = borgPath;
+          environment = borgEnvironment;
+          after = [ "network-online.target" ];
+          wants = [ "network-online.target" ];
+          unitConfig.RequiresMountsFor = [ "/persist" ];
+          serviceConfig = {
+            Type = "oneshot";
+            User = "root";
+            ExecStart = if cfg.package == null then "/bin/false" else "${cfg.package}/bin/incus-backup verify";
+            LoadCredential = borgCredentials;
+            StateDirectory = "incus-backup";
+            StateDirectoryMode = "0700";
+            CacheDirectory = "incus-backup";
+            CacheDirectoryMode = "0700";
+            UMask = "0077";
+          };
+        };
       };
-    };
-    systemd.timers.incus-backup = {
-      description = "Daily production Incus service backup schedule";
-      wantedBy = [ "timers.target" ];
-      timerConfig = {
-        OnCalendar = cfg.schedule;
-        Persistent = true;
-        AccuracySec = "1min";
-        Unit = "incus-backup.service";
-      };
-    };
-    systemd.services.incus-backup-verify = {
-      description = "Verify production Incus Borg backup data";
-      path = borgPath;
-      environment = borgEnvironment;
-      after = [ "network-online.target" ];
-      wants = [ "network-online.target" ];
-      unitConfig.RequiresMountsFor = [ "/persist" ];
-      serviceConfig = {
-        Type = "oneshot";
-        User = "root";
-        ExecStart = if cfg.package == null then "/bin/false" else "${cfg.package}/bin/incus-backup verify";
-        LoadCredential = borgCredentials;
-        StateDirectory = "incus-backup";
-        StateDirectoryMode = "0700";
-        CacheDirectory = "incus-backup";
-        CacheDirectoryMode = "0700";
-        UMask = "0077";
-      };
-    };
-    systemd.timers.incus-backup-verify = {
-      description = "Weekly production Incus Borg data verification schedule";
-      wantedBy = [ "timers.target" ];
-      timerConfig = {
-        OnCalendar = cfg.verificationSchedule;
-        Persistent = true;
-        AccuracySec = "1min";
-        Unit = "incus-backup-verify.service";
+      timers = {
+        incus-backup = {
+          description = "Daily production Incus service backup schedule";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnCalendar = cfg.schedule;
+            Persistent = true;
+            AccuracySec = "1min";
+            Unit = "incus-backup.service";
+          };
+        };
+        incus-backup-verify = {
+          description = "Weekly production Incus Borg data verification schedule";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnCalendar = cfg.verificationSchedule;
+            Persistent = true;
+            AccuracySec = "1min";
+            Unit = "incus-backup-verify.service";
+          };
+        };
       };
     };
   };
