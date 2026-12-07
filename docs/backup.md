@@ -54,6 +54,28 @@ bash tests/incus-live-capture.sh lab-test CONTAINER_IMAGE_FINGERPRINT VM_IMAGE_F
   packages/incus-backup/target/debug/examples/capture-test
 ```
 
+The library also has a Borg 1 archive step. It requires a private staging
+directory with a matching manifest, configured and expanded Incus metadata,
+and only the declared snapshot trees. It rejects repositories without Borg
+encryption, checks the committed archive's paths and manifest, and advances
+the journal to `archived` only after verification. If Borg committed before a
+crash, the same recovery point can recognize and verify that archive on retry.
+Local tests initialize disposable encrypted Borg repositories, extract both
+volumes, verify exclusions, and exercise that retry path. The runtime does not
+yet prepare this staging directory or call the archive step automatically.
+
+A disposable Debian VM in the outer `test` project was used as a synthetic
+Incus host. It ran nested Incus with file-backed `fast` and `bulk` ZFS pools
+and a synthetic inner `prod` project. The host-local Rust backend captured
+both volumes of a container and a VirtioFS VM. The test mounted the resulting
+Incus ZFS snapshots read-only, used the Rust Borg step to create encrypted
+archives, extracted them, and restored data into fresh Incus volumes and
+guests. For the VM exercise, the original VM and volumes were deleted after
+the archive was verified, and `/persist-data` was restored from `bulk` onto
+`fast`. Both restored markers were read from the new VM. This lab used only
+synthetic credentials and has not exercised Borg over SSH.
+See [backup-testing.md](backup-testing.md) for the disposable host-lab procedure.
+
 ## Read-only plan
 
 Build the `incus-backup` flake package on a Linux builder, then run:
@@ -82,12 +104,13 @@ not a recovery manifest or proof that a dataset is accessible.
 
 ## Required work before production backup
 
-The backup runner must still connect production discovery to capture, resolve
-and verify backing ZFS datasets, coordinate with root rotation, expose immutable
-snapshot contents, create and verify an encrypted Borg archive, and reconcile
-interrupted work without deleting complete pending snapshots. Runtime mount
-checks, repository credentials, retention, verification, and restoration remain
-unimplemented.
+The backup runner must still connect production discovery to capture and Borg,
+resolve and verify backing ZFS datasets automatically, create and release
+read-only staging mounts, complete the recovery manifest, coordinate with root
+rotation, and reconcile interrupted work and cleanup without deleting complete
+pending snapshots. Runtime mount checks, production credential wiring,
+retention, periodic verification, automated restoration, and the synthetic SSH
+server remain unimplemented.
 
 No production credentials belong in Git or Nix store paths. Testing must use
 disposable Incus, ZFS, and Borg resources, including a synthetic Borg SSH server.

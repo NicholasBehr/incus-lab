@@ -165,6 +165,7 @@
           shellcheck --shell=bash ${./tests/incus-backup-plan.sh}
           shellcheck --shell=bash ${./tests/incus-reference-rebuild.sh}
           shellcheck --shell=bash ${./tests/incus-live-capture.sh}
+          shellcheck --shell=bash ${./tests/nested-host-borg.sh}
           touch "$out"
         '';
       }
