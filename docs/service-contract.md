@@ -70,24 +70,90 @@ write access. Keep host-managed external datasets outside Incus-owned dataset
 trees. Never assume the physical ZFS dataset path from the volume name; resolve
 it through Incus and ZFS when operating on it.
 
-## Root rotation
+## Production upgrade and root rotation
 
-Build and validate a replacement root from a recorded service revision. Acquire
-the same per-service lock used by backup, gracefully stop the instance, and
-capture pre-upgrade volume snapshots if appropriate. Replace or recreate only
-the root; never automatically delete custom persistent volumes. Reattach the
-original volumes, network configuration, and external data devices, then start
-the service. Verify the mount identities, application health, and Tailscale
-identity. A rollback after database migration may require the matching old
-application version and restored persistent state, not just an older root.
+Treat the root image, declarative service revision, application version and
+database schema as one release plan. Record the exact old and target revisions,
+image fingerprints, required migration steps, health checks, and the expected
+compatibility of old code with new persistent data. An upgrade that may modify
+`/data` or another external dependency also needs that data owner's separate
+recovery plan; the service backup does not cover it.
 
-`incus rebuild` is a suitable root-rotation path when its prerequisites are
-met: it replaces the root while retaining instance configuration. Stop the
-instance gracefully first; do not use `--force`. Incus requires an instance to
-have no snapshots before rebuilding. The current `prod` default profile creates
-daily instance snapshots, so using rebuild requires a separately reviewed
-snapshot-policy migration and removal of existing instance snapshots. Do not
-delete those snapshots automatically as part of rotation.
+Use `incus rebuild` as the normal root-rotation mechanism once the service has
+met its prerequisites. It replaces the root and retains the instance's Incus
+configuration. Stop the instance gracefully first; never use `--force` to
+obtain an upgrade stop. A disposable test service is recreated instead of
+rebuilt. Keep the same independent production custom volumes attached, then
+verify their actual identities and mount paths before application startup.
+
+Incus permits rebuild only when the instance has **no instance snapshots**.
+The current `prod` default profile schedules daily instance snapshots with a
+seven-day expiry. Do not change that live policy or delete existing snapshots
+as a side effect of this contract. Before enabling rebuild for an existing
+service, review its snapshot inventory, prove an independent service backup and
+restore, choose a service-specific profile or override with instance root
+snapshot scheduling disabled, and remove legacy instance snapshots through an
+explicit operator migration. Verify the resulting expanded configuration does
+not schedule instance snapshots. Do not use instance-root snapshots as the
+pre-upgrade recovery point. Independent custom-volume snapshots remain usable
+because they are separate from instance snapshots. Until this migration is
+complete, rebuild is unavailable for that service; defer the upgrade or plan
+an explicitly reviewed alternative rather than silently clearing snapshots.
+
+### Upgrade procedure
+
+1. Rehearse the target root and representative data migration with synthetic
+   `test` resources. Verify database integrity, application behavior, VirtioFS
+   semantics if applicable, mount guards, and Tailscale ingress policy. Keep
+   production secrets and identity out of test.
+2. Confirm the production backup service has produced a recent, complete,
+   encrypted recovery point and that restoration has been exercised. Check
+   repository access, local snapshot capacity, and the availability of the old
+   root image and declarative revision. Defer a state-changing upgrade when
+   these prerequisites are unmet.
+3. Acquire the same per-service lock used by backup and lifecycle operations.
+   Record the starting instance state and intended revision. Gracefully stop
+   the instance and confirm it is stopped; abort without forcing shutdown if
+   it does not stop.
+4. Snapshot `/persist` and declared `/persist-data` while the instance remains
+   stopped. Use one recovery-point ID, verify the complete snapshot set, and
+   retain it for the agreed rollback window. These local snapshots are a fast
+   rollback aid, not a substitute for the off-host backup. If the set is
+   incomplete, do not rebuild; recover the original running state where safe
+   and report the failed preparation.
+5. Rebuild the root from the pinned target image. Preserve the Incus devices,
+   limits and network configuration. Start the guest with application startup
+   guarded by validation that each required mount is the intended independent
+   volume. Confirm the guest root contains no authoritative state, then run
+   the declared application or database migration.
+6. Check database integrity, application health, persistent identity, Tailscale
+   access, and denied non-Tailscale ingress. Record the new running revision.
+   Preserve an intentionally stopped service's original state unless its
+   upgrade plan explicitly includes a controlled start for validation. Release
+   the lock only after the upgrade has reached a safe, recorded state.
+7. Observe the service for its defined acceptance window and obtain a verified
+   post-upgrade backup. Remove pre-upgrade local snapshots only after the
+   rollback window and recovery checks are complete; never remove them merely
+   to hide a failed upgrade.
+
+### Rollback decision
+
+| Persistent state after upgrade | Recovery policy |
+| --- | --- |
+| No format or schema change | Rebuild the pinned old root and keep the current volumes after verifying compatibility. |
+| Migration explicitly proven backward-compatible | Old-root rebuild may use current volumes only if the specific application and database versions were tested together. |
+| Migration incompatible or compatibility unknown | Prefer a forward fix if safe. Otherwise restore **both** owned volumes from the same pre-upgrade recovery point with the matching old root. This discards writes made after that point and requires an explicit operator decision. |
+
+Never roll back just the binary after an unverified database migration. Never
+automatically restore persistent snapshots or erase post-upgrade writes. Prefer
+restoring into new custom volumes and validating them before cutover; an
+in-place restore is a separate, explicitly reviewed operation. If restart or
+migration fails, retain the complete pre-upgrade snapshot set and journal the
+service's state for recovery. The backup runner must not act on that service
+until lifecycle reconciliation is complete.
+
+Incus references: [instance rebuild](https://linuxcontainers.org/incus/docs/main/howto/instances_manage/#rebuild-an-instance)
+and [custom-volume snapshots](https://linuxcontainers.org/incus/docs/main/howto/storage_backup_volume/#use-snapshots-for-volume-backup).
 
 Service ownership does not require `dependent=true`. Independent custom
 volumes can be exclusive to one service while surviving instance deletion,

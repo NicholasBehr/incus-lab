@@ -62,6 +62,10 @@ service backup. The planned production backup service will stop an instance
 gracefully, snapshot its owned persistent volumes as one recovery point, then
 restart it before upload. It is not yet implemented; arrange an independently
 verified backup before placing irreplaceable data in production.
+`incus rebuild` requires an instance without snapshots; the current production
+root snapshot schedule therefore needs an explicit per-service migration before
+rebuild becomes the normal upgrade path. See the
+[production upgrade policy](service-contract.md#production-upgrade-and-root-rotation).
 
 Make disposable instances ephemeral explicitly; stopping an ephemeral instance
 deletes it. Persistent test environments can omit `--ephemeral`:
