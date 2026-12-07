@@ -350,6 +350,13 @@ mod tests {
     }
 
     #[test]
+    fn accepts_both_service_volumes_on_fast() {
+        let mut journal = fixture();
+        journal.snapshots[1].pool = "fast".into();
+        journal.validate().unwrap();
+    }
+
+    #[test]
     fn refuses_world_readable_journal_directory() {
         let root = temporary_root();
         fs::create_dir(&root).unwrap();

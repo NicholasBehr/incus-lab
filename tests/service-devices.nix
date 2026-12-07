@@ -10,6 +10,11 @@ let
     type = "virtual-machine";
     secondaryPool = "bulk";
   };
+  samePool = mk {
+    name = "app";
+    type = "container";
+    secondaryPool = "fast";
+  };
   ephemeralTest = mk {
     name = "scratch";
     type = "container";
@@ -27,6 +32,9 @@ assert
     source = "app-persist";
   };
 assert !(container ? persist-data);
+assert samePool.persist.pool == "fast";
+assert samePool.persist-data.pool == "fast";
+assert samePool.persist.source != samePool.persist-data.source;
 assert vm.persist."io.bus" == "virtiofs";
 assert ephemeralTest.persist.dependent == "true";
 assert ephemeralTest.persist-data.dependent == "true";

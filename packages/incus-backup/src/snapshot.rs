@@ -248,6 +248,21 @@ mod tests {
     }
 
     #[test]
+    fn captures_two_distinct_volumes_in_one_pool() {
+        let root = temporary_root();
+        let store = JournalStore::open(&root).unwrap();
+        let backend = Mock::new("Running");
+        let mut same_pool = intent("Running");
+        same_pool.snapshots[1].pool = "fast".into();
+        let result = capture(&store, &backend, &same_pool).unwrap();
+        assert_eq!(result.phase, Phase::Resumed);
+        assert_eq!(result.snapshots[0].pool, "fast");
+        assert_eq!(result.snapshots[1].pool, "fast");
+        assert_ne!(result.snapshots[0].volume, result.snapshots[1].volume);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn preserves_stopped_service_state() {
         let root = temporary_root();
         let store = JournalStore::open(&root).unwrap();

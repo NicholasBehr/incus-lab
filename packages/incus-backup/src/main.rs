@@ -425,6 +425,25 @@ mod tests {
     }
 
     #[test]
+    fn plans_both_persistent_volumes_on_fast() {
+        let mut instance = fixture_instance(CONTAINER);
+        instance.expanded_devices.as_mut().unwrap().insert(
+            "persist-data".into(),
+            BTreeMap::from([
+                ("type".into(), "disk".into()),
+                ("path".into(), "/persist-data".into()),
+                ("pool".into(), "fast".into()),
+                ("source".into(), "app-persist-data".into()),
+            ]),
+        );
+        let plan = plan_instance(&instance);
+        assert!(plan.violations.is_empty());
+        assert_eq!(plan.volumes.len(), 2);
+        assert!(plan.volumes.iter().all(|volume| volume.pool == "fast"));
+        assert_ne!(plan.volumes[0].source, plan.volumes[1].source);
+    }
+
+    #[test]
     fn rejects_wrong_pool_and_dependent_volume() {
         let mut instance = fixture_instance(CONTAINER);
         instance
