@@ -7,7 +7,7 @@ let
   check =
     guest: type: name:
     let
-      config = guest.config;
+      inherit (guest) config;
       guard = config.services.incusGuestPersistence;
       http = config.systemd.services.reference-http;
       tailscaled = config.systemd.services.tailscaled;
