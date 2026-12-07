@@ -164,6 +164,7 @@
           shellcheck --shell=bash ${./modules/nixos/scripts/check-service-mount.sh}
           shellcheck --shell=bash ${./tests/incus-backup-plan.sh}
           shellcheck --shell=bash ${./tests/incus-reference-rebuild.sh}
+          shellcheck --shell=bash ${./tests/incus-live-capture.sh}
           touch "$out"
         '';
       }

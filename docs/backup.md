@@ -32,9 +32,27 @@ running service, verifies it is stopped, snapshots every declared volume, then
 resumes only a service that was running. A stopped service stays stopped. If
 capture fails, the journal and any completed snapshots remain, and the service
 stays stopped for explicit reconciliation. Tests cover successful two-volume
-capture and partial failure. The backend in those tests is mocked; the
-production CLI does not yet connect the state machine to Incus. No timed
-backup can run yet.
+capture and partial failure. An Incus CLI backend now uses explicit project
+scope, validates each volume's exclusive attachment, and creates snapshots
+without reuse or automatic expiry. Remote access in this backend is restricted
+to `test`; production access is host-local only. The restricted test token does
+not reveal pool configuration, so its live test checks the ZFS driver and volume
+properties but cannot prove inherited `zfs.block_mode`. The host-local
+production path requires that configuration. The production `run` command is
+still absent and no timed backup can run yet.
+
+`tests/incus-live-capture.sh` has been run against the restricted `lab-test`
+project for a container with both volumes on `fast` and a VirtioFS VM split
+across `fast` and `bulk`. Both were stopped, snapshotted, and restarted by the
+Rust state machine. Fresh test volumes copied from each snapshot retained the
+pre-restart file contents, including a `bulk` to `fast` copy. The test cleaned up
+its own instances and volumes. Run it with:
+
+```sh
+cargo build --locked --manifest-path packages/incus-backup/Cargo.toml --example capture-test
+bash tests/incus-live-capture.sh lab-test CONTAINER_IMAGE_FINGERPRINT VM_IMAGE_FINGERPRINT \
+  packages/incus-backup/target/debug/examples/capture-test
+```
 
 ## Read-only plan
 
@@ -64,8 +82,8 @@ not a recovery manifest or proof that a dataset is accessible.
 
 ## Required work before production backup
 
-The backup runner must still connect capture to the Incus CLI, resolve and
-verify backing ZFS datasets, coordinate with root rotation, expose immutable
+The backup runner must still connect production discovery to capture, resolve
+and verify backing ZFS datasets, coordinate with root rotation, expose immutable
 snapshot contents, create and verify an encrypted Borg archive, and reconcile
 interrupted work without deleting complete pending snapshots. Runtime mount
 checks, repository credentials, retention, verification, and restoration remain
