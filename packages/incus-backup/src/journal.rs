@@ -1,0 +1,356 @@
+use fs2::FileExt;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SnapshotIntent {
+    pub pool: String,
+    pub volume: String,
+    pub snapshot: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Prepared,
+    Quiescing,
+    Snapshotted,
+    Resumed,
+    Archived,
+}
+
+impl Phase {
+    fn can_advance_to(self, next: Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Prepared, Self::Quiescing)
+                | (Self::Quiescing, Self::Snapshotted)
+                | (Self::Snapshotted, Self::Resumed)
+                | (Self::Snapshotted, Self::Archived)
+                | (Self::Resumed, Self::Archived)
+        )
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Journal {
+    pub schema_version: u32,
+    pub project: String,
+    pub instance: String,
+    pub instance_kind: String,
+    pub instance_id: String,
+    pub original_status: String,
+    pub recovery_point: String,
+    pub snapshots: Vec<SnapshotIntent>,
+    pub phase: Phase,
+}
+
+fn safe_name(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+impl Journal {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != 1 {
+            return Err("unsupported journal schema".into());
+        }
+        if !matches!(self.project.as_str(), "prod" | "test")
+            || !safe_name(&self.instance)
+            || !safe_name(&self.recovery_point)
+            || !self.recovery_point.starts_with("incus-backup-")
+            || !safe_name(&self.instance_id)
+        {
+            return Err("invalid journal identity".into());
+        }
+        if !matches!(self.instance_kind.as_str(), "container" | "virtual-machine")
+            || !matches!(self.original_status.as_str(), "Running" | "Stopped")
+        {
+            return Err("invalid original instance state".into());
+        }
+        if self.snapshots.is_empty() || self.snapshots.len() > 2 {
+            return Err("journal must include one or two volumes".into());
+        }
+        let mut volumes = BTreeSet::new();
+        let mut primary = false;
+        for item in &self.snapshots {
+            if !matches!(item.pool.as_str(), "fast" | "bulk")
+                || !safe_name(&item.volume)
+                || item.snapshot != self.recovery_point
+                || !volumes.insert((&item.pool, &item.volume))
+            {
+                return Err("invalid or duplicate snapshot intent".into());
+            }
+            if item.volume == format!("{}-persist", self.instance) && item.pool == "fast" {
+                primary = true;
+            } else if item.volume != format!("{}-persist-data", self.instance) {
+                return Err("snapshot is outside the service persistence allowlist".into());
+            }
+        }
+        if !primary {
+            return Err("required fast /persist snapshot missing".into());
+        }
+        Ok(())
+    }
+
+    fn directory_name(&self) -> String {
+        format!("{}-{}-{}", self.project, self.instance, self.recovery_point)
+    }
+
+    fn same_intent(&self, other: &Self) -> bool {
+        self.schema_version == other.schema_version
+            && self.project == other.project
+            && self.instance == other.instance
+            && self.instance_kind == other.instance_kind
+            && self.instance_id == other.instance_id
+            && self.original_status == other.original_status
+            && self.recovery_point == other.recovery_point
+            && self.snapshots == other.snapshots
+    }
+}
+
+pub struct JournalStore {
+    root: PathBuf,
+    _lock: File,
+}
+
+impl JournalStore {
+    pub fn open(root: &Path) -> Result<Self, String> {
+        let mut builder = DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder
+            .create(root)
+            .map_err(|e| format!("create journal directory: {e}"))?;
+        let metadata =
+            fs::symlink_metadata(root).map_err(|e| format!("inspect journal directory: {e}"))?;
+        if !metadata.file_type().is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+            return Err("journal directory must be a private directory".into());
+        }
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(root.join(".lock"))
+            .map_err(|e| format!("open journal lock: {e}"))?;
+        lock.try_lock_exclusive()
+            .map_err(|e| format!("backup operation already locked: {e}"))?;
+        Ok(Self {
+            root: root.to_path_buf(),
+            _lock: lock,
+        })
+    }
+
+    fn directory(&self, journal: &Journal) -> PathBuf {
+        self.root.join(journal.directory_name())
+    }
+
+    pub fn create(&self, journal: &Journal) -> Result<(), String> {
+        journal.validate()?;
+        if journal.phase != Phase::Prepared {
+            return Err("new journal must begin prepared".into());
+        }
+        let directory = self.directory(journal);
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .map_err(|e| format!("create recovery point: {e}"))?;
+        sync_directory(&self.root)?;
+        write_atomic(&directory, journal)
+    }
+
+    pub fn advance(&self, next: &Journal) -> Result<(), String> {
+        next.validate()?;
+        let directory = self.directory(next);
+        let current = read_journal(&directory)?;
+        if !current.same_intent(next) || !current.phase.can_advance_to(next.phase) {
+            return Err("journal intent or phase changed unexpectedly".into());
+        }
+        write_atomic(&directory, next)
+    }
+
+    pub fn pending(&self) -> Result<Vec<Journal>, String> {
+        let mut journals = Vec::new();
+        for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if entry.file_name() == ".lock" {
+                continue;
+            }
+            if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                return Err(format!(
+                    "unexpected journal entry: {}",
+                    entry.path().display()
+                ));
+            }
+            let journal = read_journal(&entry.path())?;
+            if entry.file_name().as_os_str() != std::ffi::OsStr::new(&journal.directory_name()) {
+                return Err("journal path and identity disagree".into());
+            }
+            journals.push(journal);
+        }
+        journals.sort_by_key(|journal| journal.directory_name());
+        Ok(journals)
+    }
+}
+
+fn read_journal(directory: &Path) -> Result<Journal, String> {
+    let mut data = Vec::new();
+    File::open(directory.join("state.json"))
+        .map_err(|e| format!("open journal: {e}"))?
+        .take(1024 * 1024)
+        .read_to_end(&mut data)
+        .map_err(|e| format!("read journal: {e}"))?;
+    let journal: Journal =
+        serde_json::from_slice(&data).map_err(|e| format!("parse journal: {e}"))?;
+    journal.validate()?;
+    Ok(journal)
+}
+
+fn sync_directory(path: &Path) -> Result<(), String> {
+    File::open(path)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|e| format!("sync journal directory: {e}"))
+}
+
+fn write_atomic(directory: &Path, journal: &Journal) -> Result<(), String> {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let temporary = directory.join(format!(".state-{}-{nonce}.tmp", std::process::id()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .map_err(|e| format!("create temporary journal: {e}"))?;
+    let data = serde_json::to_vec_pretty(journal).map_err(|e| e.to_string())?;
+    if let Err(error) = file.write_all(&data).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("sync temporary journal: {error}"));
+    }
+    fs::rename(&temporary, directory.join("state.json"))
+        .map_err(|e| format!("replace journal: {e}"))?;
+    sync_directory(directory)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> Journal {
+        Journal {
+            schema_version: 1,
+            project: "test".into(),
+            instance: "app".into(),
+            instance_kind: "virtual-machine".into(),
+            instance_id: "fixture-uuid".into(),
+            original_status: "Running".into(),
+            recovery_point: "incus-backup-1".into(),
+            snapshots: vec![
+                SnapshotIntent {
+                    pool: "fast".into(),
+                    volume: "app-persist".into(),
+                    snapshot: "incus-backup-1".into(),
+                },
+                SnapshotIntent {
+                    pool: "bulk".into(),
+                    volume: "app-persist-data".into(),
+                    snapshot: "incus-backup-1".into(),
+                },
+            ],
+            phase: Phase::Prepared,
+        }
+    }
+
+    fn temporary_root() -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "incus-backup-journal-{}-{nonce}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn persists_intent_across_reopen_and_rejects_concurrent_writer() {
+        let root = temporary_root();
+        let store = JournalStore::open(&root).unwrap();
+        let journal = fixture();
+        store.create(&journal).unwrap();
+        assert!(JournalStore::open(&root).is_err());
+        assert!(store.create(&journal).is_err());
+        let mut next = journal.clone();
+        next.phase = Phase::Quiescing;
+        store.advance(&next).unwrap();
+        drop(store);
+        let reopened = JournalStore::open(&root).unwrap();
+        assert_eq!(reopened.pending().unwrap(), vec![next]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_phase_skips_and_changed_volume_set() {
+        let root = temporary_root();
+        let store = JournalStore::open(&root).unwrap();
+        let journal = fixture();
+        store.create(&journal).unwrap();
+        let mut next = journal.clone();
+        next.phase = Phase::Snapshotted;
+        assert!(store.advance(&next).is_err());
+        next.phase = Phase::Quiescing;
+        next.snapshots.pop();
+        assert!(store.advance(&next).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refuses_corrupt_and_incomplete_recovery_state() {
+        let root = temporary_root();
+        let store = JournalStore::open(&root).unwrap();
+        let journal = fixture();
+        store.create(&journal).unwrap();
+        let directory = store.directory(&journal);
+        fs::write(directory.join(".state-interrupted.tmp"), b"partial").unwrap();
+        assert_eq!(store.pending().unwrap(), vec![journal]);
+        let orphan = root.join("test-orphan-incus-backup-2");
+        fs::create_dir(&orphan).unwrap();
+        assert!(store.pending().is_err());
+        fs::remove_dir(orphan).unwrap();
+        fs::write(directory.join("state.json"), b"corrupt").unwrap();
+        assert!(store.pending().is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_unsafe_or_ambiguous_snapshot_intent() {
+        let mut journal = fixture();
+        journal.project = "prod/../test".into();
+        assert!(journal.validate().is_err());
+        journal = fixture();
+        journal.snapshots[1].snapshot = "other".into();
+        assert!(journal.validate().is_err());
+        journal = fixture();
+        journal.snapshots[1] = journal.snapshots[0].clone();
+        assert!(journal.validate().is_err());
+    }
+
+    #[test]
+    fn refuses_world_readable_journal_directory() {
+        let root = temporary_root();
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(JournalStore::open(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

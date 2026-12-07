@@ -4,6 +4,15 @@ The repository currently provides a read-only `incus-backup plan` command. It
 does **not** create backups, stop instances, snapshot volumes, contact BorgBase,
 or install a systemd timer. Do not rely on it as protection for production data.
 
+The Rust library now includes a recovery journal store. It uses an exclusive
+filesystem lock, creates journals before side effects, synchronizes each
+temporary file and directory, and atomically replaces phase records. Journal
+validation binds one recovery point to the canonical `/persist` volume and
+optional `/persist-data` volume. Incomplete or corrupt records fail closed.
+The host declares `/var/lib/incus-backup` persistent across root rollback. The
+production CLI does not yet invoke the journal store; snapshot capture and
+interruption reconciliation are still pending.
+
 ## Read-only plan
 
 Build the `incus-backup` flake package on a Linux builder, then run:

@@ -9,6 +9,10 @@
     directories = [
       "/var/lib/nixos"
       "/var/lib/systemd"
+      {
+        directory = "/var/lib/incus-backup";
+        mode = "0700";
+      }
     ];
   };
 }
