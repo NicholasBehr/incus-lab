@@ -28,6 +28,7 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
+      backupPackage = pkgs.callPackage ./packages/incus-backup/package.nix { };
       storageTest = nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [
@@ -58,6 +59,7 @@
       packages.${system} = {
         disko = disko.packages.${system}.disko;
         inherit (pkgs) sbctl;
+        incus-backup = backupPackage;
         vm-disko = storageTest.config.system.build.diskoScript;
         vm-system = vmHost.config.system.build.toplevel;
         vm-uki = vmHost.config.system.build.uki;
@@ -81,10 +83,36 @@
           deadnix
           statix
           shellcheck
+          cargo
+          rustc
+          rustfmt
+          clippy
         ];
       };
 
       checks.${system} = {
+        incus-backup = backupPackage;
+        incus-backup-plan = pkgs.runCommand "incus-backup-plan" { nativeBuildInputs = [ pkgs.jq ]; } ''
+          bash ${./tests/incus-backup-plan.sh} ${backupPackage}/bin/incus-backup
+          touch "$out"
+        '';
+        rust-formatting =
+          pkgs.runCommand "rust-formatting"
+            {
+              nativeBuildInputs = [
+                pkgs.cargo
+                pkgs.rustfmt
+              ];
+            }
+            ''
+              cd ${./packages/incus-backup}
+              cargo fmt --check
+              touch "$out"
+            '';
+        rust-clippy = backupPackage.overrideAttrs (old: {
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.clippy ];
+          preBuild = "cargo clippy --all-targets --locked --offline -- -D warnings";
+        });
         network-policy = import ./tests/network-policy.nix { inherit pkgs; };
         incus-management = import ./tests/incus-management.nix { inherit pkgs; };
         workflows = pkgs.runCommand "workflow-analysis" { nativeBuildInputs = [ pkgs.actionlint ]; } ''
@@ -112,6 +140,7 @@
         '';
         shellcheck = pkgs.runCommand "shell-analysis" { nativeBuildInputs = [ pkgs.shellcheck ]; } ''
           shellcheck --shell=bash ${./modules/nixos/scripts/incus-tailscale.sh}
+          shellcheck --shell=bash ${./tests/incus-backup-plan.sh}
           touch "$out"
         '';
       }

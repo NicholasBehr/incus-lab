@@ -1,0 +1,45 @@
+# Production backup implementation status
+
+The repository currently provides a read-only `incus-backup plan` command. It
+does **not** create backups, stop instances, snapshot volumes, contact BorgBase,
+or install a systemd timer. Do not rely on it as protection for production data.
+
+## Read-only plan
+
+Build the `incus-backup` flake package on a Linux builder, then run:
+
+```sh
+incus-backup plan
+```
+
+The command queries the local Incus daemon for `prod` instances only. Its JSON
+output lists each instance's included persistence volumes, excluded disks, and
+contract violations. It exits unsuccessfully if a query fails or any instance
+violates the checked rules. It does not access `test` or `default` instances.
+
+The checked rules include production project classification, non-ephemeral
+lifecycle, running or stopped status, expanded device availability, exactly one
+`/persist` mount on `fast`, optional `/persist-data` on `fast` or `bulk`, and
+explicit VirtioFS for VM persistence. Included devices must refer to independent
+Incus custom filesystem volumes in a ZFS pool, with a single recorded owner.
+Root and external devices are excluded. Nested disks under the persistence
+paths are rejected until the archive implementation can prove safe traversal.
+
+The planner queries Incus's structured API. It uses `--force-local`, explicit
+argument arrays, and a fixed `prod` project query. It does not print expanded
+guest configuration, which could contain secrets. Its JSON result is a plan,
+not a recovery manifest or proof that a dataset is accessible.
+
+## Required work before production backup
+
+The backup runner must still resolve and verify backing ZFS datasets; coordinate
+with root rotation; capture a durable journal before stopping an instance;
+gracefully quiesce it; snapshot all owned volumes as one recovery point; resume
+the instance; expose immutable snapshot contents; create and verify an encrypted
+Borg archive; and reconcile interrupted work without deleting complete pending
+snapshots. Runtime mount checks, repository credentials, systemd services and
+timers, retention, verification, and restoration remain unimplemented.
+
+No production credentials belong in Git or Nix store paths. Testing must use
+disposable Incus, ZFS, and Borg resources, including a synthetic Borg SSH server.
+The complete backup and restore acceptance suite has not run.

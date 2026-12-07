@@ -22,6 +22,7 @@ See the [service contract](docs/service-contract.md) and
 | `modules/nixos/networking/{uplink,incus,policy}.nix` | Configure the physical uplink, guest bridge and firewall boundaries. |
 | `modules/nixos/storage/zfs-layout.nix` | Turn a disk inventory into the shared Disko pool and dataset layout. |
 | `lib/service-devices.nix` | Generate canonical Incus persistence devices for a service definition. |
+| `packages/incus-backup/` | Build the read-only Rust production service planner. |
 | `tests/{network-policy,incus-management}.nix` | Define NixOS VM checks. The matching Python files exercise the firewall and Incus API. `tailscale-discovery.py` exercises peer discovery in the network VM. |
 | `tests/service-devices.nix` | Check service mount paths, pools and VM VirtioFS declarations during Nix evaluation. |
 | `tests/storage-layout.nix` | Check the disk layout and invalid inventories during Nix evaluation. |
@@ -43,7 +44,8 @@ host administrator account and an impermanent root with `/persist`. A guest
 should select the account and storage policies its workload needs. Both
 containers and VMs must follow [AGENTS.md](AGENTS.md) and the
 [service contract](docs/service-contract.md). No service guest or production
-backup service is deployed yet.
+backup service is deployed yet. The [read-only backup planner](docs/backup.md)
+checks proposed inclusion and contract violations; it does not create archives.
 
 ## Secure Boot
 
