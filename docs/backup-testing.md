@@ -99,10 +99,31 @@ incus exec "lab-test:$hostlab" --project test -- sh -ec '
 
 Both fixture types passed on the NixOS host: the restored guest read the
 pre-capture markers, and `/persist-data` was restored from `bulk` onto `fast`.
-The archive script currently assumes that fixture layout. It also mounts the
-ZFS snapshots and gathers metadata manually; these steps still need to move
-into the production runner. SSH Borg credentials, retention, database recovery,
-and crash injection remain open gates.
+The archive script currently assumes that fixture layout.
+
+The Rust staging adapter was also exercised on this NixOS host. Use a fresh
+recovery point and journal directory after the earlier exercise:
+
+```sh
+incus exec "lab-test:$hostlab" --project test -- sh -ec '
+  binary=/root/incus-lab/packages/incus-backup/target/debug/examples
+  point=incus-backup-managed-nixos
+  journal=/var/lib/incus-backup-managed-nixos
+  "$binary/capture-hostlab" hostlab-app "$journal" "$point"
+  export BORG_PASSPHRASE=synthetic-only-hostlab-passphrase
+  export BORG_BASE_DIR=/var/tmp/incus-backup-synthetic-borg-state
+  "$binary/archive-managed-hostlab" "$journal" \
+    /run/incus-backup-managed-app /var/tmp/incus-backup-rust-borg hostlab-app
+  test ! -e /run/incus-backup-managed-app
+'
+```
+
+This passed: the archive contained the pre-capture marker and the temporary
+mounts were removed. A further test left a read only mount to an older
+snapshot in the stage directory. The adapter rejected it without unmounting
+it. Replacing it with the journal's exact snapshot allowed the retry to clear
+the stale stage and complete the archive. SSH Borg credentials, retention,
+database recovery, and capture crash injection remain open gates.
 
 Remove the outer VM when the test is complete:
 

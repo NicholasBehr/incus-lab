@@ -61,8 +61,13 @@ encryption, checks the committed archive's paths and manifest, and advances
 the journal to `archived` only after verification. If Borg committed before a
 crash, the same recovery point can recognize and verify that archive on retry.
 Local tests initialize disposable encrypted Borg repositories, extract both
-volumes, verify exclusions, and exercise that retry path. The runtime does not
-yet prepare this staging directory or call the archive step automatically.
+volumes, verify exclusions, and exercise that retry path. A host-local staging
+adapter now resolves each Incus volume's mounted ZFS dataset, verifies the
+named snapshot and GUID, mounts it read only, gathers scoped Incus metadata,
+and writes the recovery manifest. It unmounts after archiving. On retry, it
+only clears a stale stage whose mounts match the journal; an unexpected mount
+is left untouched and fails the run. The production `run` command still does
+not connect discovery, capture, staging, and Borg.
 
 A disposable VM in the outer `test` project now runs this repository's NixOS
 `backup-lab` host configuration. It uses loop backed `fast` and `bulk` ZFS
@@ -104,11 +109,9 @@ not a recovery manifest or proof that a dataset is accessible.
 
 ## Required work before production backup
 
-The backup runner must still connect production discovery to capture and Borg,
-resolve and verify backing ZFS datasets automatically, create and release
-read-only staging mounts, complete the recovery manifest, coordinate with root
-rotation, and reconcile interrupted work and cleanup without deleting complete
-pending snapshots. Runtime mount checks, production credential wiring,
+The backup runner must still connect production discovery to capture, staging,
+and Borg, coordinate with root rotation, and reconcile interrupted capture
+without deleting complete pending snapshots. Production credential wiring,
 retention, periodic verification, automated restoration, and the synthetic SSH
 server remain unimplemented.
 
