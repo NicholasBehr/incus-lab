@@ -124,6 +124,9 @@
         network-policy = import ./tests/network-policy.nix { inherit pkgs; };
         incus-management = import ./tests/incus-management.nix { inherit pkgs; };
         guest-persistence = import ./tests/guest-persistence.nix { inherit pkgs; };
+        backup-timer =
+          assert import ./tests/backup-timer.nix { inherit nixpkgs pkgs; };
+          pkgs.runCommand "backup-timer" { } "touch $out";
         reference-container = referenceContainer.config.system.build.toplevel;
         reference-http = import ./tests/reference-http.nix { inherit pkgs; };
         reference-guests =

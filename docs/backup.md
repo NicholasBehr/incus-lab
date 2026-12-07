@@ -2,12 +2,19 @@
 
 The repository currently provides a read-only `incus-backup plan` command. It
 does **not** create backups, stop instances, snapshot volumes, contact BorgBase,
-or install a systemd timer. Do not rely on it as protection for production data.
+or enable a systemd timer. Do not rely on it as protection for production data.
 
 The intended runner is a host-local, unattended systemd oneshot triggered by a
 timer. Each run covers all eligible `prod` services. Host `/persist`, host root,
 and `/nix` are excluded. The schedule and credentials belong to the host service,
 not to an agent token.
+`modules/nixos/incus-backup.nix` provides the service and timer definitions,
+with a default daily schedule of 02:00 in the host timezone (`Europe/Zurich`).
+The `schedule` option accepts a systemd calendar expression. `Persistent=true`
+causes a missed run to start after the timer becomes active again. The module is
+imported by the host but disabled; enabling it requires a completed package
+with an `incus-backup run` command. The current package only implements `plan`,
+so no timed backup can run yet.
 Host recovery therefore follows the Git-based rebuild procedure in
 `recovery.md`. Secure Boot material and Borg recovery credentials need their
 separate off-host recovery copies; new host and tailnet identities can be
@@ -55,8 +62,8 @@ with root rotation; capture a durable journal before stopping an instance;
 gracefully quiesce it; snapshot all owned volumes as one recovery point; resume
 the instance; expose immutable snapshot contents; create and verify an encrypted
 Borg archive; and reconcile interrupted work without deleting complete pending
-snapshots. Runtime mount checks, repository credentials, systemd services and
-timers, retention, verification, and restoration remain unimplemented.
+snapshots. Runtime mount checks, repository credentials, retention,
+verification, and restoration remain unimplemented.
 
 No production credentials belong in Git or Nix store paths. Testing must use
 disposable Incus, ZFS, and Borg resources, including a synthetic Borg SSH server.

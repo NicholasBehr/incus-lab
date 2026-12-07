@@ -20,6 +20,7 @@ container and VM rebuild test and its limits.
 | `hosts/incus-lab/{incus,network}.nix` | Select Incus pools, project budgets and profiles, and declare local network prefixes. |
 | `modules/nixos/{base,persistence}.nix` | Configure host accounts, logging, early mounts and persistent OS state. |
 | `modules/nixos/{incus,tailscale,incus-tailscale}.nix` | Configure each daemon and its persistent state, then connect the Incus API to the tailnet. |
+| `modules/nixos/incus-backup.nix` | Define a disabled production backup service and configurable systemd timer for the future completed runner. |
 | `modules/nixos/scripts/incus-tailscale.sh` | Install the tailnet certificate in Incus and configure TCP forwarding. |
 | `modules/nixos/networking/{uplink,incus,policy}.nix` | Configure the physical uplink, guest bridge and firewall boundaries. |
 | `modules/nixos/storage/zfs-layout.nix` | Turn a disk inventory into the shared Disko pool and dataset layout. |
