@@ -109,8 +109,11 @@ an explicitly reviewed alternative rather than silently clearing snapshots.
 2. Confirm the production backup service has produced a recent, complete,
    encrypted recovery point and that restoration has been exercised. Check
    repository access, local snapshot capacity, and the availability of the old
-   root image and declarative revision. Defer a state-changing upgrade when
-   these prerequisites are unmet.
+   root image and declarative revision. Record the off-host archive timestamp
+   and the maximum data loss it implies. For an incompatible migration, fence
+   writes or arrange an off-host archive of the exact pre-upgrade state when
+   that loss window is unacceptable. Defer a state-changing upgrade when these
+   prerequisites are unmet.
 3. Acquire the same per-service lock used by backup and lifecycle operations.
    Record the starting instance state and intended revision. Gracefully stop
    the instance and confirm it is stopped; abort without forcing shutdown if
@@ -150,7 +153,9 @@ restoring into new custom volumes and validating them before cutover; an
 in-place restore is a separate, explicitly reviewed operation. If restart or
 migration fails, retain the complete pre-upgrade snapshot set and journal the
 service's state for recovery. The backup runner must not act on that service
-until lifecycle reconciliation is complete.
+until lifecycle reconciliation is complete. The paired local snapshots capture
+the exact pre-migration state; the last off-host archive may be older. State
+that difference clearly before choosing a recovery source.
 
 Incus references: [instance rebuild](https://linuxcontainers.org/incus/docs/main/howto/instances_manage/#rebuild-an-instance)
 and [custom-volume snapshots](https://linuxcontainers.org/incus/docs/main/howto/storage_backup_volume/#use-snapshots-for-volume-backup).
