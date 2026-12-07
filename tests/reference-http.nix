@@ -24,7 +24,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed("printf '%s\\n' reference-ok > /persist/state/index.html")
     machine.succeed("systemctl start reference-http.service")
     machine.wait_for_unit("reference-http.service")
-    machine.succeed("curl --fail --silent http://127.0.0.1:8080/ | grep -q reference-ok")
+    machine.wait_until_succeeds("curl --fail --silent --max-time 2 http://127.0.0.1:8080/ | grep -q reference-ok")
     machine.fail("curl --fail --silent --max-time 2 http://$(hostname -I | awk '{print $1}'):8080/")
   '';
 }
