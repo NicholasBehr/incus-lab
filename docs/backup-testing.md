@@ -122,8 +122,20 @@ This passed: the archive contained the pre-capture marker and the temporary
 mounts were removed. A further test left a read only mount to an older
 snapshot in the stage directory. The adapter rejected it without unmounting
 it. Replacing it with the journal's exact snapshot allowed the retry to clear
-the stale stage and complete the archive. SSH Borg credentials, retention,
-database recovery, and capture crash injection remain open gates.
+the stale stage and complete the archive.
+
+A synthetic Borg SSH server was then created as a Debian container in the
+nested `test` project. It ran `openssh-server` and Borg 1.4 with a dedicated
+`borg` user and an authorized key forced to
+`borg serve --restrict-to-path /home/borg`. The NixOS host pinned the server's
+Ed25519 host key from Incus, then used `BORG_RSH` with `BatchMode=yes`,
+`IdentitiesOnly=yes`, and strict host checking. It initialized a `repokey`
+encrypted repository over SSH. A fresh `hostlab-app` recovery point was
+archived through `archive-managed-hostlab` to `borg@10.78.0.3:repo`; Borg
+extracted both marker files from the remote archive successfully. The SSH key,
+passphrase, server, and repository were synthetic. Production credential
+wiring, retention, database recovery, and capture crash injection remain open
+gates.
 
 Remove the outer VM when the test is complete:
 

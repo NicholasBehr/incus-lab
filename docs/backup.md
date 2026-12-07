@@ -77,8 +77,11 @@ mounted the resulting ZFS snapshots read only, created encrypted Borg
 archives, and restored data into fresh Incus volumes and guests. For the VM
 exercise, the original synthetic VM and volumes were deleted after the archive
 was verified, and `/persist-data` was restored from `bulk` onto `fast`. Both
-restored markers were read from the new VM. This lab used only synthetic
-credentials and has not exercised Borg over SSH.
+restored markers were read from the new VM. A further test used a synthetic
+Borg server in the nested `test` project, a pinned SSH host key, a restricted
+`borg serve` command, and an encrypted repository. The managed staging adapter
+archived over SSH and both markers were extracted from that remote archive.
+All credentials in the lab were disposable.
 See [backup-testing.md](backup-testing.md) for the disposable host-lab procedure.
 
 ## Read-only plan
@@ -112,8 +115,9 @@ not a recovery manifest or proof that a dataset is accessible.
 The backup runner must still connect production discovery to capture, staging,
 and Borg, coordinate with root rotation, and reconcile interrupted capture
 without deleting complete pending snapshots. Production credential wiring,
-retention, periodic verification, automated restoration, and the synthetic SSH
-server remain unimplemented.
+retention, periodic verification, and automated restoration remain
+unimplemented. The synthetic SSH test proves the Borg adapter can use an SSH
+repository; it does not provide the production key and passphrase lifecycle.
 
 No production credentials belong in Git or Nix store paths. Testing must use
 disposable Incus, ZFS, and Borg resources, including a synthetic Borg SSH server.
