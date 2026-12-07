@@ -3,7 +3,7 @@
 
 /.cache/
 
-# Rust build output and editor scratch files; keep Cargo.lock for reproducible builds.
+# Rust build output and editor scratch files
+# keep Cargo.lock for reproducible builds
 /target/
-**/target/
 *.rs.bk
