@@ -5,8 +5,8 @@ binary="$1"
 fixture_dir="$(mktemp -d)"
 trap 'rm -rf "$fixture_dir"' EXIT
 
-cat > "$fixture_dir/incus" <<'SH'
-#!/usr/bin/env bash
+printf '#!%s\n' "$(command -v bash)" > "$fixture_dir/incus"
+cat >> "$fixture_dir/incus" <<'SH'
 set -euo pipefail
 [[ "$1" == --force-local && "$2" == query ]]
 case "$3" in
