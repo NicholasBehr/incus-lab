@@ -23,6 +23,17 @@ exercise persistence. The administrative `default` project is not a workload
 project. A test must never attach production volumes or reuse production
 Tailscale or backup identity.
 
+For a disposable `test` instance, an exclusive custom volume may be attached
+with `dependent=true` so Incus deletes it with the instance. This is useful for
+ephemeral test containers: stopping the container removes both compute and
+dependent storage. It is not suitable for production persistence. The flake's
+`lib.mkServiceDevices` accepts `project = "test"; dependent = true;` for this
+case and rejects dependent production devices. Test fixtures needing independent
+volume deletion/recreation behavior can instead use temporary non-dependent
+volumes and explicitly clean them up after the test.
+An ephemeral test instance is replaced by creating a new instance; stopping it
+deletes it, so it is not a candidate for `incus rebuild`.
+
 ## Provisioning
 
 1. Define a versioned guest root and its Incus project, type, profile, limits,
@@ -69,6 +80,20 @@ original volumes, network configuration, and external data devices, then start
 the service. Verify the mount identities, application health, and Tailscale
 identity. A rollback after database migration may require the matching old
 application version and restored persistent state, not just an older root.
+
+`incus rebuild` is a suitable root-rotation path when its prerequisites are
+met: it replaces the root while retaining instance configuration. Stop the
+instance gracefully first; do not use `--force`. Incus requires an instance to
+have no snapshots before rebuilding. The current `prod` default profile creates
+daily instance snapshots, so using rebuild requires a separately reviewed
+snapshot-policy migration and removal of existing instance snapshots. Do not
+delete those snapshots automatically as part of rotation.
+
+Service ownership does not require `dependent=true`. Independent custom
+volumes can be exclusive to one service while surviving instance deletion,
+being snapshotted on their own, and being attached to a freshly provisioned
+replacement. Incus dependent volumes instead follow the instance through
+snapshot, export and deletion; that conflicts with the recovery contract.
 
 Production Tailscale identity may be restored only after the original instance
 is confirmed inactive. A restored test instance must use a new test identity or

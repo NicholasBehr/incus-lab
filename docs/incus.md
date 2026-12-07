@@ -45,7 +45,10 @@ incus storage volume attach bulk app-persist-data app /persist-data --project pr
 
 First create and attach the mandatory `app-persist` filesystem volume on
 `fast` at `/persist`; the example only shows the optional secondary volume.
-Use independent custom volumes so instance deletion never deletes service data.
+Use independent custom volumes for production so instance deletion never deletes
+service data. Disposable test instances may instead attach dependent volumes to
+have Incus remove their storage with the instance; see the
+[service contract](service-contract.md).
 For VMs, set `io.bus=virtiofs` explicitly on persistent disk devices. See the
 [service contract](service-contract.md) before provisioning.
 

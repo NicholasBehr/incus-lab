@@ -10,6 +10,13 @@ let
     type = "virtual-machine";
     secondaryPool = "bulk";
   };
+  ephemeralTest = mk {
+    name = "scratch";
+    type = "container";
+    project = "test";
+    dependent = true;
+    secondaryPool = "bulk";
+  };
   rejects = args: !(builtins.tryEval (builtins.deepSeq (mk args) true)).success;
 in
 assert
@@ -21,6 +28,8 @@ assert
   };
 assert !(container ? persist-data);
 assert vm.persist."io.bus" == "virtiofs";
+assert ephemeralTest.persist.dependent == "true";
+assert ephemeralTest.persist-data.dependent == "true";
 assert
   vm.persist-data == {
     type = "disk";
@@ -41,5 +50,11 @@ assert rejects {
 assert rejects {
   name = "app";
   type = "vm";
+};
+assert rejects {
+  name = "app";
+  type = "container";
+  project = "prod";
+  dependent = true;
 };
 true

@@ -5,6 +5,8 @@
   name,
   type,
   secondaryPool ? null,
+  project ? "prod",
+  dependent ? false,
 }:
 assert lib.assertMsg (
   builtins.match "[a-z][a-z0-9-]*" name != null
@@ -18,6 +20,14 @@ assert lib.assertMsg (builtins.elem secondaryPool [
   "fast"
   "bulk"
 ]) "secondary service volume must use fast or bulk";
+assert lib.assertMsg (builtins.elem project [
+  "prod"
+  "test"
+]) "service project must be prod or test";
+assert lib.assertMsg (builtins.isBool dependent) "dependent must be a boolean";
+assert lib.assertMsg (
+  !dependent || project == "test"
+) "dependent persistence is only allowed in test";
 let
   mkDisk =
     pool: suffix: path:
@@ -28,6 +38,9 @@ let
     }
     // lib.optionalAttrs (type == "virtual-machine") {
       "io.bus" = "virtiofs";
+    }
+    // lib.optionalAttrs dependent {
+      dependent = "true";
     };
 in
 {

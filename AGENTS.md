@@ -6,6 +6,7 @@ See `docs/service-contract.md` for procedures and examples.
 ## Boundaries
 
 - Production services MUST run in `prod`, MUST be non-ephemeral, and MUST use a replaceable root. `test` resources MUST NOT use production volumes, Tailscale identities, backup credentials, repositories, or recovery journals. `default` is administrative only. Unknown project classification MUST fail closed.
+- Disposable `test` instances MAY use dependent custom volumes so their storage is deleted with the instance. Production persistence MUST remain independent of instance deletion.
 - Containers and VMs MUST satisfy the same storage, lifecycle, network, and backup contract. A service consists of declarative configuration, persistent volumes, and a network identity; its instance root is disposable.
 - Agents MUST NOT deploy disruptive changes, stop or delete production instances, destroy production volumes or snapshots, change live networking, access production secrets, or operate a real BorgBase repository. Privileged integration tests MUST run in disposable infrastructure with synthetic credentials.
 
