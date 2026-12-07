@@ -39,6 +39,14 @@
       vmHost = hosts.incus-lab.extendModules {
         modules = [ ./tests/vm-host.nix ];
       };
+      referenceContainer = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [ ./examples/reference-container.nix ];
+      };
+      referenceVm = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [ ./examples/reference-vm.nix ];
+      };
       hosts.incus-lab = nixpkgs.lib.nixosSystem {
         inherit system;
         specialArgs = { inherit lanzaboote; };
@@ -116,6 +124,15 @@
         network-policy = import ./tests/network-policy.nix { inherit pkgs; };
         incus-management = import ./tests/incus-management.nix { inherit pkgs; };
         guest-persistence = import ./tests/guest-persistence.nix { inherit pkgs; };
+        reference-container = referenceContainer.config.system.build.toplevel;
+        reference-http = import ./tests/reference-http.nix { inherit pkgs; };
+        reference-guests =
+          assert import ./tests/reference-guests.nix {
+            inherit (nixpkgs) lib;
+            container = referenceContainer;
+            vm = referenceVm;
+          };
+          pkgs.runCommand "reference-guests" { } "touch $out";
         workflows = pkgs.runCommand "workflow-analysis" { nativeBuildInputs = [ pkgs.actionlint ]; } ''
           actionlint ${self}/.github/workflows/*.yml
           touch "$out"
@@ -143,6 +160,7 @@
           shellcheck --shell=bash ${./modules/nixos/scripts/incus-tailscale.sh}
           shellcheck --shell=bash ${./modules/nixos/scripts/check-service-mount.sh}
           shellcheck --shell=bash ${./tests/incus-backup-plan.sh}
+          shellcheck --shell=bash ${./tests/incus-reference-rebuild.sh}
           touch "$out"
         '';
       }

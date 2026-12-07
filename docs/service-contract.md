@@ -190,7 +190,12 @@ planned for a later implementation stage and has not yet been implemented.
 
 ## Current implementation state
 
-This document defines the contract for future services. The repository has a
-reusable NixOS guest mount guard but does not yet provision a reference
-container or VM or run the production backup service. Do not treat these
-instructions as evidence of successful production validation.
+The repository has a reusable NixOS guest mount guard and minimal test-only
+container and VM configurations under `examples/`. They guard both tailscaled
+and a loopback-only HTTP workload, with Tailscale state on `/persist`. They are
+NixOS modules, not bootable Incus images or deployed services. The HTTP service
+can be exposed through authenticated Tailscale Serve after a disposable test
+identity is enrolled; it has no LAN listener. `tests/incus-reference-rebuild.sh`
+checks root replacement against independent `fast` and `bulk` custom volumes
+using cached test images. It requires a restricted `test` project and never
+touches `prod`. The production backup service remains unimplemented.

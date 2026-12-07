@@ -7,6 +7,8 @@ No encryption, unattended host upgrades, relay or guests are provisioned by this
 Restricted `prod` and `test` projects share a controlled egress network.
 See the [service contract](docs/service-contract.md) and
 [Incus defaults](docs/incus.md) for persistence, resource budgets and workload lifecycle.
+The [reference service gate](docs/reference-service.md) records the current
+container and VM rebuild test and its limits.
 
 ## Repository layout
 
@@ -22,9 +24,11 @@ See the [service contract](docs/service-contract.md) and
 | `modules/nixos/networking/{uplink,incus,policy}.nix` | Configure the physical uplink, guest bridge and firewall boundaries. |
 | `modules/nixos/storage/zfs-layout.nix` | Turn a disk inventory into the shared Disko pool and dataset layout. |
 | `lib/service-devices.nix` | Generate canonical Incus persistence devices for a service definition. |
+| `examples/reference-{container,vm}.nix` | Minimal NixOS guest configurations with guarded persistence, persistent Tailscale state and a loopback-only read-only service. |
 | `packages/incus-backup/` | Build the read-only Rust production service planner. |
 | `tests/{network-policy,incus-management}.nix` | Define NixOS VM checks. The matching Python files exercise the firewall and Incus API. `tailscale-discovery.py` exercises peer discovery in the network VM. |
 | `tests/service-devices.nix` | Check service mount paths, pools and VM VirtioFS declarations during Nix evaluation. |
+| `tests/{guest-persistence,reference-http,reference-guests}.nix` | Check service startup guards, the loopback workload and both reference guest definitions. |
 | `tests/storage-layout.nix` | Check the disk layout and invalid inventories during Nix evaluation. |
 | `tests/{vm-host,vm-storage}.nix` | Supply overrides for the installed-host VM and a storage-only configuration for disposable VM disks. |
 | `.github/workflows/{ci,update}.yml` | Validate the locked configuration and propose input updates. |
@@ -36,14 +40,15 @@ For a new physical host, compose its imports in `hosts/<name>/default.nix` and
 register it in the flake's `hosts` set. The installed-host test VM extends
 `hosts.incus-lab`, so changes to the production module list also reach that VM.
 
-When the first NixOS service is added, put its guest configuration in
+When the first production NixOS service is added, put its guest configuration in
 `containers/<name>/default.nix`. Keep its Incus project, NICs and volumes in
 the host configuration. Extract service settings shared by multiple guests into
 `modules/nixos/` and import them explicitly. The current `base.nix` expects a
 host administrator account and an impermanent root with `/persist`. A guest
 should select the account and storage policies its workload needs. Both
 containers and VMs must follow [AGENTS.md](AGENTS.md) and the
-[service contract](docs/service-contract.md). No service guest or production
+[service contract](docs/service-contract.md). The reference guest modules are
+test-only examples and do not create Incus instances or bootable images. No production
 backup service is deployed yet. The [read-only backup planner](docs/backup.md)
 checks proposed inclusion and contract violations; it does not create archives.
 
