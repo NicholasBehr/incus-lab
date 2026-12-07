@@ -159,6 +159,18 @@ the following run archived the pending point, restored both marker files, and
 left `hostlab-stopped` stopped. It also archived the running service. The
 repository's committed `backup-lab` configuration still disables the timer.
 
+A PostgreSQL 17 container, `hostlab-db`, then ran with its data directory at
+`/persist-data/postgresql` on `bulk` and `/persist` on `fast`. The database
+`appdb` contained row `A` when `systemctl start incus-backup.service` took the
+backup. After the service resumed, the row was updated to `B`. The archived
+volumes were extracted and copied into new `fast` volumes attached to a fresh
+`hostlab-db-recovered` container. With its PostgreSQL cluster stopped, the
+fresh data directory was replaced by the archived one. The recovered cluster
+started and returned `A`, while the original returned `B`; the restored
+`/persist/marker` read `db-primary`. The test demonstrates clean shutdown
+recovery and moving data from `bulk` to `fast` without using the original
+instance or volumes.
+
 Remove the outer VM when the test is complete:
 
 ```sh

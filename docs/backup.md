@@ -98,6 +98,14 @@ custom volumes of stopped guests. Dataset resolution now uses the ZFS pool
 identity from Incus and cross-checks any live mount. The next run replayed the
 stopped service's complete snapshot set and both marker files were extracted
 from its SSH Borg archive. The committed host leaves the timer disabled.
+The same oneshot also backed up a running PostgreSQL 17 container with
+`/persist` on `fast` and its data directory under `/persist-data` on `bulk`.
+After the backup, a row changed from `A` to `B` in the original database.
+The archived PostgreSQL data was restored into a fresh container with both
+volumes on `fast`. PostgreSQL started and returned `A` from the recovered
+database, while the original still returned `B`; the `/persist` marker was
+also recovered. This tests a clean shutdown database backup and a pool
+relocation, not an online database snapshot.
 See [backup-testing.md](backup-testing.md) for the disposable host-lab procedure.
 
 ## Read-only plan
@@ -131,7 +139,8 @@ not a recovery manifest or proof that a dataset is accessible.
 Before production use, the runner must coordinate with root rotation,
 reconcile partial capture after interruption, implement bounded retention for
 remote archives and host snapshots, periodically verify archives, and complete
-automated restoration and database recovery tests. Actual production
+automated restoration tests. A manual PostgreSQL recovery test passed, but
+database recovery across schema upgrades remains to be tested. Actual production
 credentials and their off-host recovery copies are not provisioned. The timer
 remains disabled until those gates pass.
 
