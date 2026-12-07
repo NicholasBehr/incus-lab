@@ -63,9 +63,9 @@ in
             "security.nesting" = "false";
             "limits.cpu" = "2";
             "limits.memory" = "2GiB";
-            "snapshots.schedule" = if project == "prod" then "@daily" else "";
-            "snapshots.expiry" = if project == "prod" then "7d" else "1d";
-            "snapshots.schedule.stopped" = "true";
+            # Service roots are rebuildable; only owned persistent volumes form
+            # consistent service recovery points.
+            "snapshots.schedule" = "";
           };
           devices = {
             eth0 = {

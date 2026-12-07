@@ -79,34 +79,22 @@ compatibility of old code with new persistent data. An upgrade that may modify
 `/data` or another external dependency also needs that data owner's separate
 recovery plan; the service backup does not cover it.
 
-Use `incus rebuild` as the normal root-rotation mechanism once the service has
-met its prerequisites. It replaces the root and retains the instance's Incus
-configuration. Stop the instance gracefully first; never use `--force` to
-obtain an upgrade stop. A disposable test service is recreated instead of
-rebuilt. Keep the same independent production custom volumes attached, then
+Use `incus rebuild` as the normal root-rotation mechanism. It replaces the root
+and retains the instance's Incus configuration. Stop the instance gracefully
+first; never use `--force` to obtain an upgrade stop. A disposable test service
+is recreated instead of rebuilt. Keep the same independent production custom
+volumes attached, then
 verify their actual identities and mount paths before application startup.
 
 Incus permits rebuild only when the instance has **no instance snapshots**.
-The current `prod` default profile schedules daily instance snapshots with a
-seven-day expiry. That legacy policy offers a short local rollback point for
-root changes, but does not capture independent custom volumes. A snapshot of a
-running instance is not a guaranteed application-consistent service recovery
-point, and a reproducible root should not need routine root snapshots. The
-target policy for a service with proven backup and restore is **no scheduled
-instance snapshots**; capture the owned volumes while the service is stopped
-for consistent recovery points instead.
-
-Do not change the live profile or delete existing snapshots as a side effect of
-this contract. Before enabling rebuild for an existing service, review its
-snapshot inventory, prove an independent service backup and restore, disable
-instance snapshot scheduling through a reviewed profile migration or override,
-and remove legacy instance snapshots through an explicit operator migration.
-Verify the expanded configuration no longer schedules them. Independent
-custom-volume snapshots remain usable and do not block rebuild. Disabling the
-schedule prevents new instance snapshots but does not remove any already
-present. Until this migration is complete, rebuild is unavailable for that
-service; defer the upgrade or plan an explicitly reviewed alternative rather
-than silently clearing snapshots.
+The default profiles do not schedule instance snapshots. A service MUST NOT
+enable a schedule for its disposable root. Instance snapshots do not include
+independent custom volumes and a live instance snapshot is not a guaranteed
+application-consistent recovery point. Before rebuilding, check for any
+manually created instance snapshots; if present, review and remove them
+explicitly after confirming the independent recovery point. Custom-volume
+snapshots remain usable and do not block rebuild. Capture the owned volumes
+while the service is stopped for a consistent recovery point.
 
 ### Upgrade procedure
 

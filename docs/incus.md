@@ -54,21 +54,17 @@ For VMs, set `io.bus=virtiofs` explicitly on persistent disk devices. See the
 
 ## Snapshots and disposable tests
 
-Production instances currently default to daily root/instance snapshots,
-including stopped instances, with a seven-day expiry. This is a legacy local
-root rollback policy, not a consistent service backup. The target for services
-with proven persistence backup and restore is to disable this schedule through
-a reviewed migration so `incus rebuild` can be used. The `test` project has no
-automatic snapshots; newly created manual snapshots default to a one-day
-expiry. Expiry changes do not update old snapshots.
+Neither project schedules instance snapshots. Service roots are disposable;
+automatic instance snapshots add no consistent recovery point for independent
+persistent volumes and would block `incus rebuild`. A manually created instance
+snapshot must be reviewed and removed before rebuilding.
 Instance snapshots do not include attached custom volumes. They are not a
 service backup. The planned production backup service will stop an instance
 gracefully, snapshot its owned persistent volumes as one recovery point, then
 restart it before upload. It is not yet implemented; arrange an independently
 verified backup before placing irreplaceable data in production.
-`incus rebuild` requires an instance without snapshots; the current production
-root snapshot schedule therefore needs an explicit per-service migration before
-rebuild becomes the normal upgrade path. See the
+`incus rebuild` requires an instance without instance snapshots. Independent
+custom-volume snapshots do not block it. See the
 [production upgrade policy](service-contract.md#production-upgrade-and-root-rotation).
 
 Make disposable instances ephemeral explicitly; stopping an ephemeral instance
