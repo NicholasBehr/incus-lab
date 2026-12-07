@@ -22,6 +22,14 @@ on:
         description: Export the generated VM Disko script and closure for offline tests
         type: boolean
         default: false
+      stage_service_images:
+        description: Export pinned reference container and VM Incus images
+        type: boolean
+        default: false
+      stage_backup_lab:
+        description: Export the NixOS Incus VM image for nested backup tests
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,6 +39,91 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  service-images:
+    name: Build reference ${{ matrix.kind }} image
+    if: github.event_name == 'workflow_dispatch' && inputs.stage_service_images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        kind: [container, vm]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - name: Build and export pinned service image
+        env:
+          IMAGE_KIND: ${{ matrix.kind }}
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/nix-source"
+          out="$RUNNER_TEMP/service-image"
+          mkdir -p "$source_dir" "$out"
+          git archive HEAD | tar -x -C "$source_dir"
+          image=$(nix build "path:$source_dir#reference-$IMAGE_KIND-image" --no-update-lock-file --no-link --print-out-paths)
+          metadata=$(nix build "path:$source_dir#reference-$IMAGE_KIND-metadata" --no-update-lock-file --no-link --print-out-paths)
+          mapfile -t payloads < <(find "$image" -type f \( -name '*.qcow2' -o -name '*.tar.xz' \))
+          mapfile -t headers < <(find "$metadata" -type f \( -name '*.tar.xz' -o -name '*.tar.gz' \))
+          test "${#payloads[@]}" -eq 1
+          test "${#headers[@]}" -eq 1
+          cp "${headers[0]}" "$out/metadata.tar.xz"
+          if [[ "$IMAGE_KIND" == vm ]]; then
+            cp "${payloads[0]}" "$out/rootfs.qcow2"
+          else
+            cp "${payloads[0]}" "$out/rootfs.tar.xz"
+          fi
+          git rev-parse HEAD > "$out/source-revision.txt"
+          cp flake.lock "$out/flake.lock"
+          cd "$out"
+          sha256sum metadata.tar.xz rootfs.* source-revision.txt flake.lock > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.2
+        with:
+          name: reference-${{ matrix.kind }}-${{ github.sha }}
+          path: ${{ runner.temp }}/service-image
+          retention-days: 30
+          if-no-files-found: error
+
+  backup-lab-image:
+    name: Build NixOS backup lab VM image
+    if: github.event_name == 'workflow_dispatch' && inputs.stage_backup_lab
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - name: Build and export Incus image
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/nix-source"
+          out="$RUNNER_TEMP/backup-lab-image"
+          mkdir -p "$source_dir" "$out"
+          git archive HEAD | tar -x -C "$source_dir"
+          image=$(nix build "path:$source_dir#backup-lab-image" --no-update-lock-file --no-link --print-out-paths)
+          metadata=$(nix build "path:$source_dir#backup-lab-metadata" --no-update-lock-file --no-link --print-out-paths)
+          find "$image" -type f -print
+          find "$metadata" -type f -print
+          mapfile -t disks < <(find "$image" -type f -name '*.qcow2')
+          mapfile -t tarballs < <(find "$metadata" -type f \( -name '*.tar.xz' -o -name '*.tar.gz' \))
+          test "${#disks[@]}" -eq 1
+          test "${#tarballs[@]}" -eq 1
+          cp "${disks[0]}" "$out/disk.qcow2"
+          cp "${tarballs[0]}" "$out/metadata.tar.${tarballs[0]##*.}"
+          cd "$out"
+          sha256sum disk.qcow2 metadata.tar.* > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.2
+        with:
+          name: backup-lab-image-${{ github.sha }}
+          path: ${{ runner.temp }}/backup-lab-image
+          retention-days: 2
+          if-no-files-found: error
+
   check:
     name: Format, lint, check and build
     runs-on: ubuntu-24.04

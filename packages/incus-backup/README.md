@@ -1,0 +1,25 @@
+# incus-backup
+
+Host-local Incus/ZFS service capture and encrypted Borg 1 archive runner.
+Production deployment uses the Nix package and systemd module; the host does
+not need Cargo. Runtime commands are described in [backup operations](../../docs/backup.md),
+with the [service contract](../../docs/service-contract.md) and
+[restore procedure](../../docs/restore.md) defining lifecycle responsibilities.
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
+
+Local integration tests create encrypted disposable Borg repositories and
+exercise archive verification, recovery after commit, and retention. Borg 1
+must be available. Nix checks provide the pinned Borg and Rust toolchain.
+Live ZFS/Incus tests run only on the synthetic host documented in
+[backup testing](../../docs/backup-testing.md). See the
+[acceptance ledger](../../docs/backup-acceptance.md) for executed evidence.
+
+The `capture-test`, `capture-hostlab`, and archive examples are restricted test
+helpers. They are not production entry points. `capture-hostlab` has explicit
+fault-injection points used to test durable state transitions; the production
+binary has no environment-controlled crash hooks.

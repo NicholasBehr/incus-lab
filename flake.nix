@@ -28,6 +28,7 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
+      backupPackage = pkgs.callPackage ./packages/incus-backup/package.nix { };
       storageTest = nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [
@@ -37,6 +38,21 @@
       };
       vmHost = hosts.incus-lab.extendModules {
         modules = [ ./tests/vm-host.nix ];
+      };
+      referenceContainer = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [ ./examples/reference-container.nix ];
+      };
+      referenceVm = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [ ./examples/reference-vm.nix ];
+      };
+      backupLab = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [
+          impermanence.nixosModules.impermanence
+          ./hosts/backup-lab
+        ];
       };
       hosts.incus-lab = nixpkgs.lib.nixosSystem {
         inherit system;
@@ -50,12 +66,23 @@
       };
     in
     {
-      nixosConfigurations = hosts;
+      nixosConfigurations = hosts // {
+        backup-lab = backupLab;
+      };
+
+      lib.mkServiceDevices = import ./lib/service-devices.nix { inherit (nixpkgs) lib; };
 
       formatter.${system} = pkgs.nixfmt;
       packages.${system} = {
         disko = disko.packages.${system}.disko;
         inherit (pkgs) sbctl;
+        incus-backup = backupPackage;
+        reference-container-image = referenceContainer.config.system.build.tarball;
+        reference-container-metadata = referenceContainer.config.system.build.metadata;
+        reference-vm-image = referenceVm.config.system.build.qemuImage;
+        reference-vm-metadata = referenceVm.config.system.build.metadata;
+        backup-lab-image = backupLab.config.system.build.qemuImage;
+        backup-lab-metadata = backupLab.config.system.build.metadata;
         vm-disko = storageTest.config.system.build.diskoScript;
         vm-system = vmHost.config.system.build.toplevel;
         vm-uki = vmHost.config.system.build.uki;
@@ -79,12 +106,52 @@
           deadnix
           statix
           shellcheck
+          cargo
+          rustc
+          rustfmt
+          clippy
         ];
       };
 
       checks.${system} = {
+        incus-backup = backupPackage;
+        incus-backup-plan = pkgs.runCommand "incus-backup-plan" { nativeBuildInputs = [ pkgs.jq ]; } ''
+          bash ${./tests/incus-backup-plan.sh} ${backupPackage}/bin/incus-backup
+          touch "$out"
+        '';
+        rust-formatting =
+          pkgs.runCommand "rust-formatting"
+            {
+              nativeBuildInputs = [
+                pkgs.cargo
+                pkgs.rustfmt
+              ];
+            }
+            ''
+              cd ${./packages/incus-backup}
+              cargo fmt --check
+              touch "$out"
+            '';
+        rust-clippy = backupPackage.overrideAttrs (old: {
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.clippy ];
+          preBuild = "cargo clippy --all-targets --locked --offline -- -D warnings";
+        });
         network-policy = import ./tests/network-policy.nix { inherit pkgs; };
         incus-management = import ./tests/incus-management.nix { inherit pkgs; };
+        guest-persistence = import ./tests/guest-persistence.nix { inherit pkgs; };
+        exclusive-virtiofs = import ./tests/exclusive-virtiofs.nix { inherit pkgs backupLab; };
+        backup-timer =
+          assert import ./tests/backup-timer.nix { inherit nixpkgs pkgs; };
+          pkgs.runCommand "backup-timer" { } "touch $out";
+        reference-container = referenceContainer.config.system.build.toplevel;
+        reference-http = import ./tests/reference-http.nix { inherit pkgs; };
+        reference-guests =
+          assert import ./tests/reference-guests.nix {
+            inherit (nixpkgs) lib;
+            container = referenceContainer;
+            vm = referenceVm;
+          };
+          pkgs.runCommand "reference-guests" { } "touch $out";
         workflows = pkgs.runCommand "workflow-analysis" { nativeBuildInputs = [ pkgs.actionlint ]; } ''
           actionlint ${self}/.github/workflows/*.yml
           touch "$out"
@@ -92,6 +159,9 @@
         storage-layout =
           assert import ./tests/storage-layout.nix { inherit (nixpkgs) lib; };
           pkgs.runCommand "storage-layout" { } "touch $out";
+        service-devices =
+          assert import ./tests/service-devices.nix { inherit (nixpkgs) lib; };
+          pkgs.runCommand "service-devices" { } "touch $out";
         formatting = pkgs.runCommand "nix-formatting" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
           cd ${self}
           find . -name '*.nix' -type f -exec nixfmt --check {} +
@@ -107,6 +177,8 @@
         '';
         shellcheck = pkgs.runCommand "shell-analysis" { nativeBuildInputs = [ pkgs.shellcheck ]; } ''
           shellcheck --shell=bash ${./modules/nixos/scripts/incus-tailscale.sh}
+          shellcheck --shell=bash ${./modules/nixos/scripts/check-service-mount.sh}
+          shellcheck --shell=bash ${self}/tests/*.sh
           touch "$out"
         '';
       }

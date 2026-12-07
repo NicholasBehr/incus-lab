@@ -2,3 +2,10 @@
 /result-*
 
 /.cache/
+
+# Rust build output and editor scratch files
+# keep Cargo.lock for reproducible builds
+target/
+*.rs.bk
+*.profraw
+*.profdata

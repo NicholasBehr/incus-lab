@@ -3,9 +3,12 @@
 Minimal NixOS Incus host for an i5-14500 with 32 GB RAM. Physical networking
 uses DHCP; administration uses Tailscale SSH and MagicDNS HTTPS.
 
-No encryption, unattended host upgrades, relay or guests are provisioned by this MVP.
+Disk encryption, unattended host upgrades, relay and production guests are not provisioned.
 Restricted `prod` and `test` projects share a controlled egress network.
-See [Incus defaults](docs/incus.md) for resource budgets and workload lifecycle.
+See the [service contract](docs/service-contract.md) and
+[Incus defaults](docs/incus.md) for persistence, resource budgets and workload lifecycle.
+The [reference service gate](docs/reference-service.md) records the current
+container and VM rebuild test and its limits.
 
 ## Repository layout
 
@@ -17,10 +20,16 @@ See [Incus defaults](docs/incus.md) for resource budgets and workload lifecycle.
 | `hosts/incus-lab/{incus,network}.nix` | Select Incus pools, project budgets and profiles, and declare local network prefixes. |
 | `modules/nixos/{base,persistence}.nix` | Configure host accounts, logging, early mounts and persistent OS state. |
 | `modules/nixos/{incus,tailscale,incus-tailscale}.nix` | Configure each daemon and its persistent state, then connect the Incus API to the tailnet. |
+| `modules/nixos/incus-backup.nix` | Configure host-local service backups, verification and separate maintenance timers; production enablement is manual. |
 | `modules/nixos/scripts/incus-tailscale.sh` | Install the tailnet certificate in Incus and configure TCP forwarding. |
 | `modules/nixos/networking/{uplink,incus,policy}.nix` | Configure the physical uplink, guest bridge and firewall boundaries. |
 | `modules/nixos/storage/zfs-layout.nix` | Turn a disk inventory into the shared Disko pool and dataset layout. |
+| `lib/service-devices.nix` | Generate canonical Incus persistence devices for a service definition. |
+| `examples/reference-{container,vm}.nix` | Minimal NixOS guest configurations with guarded persistence, persistent Tailscale state and a loopback-only read-only service. |
+| `packages/incus-backup/` | Build the Rust Incus/ZFS/Borg backup, recovery, retention and lifecycle runner. |
 | `tests/{network-policy,incus-management}.nix` | Define NixOS VM checks. The matching Python files exercise the firewall and Incus API. `tailscale-discovery.py` exercises peer discovery in the network VM. |
+| `tests/service-devices.nix` | Check service mount paths, pools and VM VirtioFS declarations during Nix evaluation. |
+| `tests/{guest-persistence,reference-http,reference-guests}.nix` | Check service startup guards, the loopback workload and both reference guest definitions. |
 | `tests/storage-layout.nix` | Check the disk layout and invalid inventories during Nix evaluation. |
 | `tests/{vm-host,vm-storage}.nix` | Supply overrides for the installed-host VM and a storage-only configuration for disposable VM disks. |
 | `.github/workflows/{ci,update}.yml` | Validate the locked configuration and propose input updates. |
@@ -32,12 +41,19 @@ For a new physical host, compose its imports in `hosts/<name>/default.nix` and
 register it in the flake's `hosts` set. The installed-host test VM extends
 `hosts.incus-lab`, so changes to the production module list also reach that VM.
 
-When the first NixOS service container is added, put its guest configuration in
+When the first production NixOS service is added, put its guest configuration in
 `containers/<name>/default.nix`. Keep its Incus project, NICs and volumes in
 the host configuration. Extract service settings shared by multiple guests into
 `modules/nixos/` and import them explicitly. The current `base.nix` expects a
 host administrator account and an impermanent root with `/persist`. A guest
-should select the account and storage policies its workload needs.
+should select the account and storage policies its workload needs. Both
+containers and VMs must follow [AGENTS.md](AGENTS.md) and the
+[service contract](docs/service-contract.md). The reference guest modules are
+test-only examples with pinned container and VM image build outputs. They do not
+create Incus instances. The [backup runner](docs/backup.md) captures, archives,
+verifies and retains service persistence; production deployment remains disabled.
+See [restore](docs/restore.md), [test evidence](docs/backup-acceptance.md), and
+[virtual-host testing](docs/backup-testing.md).
 
 ## Secure Boot
 

@@ -31,22 +31,41 @@ Give custom volumes explicit sizes. These budgets leave initial headroom, but do
 not replace monitoring ZFS physical usage, snapshots and the host datasets on
 `fast`. Revisit budgets as workloads grow.
 
-Use `fast` for root disks, databases and active application data. Use explicitly
-attached `bulk` volumes for large files, media and local backup copies. For example:
+Use `fast` for root disks and each production service's required `/persist`
+filesystem volume. An optional, service-owned `/persist-data` volume may live
+on `fast` or `bulk`. Large shared libraries and other data owned outside the
+service belong on separate external storage, normally mounted at `/data`, and
+are excluded from service backup. For example, create a service-owned secondary
+volume on `bulk` with an explicit size:
 
 ```sh
-incus storage volume create bulk app-data --project prod size=100GiB
-incus storage volume attach bulk app-data app /srv/data --project prod
+incus storage volume create bulk app-persist-data --project prod size=100GiB
+incus storage volume attach bulk app-persist-data app /persist-data --project prod
 ```
+
+First create and attach the mandatory `app-persist` filesystem volume on
+`fast` at `/persist`; the example only shows the optional secondary volume.
+Use independent custom volumes for production so instance deletion never deletes
+service data. Disposable test instances may instead attach dependent volumes to
+have Incus remove their storage with the instance; see the
+[service contract](service-contract.md).
+For VMs, set `io.bus=virtiofs` explicitly on persistent disk devices. See the
+[service contract](service-contract.md) before provisioning.
 
 ## Snapshots and disposable tests
 
-Production instances default to daily snapshots, including stopped instances,
-with a seven-day expiry. The `test` project has no automatic snapshots; newly created manual
-snapshots default to a one-day expiry. Expiry changes do not update old snapshots.
-Instance snapshots do not include attached custom volumes: configure those
-volumes' snapshot/backup policy separately, and arrange application-consistent
-database backups where needed.
+Neither project schedules instance snapshots. Service roots are disposable;
+automatic instance snapshots add no consistent recovery point for independent
+persistent volumes and would block `incus rebuild`. A manually created instance
+snapshot must be reviewed and removed before rebuilding.
+Instance snapshots do not include attached custom volumes. They are not a
+service backup. The implemented [backup runner](backup.md) stops an instance
+gracefully, snapshots its owned persistence as one recovery point, and resumes
+an originally running instance before upload. Production enablement and real
+credentials remain operator steps; verify restoration before relying on it.
+`incus rebuild` requires an instance without instance snapshots. Independent
+custom-volume snapshots do not block it. See the
+[production upgrade policy](service-contract.md#production-upgrade-and-root-rotation).
 
 Make disposable instances ephemeral explicitly; stopping an ephemeral instance
 deletes it. Persistent test environments can omit `--ephemeral`:
@@ -56,7 +75,9 @@ incus launch images:debian/13 scratch --project test --ephemeral
 ```
 
 For agents on a Mac, use a separate client certificate restricted on the server
-to the `test` project. Issue a token on the host:
+to the `test` project. Agents do not need production read access. Production
+inspection and image promotion are manual operator actions; the unattended
+backup runner uses the host's local Incus socket. Issue a token on the host:
 
 ```sh
 sudo incus config trust add mac-agents --restricted --projects test
@@ -98,9 +119,9 @@ An agent running in a restricted shell may need network permission to reach
 the tailnet. That shell permission is separate from the Incus project
 restriction.
 
-Snapshots and copies on `bulk` remain on the same host. Production needs an
-independent backup destination and a restore procedure; no external backup job is
-configured here because its destination and credentials are not yet defined.
+Snapshots and copies on `bulk` remain on the same host. No external backup job
+or restore automation is configured yet. The [service contract](service-contract.md)
+defines the intended production backup boundary.
 
 ## Applying to an existing host
 

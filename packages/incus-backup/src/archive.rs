@@ -1,0 +1,469 @@
+use crate::journal::{Journal, JournalStore, Phase};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Component, Path};
+use std::process::Command;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ManifestVolume {
+    pub pool: String,
+    pub source: String,
+    pub mount: String,
+    pub dataset: String,
+    pub snapshot: String,
+    pub snapshot_guid: String,
+    pub archive_path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RecoveryMetadata {
+    /// Unix seconds are UTC; use the first snapshot's ZFS creation time.
+    pub capture_timestamp_unix: u64,
+    pub configuration_revision: Option<String>,
+    pub root_image: Option<String>,
+    pub image_properties: BTreeMap<String, String>,
+    pub ownership_mapping: BTreeMap<String, String>,
+    pub persistence_devices: BTreeMap<String, BTreeMap<String, String>>,
+    pub external_dependencies: BTreeMap<String, BTreeMap<String, String>>,
+    pub volume_properties: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Manifest {
+    pub schema_version: u32,
+    pub host: String,
+    pub project: String,
+    pub instance: String,
+    pub instance_type: String,
+    pub recovery_point: String,
+    pub original_status: String,
+    pub consistency: String,
+    pub root_included: bool,
+    pub volumes: Vec<ManifestVolume>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_metadata: Option<RecoveryMetadata>,
+}
+
+impl Manifest {
+    pub fn validate(&self, journal: &Journal, host: &str) -> Result<(), String> {
+        if self.schema_version != 1
+            || self.host != host
+            || self.project != journal.project
+            || self.instance != journal.instance
+            || self.instance_type != journal.instance_kind
+            || self.recovery_point != journal.recovery_point
+            || self.original_status != journal.original_status
+            || self.consistency != "clean-shutdown"
+            || self.root_included
+            || self.volumes.len() != journal.snapshots.len()
+        {
+            return Err("archive manifest does not match recovery point".into());
+        }
+        let mut seen = BTreeSet::new();
+        for volume in &self.volumes {
+            let expected = journal
+                .snapshots
+                .iter()
+                .find(|item| item.volume == volume.source && item.pool == volume.pool)
+                .ok_or("manifest contains a volume outside recovery point")?;
+            let (mount, path) = if volume.source == format!("{}-persist", journal.instance) {
+                ("/persist", "volumes/persist")
+            } else {
+                ("/persist-data", "volumes/persist-data")
+            };
+            if volume.mount != mount
+                || volume.archive_path != path
+                || volume.snapshot != expected.snapshot
+                || volume.dataset.is_empty()
+                || volume.snapshot_guid.is_empty()
+                || !seen.insert(&volume.source)
+            {
+                return Err("invalid manifest volume mapping".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+struct RepositoryList {
+    archives: Vec<ArchiveEntry>,
+    encryption: Encryption,
+}
+
+#[derive(Deserialize)]
+struct ArchiveEntry {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Encryption {
+    mode: String,
+}
+
+#[derive(Deserialize)]
+struct Item {
+    path: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+pub struct BorgClient {
+    repository: String,
+    environment: BTreeMap<String, String>,
+}
+
+fn safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+fn plain_directory(path: &Path) -> Result<(), String> {
+    let metadata =
+        fs::symlink_metadata(path).map_err(|e| format!("inspect {}: {e}", path.display()))?;
+    if !metadata.file_type().is_dir() {
+        return Err(format!(
+            "{} must be a directory, not a symlink",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn plain_file(path: &Path) -> Result<(), String> {
+    let metadata =
+        fs::symlink_metadata(path).map_err(|e| format!("inspect {}: {e}", path.display()))?;
+    if !metadata.file_type().is_file() {
+        return Err(format!("{} must be a regular file", path.display()));
+    }
+    Ok(())
+}
+
+impl BorgClient {
+    pub fn new(repository: &str) -> Result<Self, String> {
+        if repository.is_empty() || repository.contains("::") {
+            return Err("invalid Borg repository identity".into());
+        }
+        Ok(Self {
+            repository: repository.into(),
+            environment: BTreeMap::new(),
+        })
+    }
+
+    /// Synthetic tests can supply an isolated Borg base directory and passphrase.
+    /// Production credentials should instead come from the systemd environment.
+    pub fn with_environment(mut self, name: &str, value: &str) -> Self {
+        self.environment.insert(name.into(), value.into());
+        self
+    }
+
+    fn run(&self, arguments: &[&str], directory: Option<&Path>) -> Result<Vec<u8>, String> {
+        let mut command = Command::new("borg");
+        command.args(arguments).envs(&self.environment);
+        if let Some(directory) = directory {
+            command.current_dir(directory);
+        }
+        let result = command
+            .output()
+            .map_err(|e| format!("cannot execute Borg: {e}"))?;
+        if !result.status.success() {
+            return Err(format!(
+                "Borg {} failed: {}",
+                arguments.first().copied().unwrap_or(""),
+                String::from_utf8_lossy(&result.stderr).trim()
+            ));
+        }
+        if arguments.first() == Some(&"prune") {
+            eprint!("{}", String::from_utf8_lossy(&result.stderr));
+        }
+        Ok(result.stdout)
+    }
+
+    fn repository_archives(&self) -> Result<Vec<String>, String> {
+        let version =
+            String::from_utf8(self.run(&["--version"], None)?).map_err(|e| e.to_string())?;
+        if !version.starts_with("borg 1.") {
+            return Err("Borg 1.x is required by this archive adapter".into());
+        }
+        let listed: RepositoryList =
+            serde_json::from_slice(&self.run(&["list", "--json", &self.repository], None)?)
+                .map_err(|e| format!("parse Borg repository listing: {e}"))?;
+        if !listed.encryption.mode.starts_with("repokey")
+            && !listed.encryption.mode.starts_with("keyfile")
+        {
+            return Err("unencrypted Borg repository rejected".into());
+        }
+        Ok(listed
+            .archives
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect())
+    }
+
+    /// Check reachability and encryption before a service is stopped.
+    pub fn preflight(&self) -> Result<(), String> {
+        self.repository_archives().map(|_| ())
+    }
+
+    /// Read every encrypted archive and data chunk without repairing or pruning.
+    pub fn verify_data(&self) -> Result<(), String> {
+        self.preflight()?;
+        self.run(&["check", "--verify-data", &self.repository], None)?;
+        Ok(())
+    }
+
+    /// Discover historical service series from authenticated repository metadata.
+    /// Validate every selected archive before any destructive command is issued.
+    pub fn prune(&self, host: &str, dry_run: bool) -> Result<Vec<String>, String> {
+        if !safe_name(host) {
+            return Err("unsafe retention host".into());
+        }
+        let archives = self.repository_archives()?;
+        let namespace = format!("{host}--prod--");
+        let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for archive in archives.iter().filter(|name| name.starts_with(&namespace)) {
+            let target = format!("{}::{archive}", self.repository);
+            let manifest: Manifest = serde_json::from_slice(
+                &self.run(&["extract", "--stdout", &target, "manifest.json"], None)?,
+            )
+            .map_err(|error| format!("retention manifest: {error}"))?;
+            if manifest.schema_version != 1
+                || manifest.host != host
+                || manifest.project != "prod"
+                || !safe_name(&manifest.instance)
+                || !safe_name(&manifest.recovery_point)
+                || !manifest.recovery_point.starts_with("incus-backup-")
+                || manifest.consistency != "clean-shutdown"
+                || manifest.root_included
+                || *archive
+                    != format!(
+                        "{host}--prod--{}--{}",
+                        manifest.instance, manifest.recovery_point
+                    )
+            {
+                return Err(format!("invalid retention identity: {archive}"));
+            }
+            let prefix = format!("{host}--prod--{}--incus-backup-", manifest.instance);
+            groups.entry(prefix).or_default().insert(archive.clone());
+        }
+        for (prefix, expected) in &groups {
+            let selected: BTreeSet<_> = archives
+                .iter()
+                .filter(|name| name.starts_with(prefix))
+                .cloned()
+                .collect();
+            if &selected != expected {
+                return Err(format!("ambiguous retention series: {prefix}"));
+            }
+        }
+        if !dry_run {
+            self.verify_data()?;
+        }
+        let mut reports = Vec::new();
+        for prefix in groups.keys() {
+            let pattern = format!("{prefix}*");
+            let mut args = vec![
+                "prune",
+                "--list",
+                "--keep-daily=7",
+                "--keep-weekly=4",
+                "--keep-monthly=12",
+                "--keep-yearly=3",
+                "--glob-archives",
+                &pattern,
+            ];
+            if dry_run {
+                args.push("--dry-run");
+            }
+            args.push(&self.repository);
+            self.run(&args, None)?;
+            reports.push(format!(
+                "{} {prefix}",
+                if dry_run {
+                    "planned retention"
+                } else {
+                    "pruned"
+                }
+            ));
+        }
+        Ok(reports)
+    }
+
+    pub fn compact(&self) -> Result<(), String> {
+        self.verify_data()?;
+        self.run(&["compact", &self.repository], None)?;
+        Ok(())
+    }
+
+    pub fn committed_manifest(&self, journal: &Journal, host: &str) -> Result<Manifest, String> {
+        journal.validate()?;
+        if journal.phase != Phase::Archived || !safe_name(host) {
+            return Err("cleanup requires an archived recovery point".into());
+        }
+        self.preflight()?;
+        let target = format!(
+            "{}::{host}--{}--{}--{}",
+            self.repository, journal.project, journal.instance, journal.recovery_point
+        );
+        let manifest: Manifest = serde_json::from_slice(
+            &self.run(&["extract", "--stdout", &target, "manifest.json"], None)?,
+        )
+        .map_err(|e| format!("read committed manifest: {e}"))?;
+        manifest.validate(journal, host)?;
+        self.run(&["check", "--verify-data", &target], None)?;
+        Ok(manifest)
+    }
+
+    fn verify_archive(
+        &self,
+        archive: &str,
+        manifest: &Manifest,
+        stage: &Path,
+    ) -> Result<(), String> {
+        let target = format!("{}::{archive}", self.repository);
+        let output = self.run(&["list", "--json-lines", &target], None)?;
+        let mut paths = BTreeMap::new();
+        for line in output
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let item: Item =
+                serde_json::from_slice(line).map_err(|e| format!("parse Borg item: {e}"))?;
+            if Path::new(&item.path)
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+            {
+                return Err(format!("invalid archive path: {}", item.path));
+            }
+            if !item.path.starts_with("volumes/persist/")
+                && item.path != "volumes/persist"
+                && !item.path.starts_with("volumes/persist-data/")
+                && item.path != "volumes/persist-data"
+                && !item.path.starts_with("config/")
+                && item.path != "config"
+                && item.path != "manifest.json"
+            {
+                return Err(format!("unexpected archive path: {}", item.path));
+            }
+            if paths.insert(item.path, item.kind).is_some() {
+                return Err("duplicate archive path".into());
+            }
+        }
+        for required in [
+            "manifest.json",
+            "config/instance.yaml",
+            "config/expanded.yaml",
+            "config/volumes.json",
+            "volumes/persist",
+        ] {
+            if paths.get(required).map(String::as_str)
+                != Some(if required == "volumes/persist" {
+                    "d"
+                } else {
+                    "-"
+                })
+            {
+                return Err(format!("archive missing {required}"));
+            }
+        }
+        if manifest.volumes.len() == 2
+            && paths.get("volumes/persist-data").map(String::as_str) != Some("d")
+        {
+            return Err("archive missing secondary volume".into());
+        }
+        if manifest.volumes.len() == 1
+            && paths
+                .keys()
+                .any(|path| path.starts_with("volumes/persist-data"))
+        {
+            return Err("archive unexpectedly contains a secondary volume".into());
+        }
+        let archived_manifest: Manifest = serde_json::from_slice(&self.run(
+            &["extract", "--stdout", &target, "manifest.json"],
+            Some(stage),
+        )?)
+        .map_err(|e| format!("parse archived manifest: {e}"))?;
+        if archived_manifest != *manifest {
+            return Err("archived manifest differs from the recovery point".into());
+        }
+        Ok(())
+    }
+
+    /// A pre-existing archive is verified for idempotent crash recovery.
+    /// The journal advances only after Borg has committed and verified it.
+    pub fn archive_and_record(
+        &self,
+        store: &JournalStore,
+        journal: &Journal,
+        host: &str,
+        stage: &Path,
+    ) -> Result<String, String> {
+        journal.validate()?;
+        if !matches!(journal.phase, Phase::Snapshotted | Phase::Resumed) || !safe_name(host) {
+            return Err("invalid journal phase or host for archive".into());
+        }
+        plain_directory(stage)?;
+        if fs::metadata(stage)
+            .map_err(|e| e.to_string())?
+            .permissions()
+            .mode()
+            & 0o077
+            != 0
+        {
+            return Err("archive staging directory must be private".into());
+        }
+        plain_directory(&stage.join("config"))?;
+        plain_directory(&stage.join("volumes"))?;
+        plain_directory(&stage.join("volumes/persist"))?;
+        if journal.snapshots.len() == 2 {
+            plain_directory(&stage.join("volumes/persist-data"))?;
+        }
+        plain_file(&stage.join("manifest.json"))?;
+        let manifest: Manifest = serde_json::from_slice(
+            &fs::read(stage.join("manifest.json")).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| format!("parse staging manifest: {e}"))?;
+        manifest.validate(journal, host)?;
+        for file in [
+            "config/instance.yaml",
+            "config/expanded.yaml",
+            "config/volumes.json",
+        ] {
+            plain_file(&stage.join(file))?;
+        }
+        let archive = format!(
+            "{host}--{}--{}--{}",
+            journal.project, journal.instance, journal.recovery_point
+        );
+        if !self
+            .repository_archives()?
+            .iter()
+            .any(|name| name == &archive)
+        {
+            let target = format!("{}::{archive}", self.repository);
+            let mut arguments = vec![
+                "create",
+                "--numeric-ids",
+                "--compression",
+                "zstd,3",
+                &target,
+                "manifest.json",
+                "config",
+                "volumes/persist",
+            ];
+            if journal.snapshots.len() == 2 {
+                arguments.push("volumes/persist-data");
+            }
+            self.run(&arguments, Some(stage))?;
+        }
+        self.verify_archive(&archive, &manifest, stage)?;
+        let mut archived = journal.clone();
+        archived.phase = Phase::Archived;
+        store.advance(&archived)?;
+        Ok(archive)
+    }
+}
