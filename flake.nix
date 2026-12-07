@@ -47,6 +47,13 @@
         inherit system;
         modules = [ ./examples/reference-vm.nix ];
       };
+      backupLab = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [
+          impermanence.nixosModules.impermanence
+          ./hosts/backup-lab
+        ];
+      };
       hosts.incus-lab = nixpkgs.lib.nixosSystem {
         inherit system;
         specialArgs = { inherit lanzaboote; };
@@ -59,7 +66,9 @@
       };
     in
     {
-      nixosConfigurations = hosts;
+      nixosConfigurations = hosts // {
+        backup-lab = backupLab;
+      };
 
       lib.mkServiceDevices = import ./lib/service-devices.nix { inherit (nixpkgs) lib; };
 
@@ -68,6 +77,8 @@
         disko = disko.packages.${system}.disko;
         inherit (pkgs) sbctl;
         incus-backup = backupPackage;
+        backup-lab-image = backupLab.config.system.build.qemuImage;
+        backup-lab-metadata = backupLab.config.system.build.metadata;
         vm-disko = storageTest.config.system.build.diskoScript;
         vm-system = vmHost.config.system.build.toplevel;
         vm-uki = vmHost.config.system.build.uki;
