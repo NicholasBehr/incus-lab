@@ -22,7 +22,7 @@ struct Volume {
     #[serde(rename = "type")]
     kind: String,
     content_type: String,
-    config: BTreeMap<String, String>,
+    config: Option<BTreeMap<String, String>>,
     used_by: Option<Vec<String>>,
 }
 
@@ -30,7 +30,7 @@ struct Volume {
 struct Pool {
     name: String,
     driver: String,
-    config: BTreeMap<String, String>,
+    config: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -246,11 +246,18 @@ fn validate_volume_metadata(
     if pool.name != volume.pool || pool.driver != "zfs" {
         return Err(format!("{}: backing pool is not ZFS", volume.mount));
     }
-    let block_mode = details
+    let volume_config = details
         .config
+        .as_ref()
+        .ok_or_else(|| format!("{}: volume config unavailable", volume.mount))?;
+    let pool_config = pool
+        .config
+        .as_ref()
+        .ok_or_else(|| format!("{}: pool config unavailable", volume.mount))?;
+    let block_mode = volume_config
         .get("zfs.block_mode")
         .map(String::as_str)
-        .or_else(|| pool.config.get("volume.zfs.block_mode").map(String::as_str));
+        .or_else(|| pool_config.get("volume.zfs.block_mode").map(String::as_str));
     if matches!(block_mode, Some("true" | "yes" | "1")) {
         return Err(format!("{}: ZFS block mode is unsupported", volume.mount));
     }
@@ -498,11 +505,30 @@ mod tests {
         assert!(validate_volume_metadata(volume, "app", &details, &pool).is_err());
         details.used_by.as_mut().unwrap().pop();
         pool.config
+            .as_mut()
+            .unwrap()
             .insert("volume.zfs.block_mode".into(), "true".into());
         assert!(validate_volume_metadata(volume, "app", &details, &pool).is_err());
-        pool.config.clear();
+        pool.config.as_mut().unwrap().clear();
         details.content_type = "block".into();
         assert!(validate_volume_metadata(volume, "app", &details, &pool).is_err());
+    }
+
+    #[test]
+    fn redacted_pool_config_fails_with_explicit_violation() {
+        let plan = plan_instance(&fixture_instance(CONTAINER));
+        let volume = &plan.volumes[0];
+        let details: Volume = metadata(
+            br#"{"name":"app-persist","project":"prod","type":"custom",
+                 "content_type":"filesystem","config":{},
+                 "used_by":["/1.0/instances/app?project=prod"]}"#,
+        )
+        .unwrap();
+        let pool: Pool = metadata(br#"{"name":"fast","driver":"zfs","config":null}"#).unwrap();
+        assert_eq!(
+            validate_volume_metadata(volume, "app", &details, &pool).unwrap_err(),
+            "/persist: pool config unavailable"
+        );
     }
 
     #[test]
