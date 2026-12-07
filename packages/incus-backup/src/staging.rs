@@ -124,16 +124,46 @@ fn backing_snapshot(
         intent.pool, journal.project, intent.volume
     ));
     plain_directory(&mount)?;
-    let dataset = mount_source(&mount)?.ok_or("Incus volume is not mounted")?;
-    if dataset.contains('@') || dataset.contains(' ') || dataset.contains('\n') {
-        return Err("unsafe ZFS dataset identity".into());
+    let pool_path = format!("/1.0/storage-pools/{}", intent.pool);
+    let pool_raw = command("incus", &["--force-local", "query", &pool_path])?;
+    let pool: Value = serde_json::from_str(&pool_raw).map_err(|error| error.to_string())?;
+    let pool = pool.get("metadata").unwrap_or(&pool);
+    if pool.get("name").and_then(Value::as_str) != Some(intent.pool.as_str())
+        || pool.get("driver").and_then(Value::as_str) != Some("zfs")
+    {
+        return Err("Incus storage pool identity changed".into());
     }
+    let config = pool
+        .get("config")
+        .and_then(Value::as_object)
+        .ok_or("Incus pool configuration unavailable")?;
+    let base = config
+        .get("zfs.pool_name")
+        .and_then(Value::as_str)
+        .or_else(|| config.get("source").and_then(Value::as_str))
+        .ok_or("Incus ZFS pool dataset unavailable")?;
+    if base.is_empty()
+        || !base.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        })
+    {
+        return Err("unsafe Incus ZFS pool dataset".into());
+    }
+    let dataset = format!("{base}/custom/{}_{}", journal.project, intent.volume);
     if single_line(
         "zfs",
         &["list", "-H", "-t", "filesystem", "-o", "name", &dataset],
     )? != dataset
     {
         return Err("ZFS dataset differs from Incus mount".into());
+    }
+    if let Some(source) = mount_source(&mount)? {
+        if source != dataset {
+            return Err("mounted Incus volume has a different ZFS dataset".into());
+        }
     }
     let snapshot = format!("{dataset}@snapshot-{}", intent.snapshot);
     if single_line(

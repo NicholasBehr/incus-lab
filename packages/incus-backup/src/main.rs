@@ -1,6 +1,15 @@
+use incus_backup::archive::BorgClient;
+use incus_backup::incus_backend::IncusCli;
+use incus_backup::journal::{Journal, JournalStore, Phase, SnapshotIntent};
+use incus_backup::snapshot::{capture, resume_if_needed, SnapshotBackend};
+use incus_backup::staging::Stage;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const PROJECT: &str = "prod";
 
@@ -295,11 +304,136 @@ fn run_plan() -> Result<Plan, String> {
     })
 }
 
+fn archive_one(
+    store: &JournalStore,
+    borg: &BorgClient,
+    journal: &Journal,
+    host: &str,
+) -> Result<(), String> {
+    let root = Path::new("/run/incus-backup");
+    let stage_path = root.join(format!("{}-{}", journal.instance, journal.recovery_point));
+    let stage = Stage::prepare(journal, host, &stage_path)?;
+    let archive = borg.archive_and_record(store, journal, host, stage.path())?;
+    stage.close()?;
+    println!("archived {archive}");
+    Ok(())
+}
+
+fn run_backup() -> Result<(), String> {
+    let plan = run_plan()?;
+    for instance in &plan.instances {
+        if !instance.violations.is_empty() {
+            return Err(format!(
+                "{} violates the service contract: {}",
+                instance.name,
+                instance.violations.join("; ")
+            ));
+        }
+    }
+    let repository = std::env::var("BORG_REPO").map_err(|_| "BORG_REPO is required")?;
+    let borg = BorgClient::new(&repository)?;
+    borg.preflight()?;
+    let host = Command::new("hostname")
+        .arg("-s")
+        .output()
+        .map_err(|error| format!("read hostname: {error}"))?;
+    if !host.status.success() {
+        return Err("hostname command failed".into());
+    }
+    let host = String::from_utf8(host.stdout).map_err(|error| error.to_string())?;
+    let host = host.trim();
+    if !name_is_safe(host) {
+        return Err("unsafe host name".into());
+    }
+    let runtime = Path::new("/run/incus-backup");
+    fs::create_dir_all(runtime).map_err(|error| format!("create runtime directory: {error}"))?;
+    fs::set_permissions(runtime, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("protect runtime directory: {error}"))?;
+    let store = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))?;
+    let backend = IncusCli::production_local();
+    let mut replayed = BTreeSet::new();
+    for journal in store.pending()? {
+        if journal.phase == Phase::Archived {
+            continue;
+        }
+        if !plan
+            .instances
+            .iter()
+            .any(|instance| instance.name == journal.instance)
+        {
+            return Err(format!(
+                "pending service missing from plan: {}",
+                journal.instance
+            ));
+        }
+        if !replayed.insert(journal.instance.clone()) {
+            return Err(format!(
+                "multiple pending recovery points: {}",
+                journal.instance
+            ));
+        }
+        let journal = match journal.phase {
+            Phase::Snapshotted => resume_if_needed(&store, &backend, &journal)?,
+            Phase::Resumed => journal,
+            _ => {
+                return Err(format!(
+                    "capture requires manual reconciliation: {}",
+                    journal.instance
+                ))
+            }
+        };
+        archive_one(&store, &borg, &journal, host)?;
+    }
+    for instance in &plan.instances {
+        if replayed.contains(&instance.name) {
+            continue;
+        }
+        let state = backend.instance(PROJECT, &instance.name)?;
+        if state.kind != instance.kind || state.status != instance.status || state.ephemeral {
+            return Err(format!("{} changed since planning", instance.name));
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_secs();
+        let point = format!("incus-backup-{now}-{}", std::process::id());
+        let intent = Journal {
+            schema_version: 1,
+            project: PROJECT.into(),
+            instance: instance.name.clone(),
+            instance_kind: state.kind,
+            instance_id: state.id,
+            original_status: state.status,
+            recovery_point: point.clone(),
+            snapshots: instance
+                .volumes
+                .iter()
+                .map(|volume| SnapshotIntent {
+                    pool: volume.pool.clone(),
+                    volume: volume.source.clone(),
+                    snapshot: point.clone(),
+                })
+                .collect(),
+            phase: Phase::Prepared,
+        };
+        let captured = capture(&store, &backend, &intent)?;
+        archive_one(&store, &borg, &captured, host)?;
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().collect();
-    if args.len() != 2 || args[1] != "plan" {
-        eprintln!("usage: incus-backup plan");
+    if args.len() != 2 || !matches!(args[1].as_str(), "plan" | "run") {
+        eprintln!("usage: incus-backup <plan|run>");
         std::process::exit(2);
+    }
+    if args[1] == "run" {
+        if let Err(error) = run_backup() {
+            eprintln!("incus-backup: {error}");
+            std::process::exit(1);
+        }
+        return;
     }
     match run_plan() {
         Ok(plan) => {

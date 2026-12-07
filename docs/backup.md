@@ -1,8 +1,9 @@
 # Production backup implementation status
 
-The repository currently provides a read-only `incus-backup plan` command. It
-does **not** create backups, stop instances, snapshot volumes, contact BorgBase,
-or enable a systemd timer. Do not rely on it as protection for production data.
+The repository provides `incus-backup plan` and an unattended `incus-backup run`
+command. The runner has passed synthetic NixOS host tests, but the production
+timer is disabled and retention and full recovery checks are incomplete. Do
+not rely on it yet as protection for production data.
 
 The intended runner is a host-local, unattended systemd oneshot triggered by a
 timer. Each run covers all eligible `prod` services. Host `/persist`, host root,
@@ -12,9 +13,13 @@ not to an agent token.
 with a default daily schedule of 02:00 in the host timezone (`Europe/Zurich`).
 The `schedule` option accepts a systemd calendar expression. `Persistent=true`
 causes a missed run to start after the timer becomes active again. The module is
-imported by the host but disabled; enabling it requires a completed package
-with an `incus-backup run` command. The current package only implements `plan`,
-so no timed backup can run yet.
+imported by the host but disabled. It accepts an SSH repository URL and three
+host-local files for the Borg passphrase, SSH private key, and pinned SSH host
+key. Systemd loads those files as credentials at service start; no secret
+content is placed in a Nix store path. The Borg passphrase is read through
+`BORG_PASSCOMMAND`, and SSH runs with strict host-key checking. Borg 1 supports
+these environment variables, and systemd expands `%d` to the per-unit
+credential directory in environment settings. [Borg environment variables](https://borgbackup.readthedocs.io/en/stable/usage/general.html), [systemd credentials](https://freedesktop.org/software/systemd/man/latest/systemd.exec.html).
 Host recovery therefore follows the Git-based rebuild procedure in
 `recovery.md`. Secure Boot material and Borg recovery credentials need their
 separate off-host recovery copies; new host and tailnet identities can be
@@ -38,8 +43,7 @@ without reuse or automatic expiry. Remote access in this backend is restricted
 to `test`; production access is host-local only. The restricted test token does
 not reveal pool configuration, so its live test checks the ZFS driver and volume
 properties but cannot prove inherited `zfs.block_mode`. The host-local
-production path requires that configuration. The production `run` command is
-still absent and no timed backup can run yet.
+production path requires that configuration.
 
 `tests/incus-live-capture.sh` has been run against the restricted `lab-test`
 project for a container with both volumes on `fast` and a VirtioFS VM split
@@ -66,8 +70,12 @@ adapter now resolves each Incus volume's mounted ZFS dataset, verifies the
 named snapshot and GUID, mounts it read only, gathers scoped Incus metadata,
 and writes the recovery manifest. It unmounts after archiving. On retry, it
 only clears a stale stage whose mounts match the journal; an unexpected mount
-is left untouched and fails the run. The production `run` command still does
-not connect discovery, capture, staging, and Borg.
+is left untouched and fails the run. The `run` command now validates every
+`prod` service and the encrypted Borg repository before capture, replays
+complete pending recovery points, then captures and archives each service under
+one journal lock. It refuses partial capture journals for explicit
+reconciliation. Completed archives and host snapshots are retained; automatic
+retention is not implemented yet.
 
 A disposable VM in the outer `test` project now runs this repository's NixOS
 `backup-lab` host configuration. It uses loop backed `fast` and `bulk` ZFS
@@ -82,6 +90,14 @@ Borg server in the nested `test` project, a pinned SSH host key, a restricted
 `borg serve` command, and an encrypted repository. The managed staging adapter
 archived over SSH and both markers were extracted from that remote archive.
 All credentials in the lab were disposable.
+The NixOS systemd oneshot was also activated through a VM-only test overlay.
+It loaded synthetic credentials from outside the Nix store, archived both a
+running fast/bulk container and a stopped fast/fast container, and kept the
+stopped container stopped. A failed first attempt revealed that Incus unmounts
+custom volumes of stopped guests. Dataset resolution now uses the ZFS pool
+identity from Incus and cross-checks any live mount. The next run replayed the
+stopped service's complete snapshot set and both marker files were extracted
+from its SSH Borg archive. The committed host leaves the timer disabled.
 See [backup-testing.md](backup-testing.md) for the disposable host-lab procedure.
 
 ## Read-only plan
@@ -112,12 +128,12 @@ not a recovery manifest or proof that a dataset is accessible.
 
 ## Required work before production backup
 
-The backup runner must still connect production discovery to capture, staging,
-and Borg, coordinate with root rotation, and reconcile interrupted capture
-without deleting complete pending snapshots. Production credential wiring,
-retention, periodic verification, and automated restoration remain
-unimplemented. The synthetic SSH test proves the Borg adapter can use an SSH
-repository; it does not provide the production key and passphrase lifecycle.
+Before production use, the runner must coordinate with root rotation,
+reconcile partial capture after interruption, implement bounded retention for
+remote archives and host snapshots, periodically verify archives, and complete
+automated restoration and database recovery tests. Actual production
+credentials and their off-host recovery copies are not provisioned. The timer
+remains disabled until those gates pass.
 
 No production credentials belong in Git or Nix store paths. Testing must use
 disposable Incus, ZFS, and Borg resources, including a synthetic Borg SSH server.

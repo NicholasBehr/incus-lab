@@ -56,7 +56,11 @@ pub fn capture<B: SnapshotBackend>(
     if intent.phase != Phase::Prepared {
         return Err("capture requires a prepared intent".into());
     }
-    if !store.pending()?.is_empty() {
+    if store
+        .pending()?
+        .iter()
+        .any(|journal| journal.phase != Phase::Archived)
+    {
         return Err("pending recovery point requires reconciliation".into());
     }
     expect_instance(backend, intent, &intent.original_status)?;
@@ -102,13 +106,46 @@ pub fn capture<B: SnapshotBackend>(
     journal.phase = Phase::Snapshotted;
     store.advance(&journal)?;
 
-    if intent.original_status == "Running" {
-        backend.start(&intent.project, &intent.instance)?;
-        expect_instance(backend, intent, "Running")?;
-        journal.phase = Phase::Resumed;
-        store.advance(&journal)?;
+    resume_if_needed(store, backend, &journal)
+}
+
+/// Retry the restart after a complete snapshot set. A partial set remains in
+/// `quiescing` and is never restarted automatically.
+pub fn resume_if_needed<B: SnapshotBackend>(
+    store: &JournalStore,
+    backend: &B,
+    journal: &Journal,
+) -> Result<Journal, String> {
+    journal.validate()?;
+    if journal.phase != Phase::Snapshotted {
+        return Err("restart requires a complete snapshot set".into());
     }
-    Ok(journal)
+    if journal.original_status == "Stopped" {
+        return Ok(journal.clone());
+    }
+    let state = backend.instance(&journal.project, &journal.instance)?;
+    if state.id != journal.instance_id
+        || state.kind != journal.instance_kind
+        || state.ephemeral
+        || !matches!(state.status.as_str(), "Stopped" | "Running")
+    {
+        return Err("instance changed before restart reconciliation".into());
+    }
+    for volume in &journal.snapshots {
+        if !backend.volume_attached(&journal.project, &journal.instance, volume)?
+            || !backend.snapshot_exists(&journal.project, volume)?
+        {
+            return Err(format!("snapshot or attachment changed: {}", volume.volume));
+        }
+    }
+    if state.status == "Stopped" {
+        backend.start(&journal.project, &journal.instance)?;
+        expect_instance(backend, journal, "Running")?;
+    }
+    let mut resumed = journal.clone();
+    resumed.phase = Phase::Resumed;
+    store.advance(&resumed)?;
+    Ok(resumed)
 }
 
 #[cfg(test)]
@@ -328,6 +365,32 @@ mod tests {
         assert_eq!(store.pending().unwrap()[0].phase, Phase::Snapshotted);
         assert_eq!(backend.snapshots.borrow().len(), 2);
         assert_eq!(backend.state.borrow().status, "Stopped");
+        backend.fail_start = false;
+        let pending = store.pending().unwrap().remove(0);
+        let resumed = resume_if_needed(&store, &backend, &pending).unwrap();
+        assert_eq!(resumed.phase, Phase::Resumed);
+        assert_eq!(backend.state.borrow().status, "Running");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restart_replay_records_already_running_service_without_starting_twice() {
+        let root = temporary_root();
+        let store = JournalStore::open(&root).unwrap();
+        let backend = Mock::new("Running");
+        let journal = intent("Running");
+        store.create(&journal).unwrap();
+        let mut pending = journal.clone();
+        pending.phase = Phase::Quiescing;
+        store.advance(&pending).unwrap();
+        pending.phase = Phase::Snapshotted;
+        store.advance(&pending).unwrap();
+        for volume in &pending.snapshots {
+            backend.snapshots.borrow_mut().insert(volume.volume.clone());
+        }
+        let resumed = resume_if_needed(&store, &backend, &pending).unwrap();
+        assert_eq!(resumed.phase, Phase::Resumed);
+        assert!(backend.events.borrow().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 }

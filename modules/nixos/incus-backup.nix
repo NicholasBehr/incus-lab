@@ -1,4 +1,9 @@
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   cfg = config.services.incusBackup;
   inherit (lib)
@@ -7,6 +12,8 @@ let
     mkOption
     types
     ;
+  validCredential =
+    value: value != null && lib.hasPrefix "/" value && !lib.hasPrefix "/nix/store/" value;
 in
 {
   options.services.incusBackup = {
@@ -21,17 +28,64 @@ in
       default = "*-*-* 02:00:00";
       description = "Systemd OnCalendar expression in the host's timezone.";
     };
+    repository = mkOption {
+      type = types.str;
+      default = "";
+      description = "SSH Borg repository URL, without credentials.";
+    };
+    passphraseFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Host-local Borg passphrase file, outside the Nix store.";
+    };
+    sshKeyFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Host-local SSH private key file, outside the Nix store.";
+    };
+    knownHostsFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Host-local pinned SSH known_hosts file, outside the Nix store.";
+    };
   };
 
   config = mkIf cfg.enable {
     assertions = [
       {
         assertion = cfg.package != null;
-        message = "incusBackup requires a completed runner package; the current planner is read-only";
+        message = "incusBackup requires a runner package";
+      }
+      {
+        assertion = lib.hasPrefix "ssh://" cfg.repository;
+        message = "incusBackup requires an ssh:// Borg repository URL";
+      }
+      {
+        assertion = builtins.all validCredential [
+          cfg.passphraseFile
+          cfg.sshKeyFile
+          cfg.knownHostsFile
+        ];
+        message = "incusBackup credentials must be absolute host paths outside /nix/store";
       }
     ];
     systemd.services.incus-backup = {
       description = "Back up production Incus service persistence";
+      path = with pkgs; [
+        incus
+        zfs
+        util-linux
+        borgbackup
+        coreutils
+        hostname
+        openssh
+      ];
+      environment = {
+        BORG_REPO = cfg.repository;
+        BORG_PASSCOMMAND = "${pkgs.coreutils}/bin/cat %d/borg-passphrase";
+        BORG_RSH = "${pkgs.openssh}/bin/ssh -i %d/ssh-key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%d/known-hosts -o PasswordAuthentication=no";
+        BORG_BASE_DIR = "/var/cache/incus-backup/borg";
+      };
       requires = [ "incus.service" ];
       after = [
         "incus.service"
@@ -46,8 +100,15 @@ in
         Type = "oneshot";
         User = "root";
         ExecStart = if cfg.package == null then "/bin/false" else "${cfg.package}/bin/incus-backup run";
+        LoadCredential = [
+          "borg-passphrase:${toString cfg.passphraseFile}"
+          "ssh-key:${toString cfg.sshKeyFile}"
+          "known-hosts:${toString cfg.knownHostsFile}"
+        ];
         StateDirectory = "incus-backup";
         StateDirectoryMode = "0700";
+        CacheDirectory = "incus-backup";
+        CacheDirectoryMode = "0700";
         RuntimeDirectory = "incus-backup";
         RuntimeDirectoryMode = "0700";
         UMask = "0077";

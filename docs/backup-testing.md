@@ -134,8 +134,30 @@ encrypted repository over SSH. A fresh `hostlab-app` recovery point was
 archived through `archive-managed-hostlab` to `borg@10.78.0.3:repo`; Borg
 extracted both marker files from the remote archive successfully. The SSH key,
 passphrase, server, and repository were synthetic. Production credential
-wiring, retention, database recovery, and capture crash injection remain open
-gates.
+provisioning, retention, database recovery, and capture crash injection remain
+open gates.
+
+The full `incus-backup run` command was then tested against the same SSH
+repository. It archived the running `hostlab-app`, restored both markers from
+the new archive, left the service running, and removed the staging mounts. A
+complete but unarchived recovery point was created with `capture-hostlab` in
+`/var/lib/incus-backup/journals`; the next `run` archived that point exactly
+once without taking an additional snapshot. A plaintext Borg repository was
+rejected during preflight, before any new journal or service stop.
+
+A VM-only NixOS overlay enabled `services.incusBackup` with the synthetic
+`ssh://borg@10.78.0.3/./repo` URL and three files under `/root`: a passphrase,
+an SSH private key, and a pinned `known_hosts` file. Its timer was excluded
+from `timers.target`, and `systemctl start incus-backup.service` exercised the
+real oneshot. The generated unit loaded the files with `LoadCredential=` and
+passed only credential paths to Borg and SSH. The first run passed for the
+running fast/bulk service. A second synthetic container, `hostlab-stopped`,
+used both `/persist` and `/persist-data` on `fast` and was stopped before the
+next run. That run exposed that Incus unmounts stopped guests' custom volumes;
+its complete snapshots remained journaled. After dataset resolution was fixed,
+the following run archived the pending point, restored both marker files, and
+left `hostlab-stopped` stopped. It also archived the running service. The
+repository's committed `backup-lab` configuration still disables the timer.
 
 Remove the outer VM when the test is complete:
 

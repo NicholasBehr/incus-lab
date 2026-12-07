@@ -186,6 +186,11 @@ impl BorgClient {
             .collect())
     }
 
+    /// Check reachability and encryption before a service is stopped.
+    pub fn preflight(&self) -> Result<(), String> {
+        self.repository_archives().map(|_| ())
+    }
+
     fn verify_archive(
         &self,
         archive: &str,
