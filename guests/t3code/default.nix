@@ -70,6 +70,10 @@ in
 
   # Codex launches login shells that reset the service unit's PATH.
   environment.systemPackages = [
+    pkgs.cargo
+    pkgs.rustc
+    pkgs.rustfmt
+    pkgs.clippy
     pkgs.incus
     pkgs.tailscale
   ];

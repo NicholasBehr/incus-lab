@@ -35,6 +35,7 @@
       t3codeCodex = pkgs.callPackage ./guests/t3code/codex.nix { };
       t3codeSkills = {
         incus-test = ./guests/t3code/skills/incus-test;
+        project-bootstrap = ./guests/t3code/skills/project-bootstrap;
       };
       t3code = nixpkgs.lib.nixosSystem {
         inherit system;

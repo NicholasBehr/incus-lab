@@ -54,7 +54,16 @@ let
     && builtins.length guest.config.environment.persistence."/persist".directories == 7
     &&
       guest.config.environment.etc."t3code-skills/incus-test".source
-      == ../guests/t3code/skills/incus-test;
+      == ../guests/t3code/skills/incus-test
+    &&
+      guest.config.environment.etc."t3code-skills/project-bootstrap".source
+      == ../guests/t3code/skills/project-bootstrap
+    && builtins.all (package: builtins.elem package guest.config.environment.systemPackages) [
+      guest.pkgs.cargo
+      guest.pkgs.rustc
+      guest.pkgs.rustfmt
+      guest.pkgs.clippy
+    ];
 in
 assert check;
 true
