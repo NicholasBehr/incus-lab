@@ -7,9 +7,11 @@ roots, host state, `/data`, other external mounts, unattached volumes, and every
 non-production project. Agents use only the outer `test` project; the unattended
 runner uses the host's local Incus socket and ZFS tools.
 
-The production configuration keeps backup disabled. Consult the
-[backup regression guide](backup-testing.md) for disposable validation; enabling production and supplying real credentials are operator
-steps. No real production service or repository is used by the tests.
+The production host configuration enables backup once the operator switches to
+that generation. Its credential paths are populated by the host's interactive
+`service-enroll enroll borg` command. Consult the
+[backup regression guide](backup-testing.md) for disposable validation. No real
+production service or repository is used by the tests.
 
 ## Configuration
 

@@ -1,3 +1,4 @@
+{ pkgs, ... }:
 {
   imports = [
     ./hardware-configuration.nix
@@ -24,4 +25,13 @@
   # Stable identity for ZFS imports; change this if cloning the host.
   networking.hostId = "1c051ab0";
   system.stateVersion = "26.05";
+
+  services.incusBackup = {
+    enable = true;
+    package = pkgs.callPackage ../../packages/incus-backup/package.nix { };
+    repositoryFile = "/var/lib/incus-backup-credentials/repository";
+    passphraseFile = "/var/lib/incus-backup-credentials/passphrase";
+    sshKeyFile = "/var/lib/incus-backup-credentials/append-only-key";
+    knownHostsFile = "/var/lib/incus-backup-credentials/known-hosts";
+  };
 }
