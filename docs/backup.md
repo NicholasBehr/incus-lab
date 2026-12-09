@@ -17,7 +17,7 @@ steps. No real production service or repository is used by the tests.
 services.incusBackup = {
   enable = true;
   package = pkgs.callPackage ../../packages/incus-backup/package.nix {};
-  repository = "ssh://REPOSITORY@HOST/./repo";
+  repositoryFile = "/var/lib/incus-backup-credentials/repository";
   schedule = "*-*-* 02:00:00";
   verificationSchedule = "Sun *-*-* 03:00:00";
   passphraseFile = "/var/lib/incus-backup-credentials/passphrase";
@@ -37,19 +37,21 @@ conflicting invocation fails visibly rather than running concurrently. Monitor
 unit failures and the age of each service's latest verified archive.
 
 Systemd loads credential files at execution; secrets never enter the Nix store.
-On the host, `sudo service-enroll enroll borg` asks for the BorgBase repository
-URL and whether it is new or existing. For a new repository it generates a
-48-byte random passphrase; for an existing repository it accepts the current
-passphrase without terminal echo. It generates an Ed25519 SSH keypair in the
-persistent, root-only `/var/lib/incus-backup-credentials` directory. Assign the
-displayed public key to the new BorgBase repository with append-only access,
-then type `ready` in the interactive command. The command scans the SSH host key and
-requires you to type the matching fingerprint shown in BorgBase before pinning
-it. For a new repository it initializes encrypted Borg 1 storage through the
-append-only key. Enrollment finishes only after it verifies repository access,
-the encryption mode and the key export. If interrupted, rerun the command; it
+On the host, `sudo service-enroll enroll borg` first asks whether the repository
+is new or existing. For a new repository it generates a 48-byte random
+passphrase; for an existing repository it accepts the current passphrase
+without terminal echo. It generates an Ed25519 SSH keypair in the persistent,
+root-only `/var/lib/incus-backup-credentials` directory and prints the public
+key. Add that key in BorgBase, create or select the repository, and assign the
+key append-only access. Type `ready`, then paste the repository URL from
+BorgBase. The command scans the SSH host key and requires you to type the
+matching fingerprint shown in BorgBase before pinning it. It then initializes
+new encrypted Borg 1 storage or validates an existing repository; no further
+input is needed. Enrollment finishes only after repository access, encryption
+mode and key export pass validation. If interrupted, rerun the command; it
 reuses existing credentials and does not replace an initialized repository.
-It prints the repository URL to copy into the Nix backup configuration below.
+The repository URL is stored locally and loaded by the backup unit as a
+systemd credential, without entering Git or the Nix store.
 
 Later, use `sudo service-enroll recovery borg` in a private terminal. It queries
 the enrolled repository and displays its URL, ID, encryption mode, Borg version,

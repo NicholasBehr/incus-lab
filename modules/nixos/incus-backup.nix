@@ -19,21 +19,28 @@ let
     coreutils
     openssh
   ];
-  borgEnvironment = {
-    BORG_REPO = cfg.repository;
-    BORG_PASSCOMMAND = "${pkgs.coreutils}/bin/cat %d/borg-passphrase";
-    BORG_RSH = "${pkgs.openssh}/bin/ssh -i %d/ssh-key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%d/known-hosts -o PasswordAuthentication=no -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3";
-    BORG_BASE_DIR = "/var/cache/incus-backup/borg";
-    # Network-dependent auto-detection can change when test wrappers or host
-    # interfaces change, preventing Borg from recognizing its own stale locks.
-    BORG_HOST_ID = "%H@%m";
-    BORG_SECURITY_DIR = "/var/lib/incus-backup/borg-security";
-  };
+  borgEnvironment =
+    (
+      if cfg.repositoryFile == null then
+        { BORG_REPO = cfg.repository; }
+      else
+        { BORG_REPO_FILE = "%d/repository"; }
+    )
+    // {
+      BORG_PASSCOMMAND = "${pkgs.coreutils}/bin/cat %d/borg-passphrase";
+      BORG_RSH = "${pkgs.openssh}/bin/ssh -i %d/ssh-key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%d/known-hosts -o PasswordAuthentication=no -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3";
+      BORG_BASE_DIR = "/var/cache/incus-backup/borg";
+      # Network-dependent auto-detection can change when test wrappers or host
+      # interfaces change, preventing Borg from recognizing its own stale locks.
+      BORG_HOST_ID = "%H@%m";
+      BORG_SECURITY_DIR = "/var/lib/incus-backup/borg-security";
+    };
   borgCredentials = [
     "borg-passphrase:${toString cfg.passphraseFile}"
     "ssh-key:${toString cfg.sshKeyFile}"
     "known-hosts:${toString cfg.knownHostsFile}"
-  ];
+  ]
+  ++ lib.optional (cfg.repositoryFile != null) "repository:${toString cfg.repositoryFile}";
   backupService = {
     description = "Back up production Incus service persistence";
     path =
@@ -107,7 +114,12 @@ in
     repository = mkOption {
       type = types.str;
       default = "";
-      description = "SSH Borg repository URL, without credentials.";
+      description = "SSH Borg repository URL, if repositoryFile is not used.";
+    };
+    repositoryFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Host-local repository URL file written by service-enroll, outside the Nix store.";
     };
     passphraseFile = mkOption {
       type = types.nullOr types.str;
@@ -133,8 +145,12 @@ in
         message = "incusBackup requires a runner package";
       }
       {
-        assertion = lib.hasPrefix "ssh://" cfg.repository;
-        message = "incusBackup requires an ssh:// Borg repository URL";
+        assertion =
+          if cfg.repositoryFile == null then
+            lib.hasPrefix "ssh://" cfg.repository
+          else
+            cfg.repository == "" && validCredential cfg.repositoryFile;
+        message = "incusBackup requires either an ssh:// repository URL or an absolute repositoryFile outside /nix/store";
       }
       {
         assertion = builtins.all validCredential [

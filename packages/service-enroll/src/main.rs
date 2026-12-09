@@ -1070,16 +1070,6 @@ fn enroll_borg(c: &Credential) -> Result<(), String> {
     if let State::Invalid(error) = &material {
         return Err(error.clone());
     }
-    let saved = c.state_dir.join("repository");
-    let repository = if private_file(&saved)? {
-        fs::read_to_string(&saved)
-            .map_err(|e| e.to_string())?
-            .trim_end()
-            .to_owned()
-    } else {
-        prompt("Borg repository URL (ssh://USER@HOST/./repo): ")?
-    };
-    let host = borg_host(&repository)?;
     let choice = prompt("Borg repository: [n]ew or [e]xisting? ")?;
     let new_repository = match choice.as_str() {
         "n" | "new" => true,
@@ -1106,14 +1096,24 @@ fn enroll_borg(c: &Credential) -> Result<(), String> {
     let public =
         fs::read_to_string(c.state_dir.join("append-only-key.pub")).map_err(|e| e.to_string())?;
     println!(
-        "Assign this public key to {repository} with append-only access in BorgBase:\n{}",
+        "Add this public key in BorgBase and assign it to the repository with append-only access:\n{}",
         public.trim_end()
     );
-    if prompt("Type ready after assigning the key and creating the BorgBase repository: ")?
+    if prompt("Type ready after creating the BorgBase repository and assigning this key: ")?
         != "ready"
     {
         return Err("BorgBase repository assignment was not confirmed".into());
     }
+    let saved = c.state_dir.join("repository");
+    let repository = if private_file(&saved)? {
+        fs::read_to_string(&saved)
+            .map_err(|e| e.to_string())?
+            .trim_end()
+            .to_owned()
+    } else {
+        prompt("Borg repository URL (ssh://USER@HOST/./repo): ")?
+    };
+    let host = borg_host(&repository)?;
     pin_borg_host(c, host)?;
     if !borg_output(c, &["--version"])?
         .trim()
@@ -1138,7 +1138,7 @@ fn enroll_borg(c: &Credential) -> Result<(), String> {
             .and_then(|file| file.sync_all())
             .map_err(|e| e.to_string())?;
     }
-    println!("Borg enrollment complete. Set services.incusBackup.repository = \"{repository}\" in the host configuration. Run service-enroll recovery borg later in a private terminal for the 1Password record.");
+    println!("Borg enrollment complete. The repository URL is stored in the persistent credential directory. Run service-enroll recovery borg later in a private terminal for the 1Password record.");
     Ok(())
 }
 
@@ -1273,13 +1273,6 @@ fn write_borg(c: &Credential, secret: &str) -> Result<(), String> {
     File::open(&c.state_dir)
         .and_then(|file| file.sync_all())
         .map_err(|e| e.to_string())?;
-    println!(
-        "Borg credential files generated. Register this public key with append-only repository access:"
-    );
-    let public =
-        fs::read_to_string(c.state_dir.join("append-only-key.pub")).map_err(|e| e.to_string())?;
-    println!("append-only: {}", public.trim_end());
-    println!("Once the repository exists, run service-enroll recovery {} SSH_REPOSITORY_URL in a private terminal to copy its passphrase and Borg key export to 1Password.", c.name);
     Ok(())
 }
 
