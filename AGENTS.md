@@ -10,6 +10,7 @@ See `docs/service-contract.md` for procedures and examples.
 - Containers and VMs MUST satisfy the same storage, lifecycle, network, and backup contract. A service consists of declarative configuration, persistent volumes, and a network identity; its instance root is disposable.
 - Agents MUST NOT deploy disruptive changes, stop or delete production instances, destroy production volumes or snapshots, change live networking, access production secrets, or operate a real BorgBase repository. Privileged integration tests MUST run in disposable infrastructure with synthetic credentials.
 - Agent Incus credentials MUST be restricted to the `test` project. Production inspection and deployment belong to the operator; the scheduled backup runner executes locally on the host with its own Incus and ZFS access. Agent workflows MUST NOT require a production read token.
+- In T3, agents managing disposable `test` guests MUST use the installed `incus-test` skill and its restricted `lab-test` remote. The local Incus socket and production `service-deploy` workflow do not serve agent test deployments.
 
 ## Persistence and lifecycle
 
