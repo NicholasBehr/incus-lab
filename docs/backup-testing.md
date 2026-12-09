@@ -7,7 +7,7 @@ Borg credentials are entirely synthetic. Loop-backed ZFS pools (`fast` 8 GiB,
 separate from the outer `10.77.0.0/24` network. No production access is needed.
 
 The lab declares the same backup module as production, with synthetic credential
-paths, repository URL and separate maintenance key. All three timers are
+paths and repository URL. All three timers are
 excluded from `timers.target`; tests start units explicitly. The production
 host still has backup disabled. The marker in `/etc` identifies this disposable
 host, and privileged test scripts refuse to run without it.
@@ -58,8 +58,11 @@ Setup refuses existing instances or credentials. It creates `hostlab-app` and
 `hostlab-db` with fast/bulk volumes, `hostlab-stopped` with fast/fast volumes,
 and `borg-server` in nested test at `10.78.0.3`. Setup pins the server key by reading it
 through Incus, generates disposable SSH keys, forces append-only access for the
-backup key and normal restricted Borg access for maintenance, and initializes
-an encrypted repository. No 1Password or production secrets are needed.
+backup key and a synthetic full-access bootstrap key, and initializes
+an encrypted repository. The scheduled maintenance unit uses only the
+append-only key to prune; the synthetic full-access key is reserved for test
+repository setup, cleanup and compaction assertions. No 1Password or production
+secrets are needed.
 
 ## Acceptance commands
 

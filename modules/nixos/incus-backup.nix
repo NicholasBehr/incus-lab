@@ -97,16 +97,11 @@ in
       description = "Systemd OnCalendar expression for full Borg data verification.";
     };
     maintenance = {
-      enable = mkEnableOption "scheduled Borg pruning and compaction";
-      sshKeyFile = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        description = "Separate host-local maintenance SSH key, never loaded by backup.";
-      };
+      enable = mkEnableOption "scheduled append-only Borg pruning";
       schedule = mkOption {
         type = types.str;
         default = "Sun *-*-* 05:00:00";
-        description = "Systemd calendar for per-service retention and compaction.";
+        description = "Systemd calendar for per-service append-only retention.";
       };
     };
     repository = mkOption {
@@ -134,12 +129,6 @@ in
   config = mkIf cfg.enable {
     assertions = [
       {
-        assertion =
-          !cfg.maintenance.enable
-          || (validCredential cfg.maintenance.sshKeyFile && cfg.maintenance.sshKeyFile != cfg.sshKeyFile);
-        message = "incusBackup maintenance requires a separate host-local SSH key";
-      }
-      {
         assertion = cfg.package != null;
         message = "incusBackup requires a runner package";
       }
@@ -159,7 +148,7 @@ in
     systemd = {
       services = {
         incus-backup-maintain = mkIf cfg.maintenance.enable {
-          description = "Prune and compact production service backups";
+          description = "Logically prune production service backups";
           path = borgPath ++ [ pkgs.hostname ];
           environment = borgEnvironment;
           after = [ "network-online.target" ];
@@ -168,19 +157,8 @@ in
           serviceConfig = {
             Type = "oneshot";
             User = "root";
-            ExecStart =
-              if cfg.package == null then
-                [ "/bin/false" ]
-              else
-                [
-                  "${cfg.package}/bin/incus-backup prune"
-                  "${cfg.package}/bin/incus-backup compact"
-                ];
-            LoadCredential = [
-              "borg-passphrase:${toString cfg.passphraseFile}"
-              "ssh-key:${toString cfg.maintenance.sshKeyFile}"
-              "known-hosts:${toString cfg.knownHostsFile}"
-            ];
+            ExecStart = if cfg.package == null then "/bin/false" else "${cfg.package}/bin/incus-backup prune";
+            LoadCredential = borgCredentials;
             StateDirectory = "incus-backup";
             StateDirectoryMode = "0700";
             CacheDirectory = "incus-backup";

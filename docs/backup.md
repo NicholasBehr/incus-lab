@@ -25,14 +25,13 @@ services.incusBackup = {
   knownHostsFile = "/var/lib/incus-backup-credentials/known-hosts";
   maintenance = {
     enable = true;
-    sshKeyFile = "/var/lib/incus-backup-credentials/maintenance-key";
     schedule = "Sun *-*-* 05:00:00";
   };
 };
 ```
 
 Schedules use the host timezone, currently `Europe/Zurich`. Persistent timers
-catch up missed runs. Choose verification and maintenance windows large enough
+catch up missed runs. Choose verification and pruning windows large enough
 for the repository: all commands share a nonblocking host-wide lock, and a
 conflicting invocation fails visibly rather than running concurrently. Monitor
 unit failures and the age of each service's latest verified archive.
@@ -41,11 +40,10 @@ Systemd loads credential files at execution; secrets never enter the Nix store.
 On the host, `sudo service-enroll enroll borg` asks whether the repository is
 new or existing. For a new repository it generates a 48-byte random passphrase;
 for an existing repository it accepts the current passphrase without terminal
-echo. Both paths generate fresh, separate Ed25519 SSH keypairs in the persistent, root-only
+echo. Both paths generate a fresh Ed25519 SSH keypair in the persistent, root-only
 `/var/lib/incus-backup-credentials` directory. It refuses to replace any existing
-file. The command prints only the public keys for registration with the backup
-provider. Grant the append-only key upload access and the maintenance key the
-separate retention/recovery access required by your repository. Use
+file. The command prints only the public key for registration with the backup
+provider. Grant this key append-only access. Use
 `sudo service-enroll recovery borg 'ssh://USER@HOST/./REPO'` in a private terminal
 after the repository is initialized and its SSH host key is pinned. It queries
 the live repository and displays its URL, ID, encryption mode, Borg version,
@@ -56,6 +54,12 @@ Retain independent access to the BorgBase account and verify the 1Password copy
 by a separate restore rehearsal.
 The CLI does not contact or write to 1Password and cannot attest that a copy was
 saved. Do not run the recovery display in a recorded terminal session.
+
+For a new BorgBase repository, initialize it with a temporary full-access key
+from an operator machine, then remove that key's repository access. The host's
+enrolled key needs append-only access to the initialized repository. Keep
+full-access recovery access outside the host and configure BorgBase's Compaction
+tab for scheduled cleanup after reviewing the retention schedule.
 
 The repository endpoint and its SSH host key must be obtained from the provider
 after repository creation. Pin the verified key in the declared `known-hosts`
@@ -70,7 +74,7 @@ The current host recovery workflow supports Borg 1 `repokey` and
 file and explicit key-location configuration before it can be used here.
 SSH requires a pinned host key, noninteractive public-key authentication, and
 bounded connection/keepalive timeouts. Backup and verification use the
-append-only key. Maintenance loads a distinct key. The encrypted Borg 1
+append-only key. Scheduled pruning uses that same key. The encrypted Borg 1
 repository must already exist; unencrypted repositories are rejected.
 
 Borg security state and journals live under persistent `/var/lib/incus-backup`;
@@ -185,16 +189,18 @@ verification unit does the same. `prune-dry-run` reports per-service retention;
 1 semantics. It discovers historical services from repository manifests, so a
 deleted service still has a retention series. Exact archive-prefix membership
 is checked before mutation, and other hosts/projects are excluded. Invalid or
-ambiguous manifests fail closed. `compact` reclaims pruned segments. Mutation
-requires no pending captures or lifecycle operation and a full data check.
-The maintenance unit runs prune and compact with its separate credential.
+ambiguous manifests fail closed. Mutation requires no pending captures or
+lifecycle operation and a full data check. The maintenance unit runs prune
+with the append-only backup key. Configure scheduled server-side compaction
+in BorgBase to reclaim logically pruned segments.
 
 Borg append-only access protects committed segments from reclamation; it does
 **not** prohibit logical archive deletion. The synthetic SSH test verifies this
-distinction. Investigate unexpected missing archives before privileged
-compaction, because compaction can permanently remove logically deleted data.
-Keep maintenance/recovery access separate from the append-only backup key.
-See [Borg append-only behavior](https://borgbackup.readthedocs.io/en/stable/usage/notes.html#append-only-mode-forbid-compaction).
+distinction. Investigate unexpected missing archives before BorgBase compacts:
+compaction permanently removes logically deleted data, including data marked
+for deletion by a compromised client. Keep BorgBase account/recovery access
+separate from the host's append-only key. See
+[BorgBase append-only behavior](https://docs.borgbase.com/repositories/append-only).
 
 For recovery use [the restore procedure](restore.md); for upgrades and schema
 compatibility use [the service contract](service-contract.md). Host recovery is

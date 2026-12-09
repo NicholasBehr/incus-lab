@@ -839,7 +839,7 @@ fn borg_recovery(
             .env_clear()
             .env("HOME", "/root")
             .env("BORG_PASSCOMMAND", format!("/run/current-system/sw/bin/cat {}", c.state_dir.join("passphrase").display()))
-            .env("BORG_RSH", format!("/run/current-system/sw/bin/ssh -i {} -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={} -o PasswordAuthentication=no", c.state_dir.join("maintenance-key").display(), known_path.display()))
+            .env("BORG_RSH", format!("/run/current-system/sw/bin/ssh -i {} -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={} -o PasswordAuthentication=no", c.state_dir.join("append-only-key").display(), known_path.display()))
             .stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
         if !result.status.success() {
             return Err(format!(
@@ -892,7 +892,7 @@ fn private_file(path: &Path) -> Result<bool, String> {
 }
 
 fn verify_borg(c: &Credential) -> Result<State, String> {
-    let paths = ["passphrase", "append-only-key", "maintenance-key"];
+    let paths = ["passphrase", "append-only-key"];
     let mut present = 0;
     for file in paths {
         if private_file(&c.state_dir.join(file))? {
@@ -914,51 +914,43 @@ fn verify_borg(c: &Credential) -> Result<State, String> {
     {
         return Ok(State::Invalid("invalid Borg passphrase".into()));
     }
-    for file in ["append-only-key", "maintenance-key"] {
-        let path = c.state_dir.join(file);
-        let public = c.state_dir.join(format!("{file}.pub"));
-        let public_metadata = fs::symlink_metadata(&public).map_err(|e| e.to_string())?;
-        if !public_metadata.is_file()
-            || public_metadata.file_type().is_symlink()
-            || public_metadata.uid() != 0
-            || public_metadata.gid() != 0
-            || public_metadata.permissions().mode() & 0o022 != 0
-        {
-            return Ok(State::Invalid(
-                "Borg public key is missing or unsafe".into(),
-            ));
-        }
-        let actual = output({
-            let mut cmd = Command::new(&c.binary);
-            cmd.args(["-y", "-f"]).arg(&path);
-            cmd
-        })?;
-        if !actual.status.success()
-            || actual
-                .stdout
+    let path = c.state_dir.join("append-only-key");
+    let public = c.state_dir.join("append-only-key.pub");
+    let public_metadata = fs::symlink_metadata(&public).map_err(|e| e.to_string())?;
+    if !public_metadata.is_file()
+        || public_metadata.file_type().is_symlink()
+        || public_metadata.uid() != 0
+        || public_metadata.gid() != 0
+        || public_metadata.permissions().mode() & 0o022 != 0
+    {
+        return Ok(State::Invalid(
+            "Borg public key is missing or unsafe".into(),
+        ));
+    }
+    let actual = output({
+        let mut cmd = Command::new(&c.binary);
+        cmd.args(["-y", "-f"]).arg(&path);
+        cmd
+    })?;
+    if !actual.status.success()
+        || actual
+            .stdout
+            .split(|b| *b == b' ')
+            .take(2)
+            .collect::<Vec<_>>()
+            != fs::read(&public)
+                .map_err(|e| e.to_string())?
                 .split(|b| *b == b' ')
                 .take(2)
                 .collect::<Vec<_>>()
-                != fs::read(&public)
-                    .map_err(|e| e.to_string())?
-                    .split(|b| *b == b' ')
-                    .take(2)
-                    .collect::<Vec<_>>()
-        {
-            return Ok(State::Invalid("Borg private/public key mismatch".into()));
-        }
+    {
+        return Ok(State::Invalid("Borg private/public key mismatch".into()));
     }
     Ok(State::Ready)
 }
 
 fn enroll_borg(c: &Credential) -> Result<(), String> {
-    for file in [
-        "passphrase",
-        "append-only-key",
-        "append-only-key.pub",
-        "maintenance-key",
-        "maintenance-key.pub",
-    ] {
+    for file in ["passphrase", "append-only-key", "append-only-key.pub"] {
         if fs::symlink_metadata(c.state_dir.join(file)).is_ok() {
             return Err("Borg files already exist; inspect them before retrying".into());
         }
@@ -993,13 +985,7 @@ fn write_borg(c: &Credential, secret: &str) -> Result<(), String> {
     if secret.is_empty() || secret.len() > 4096 || secret.contains(['\n', '\r']) {
         return Err("invalid Borg passphrase".into());
     }
-    for file in [
-        "passphrase",
-        "append-only-key",
-        "append-only-key.pub",
-        "maintenance-key",
-        "maintenance-key.pub",
-    ] {
+    for file in ["passphrase", "append-only-key", "append-only-key.pub"] {
         if fs::symlink_metadata(c.state_dir.join(file)).is_ok() {
             return Err("Borg files already exist; inspect them before retrying".into());
         }
@@ -1013,40 +999,34 @@ fn write_borg(c: &Credential, secret: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     writeln!(file, "{secret}").map_err(|e| e.to_string())?;
     file.sync_all().map_err(|e| e.to_string())?;
-    for role in ["append-only", "maintenance"] {
-        let path = c.state_dir.join(format!("{role}-key"));
-        let result = Command::new(&c.binary)
-            .args([
-                "-q",
-                "-t",
-                "ed25519",
-                "-N",
-                "",
-                "-C",
-                &format!("{}-borg-{role}", c.name),
-                "-f",
-            ])
-            .arg(&path)
-            .stdin(Stdio::null())
-            .status()
-            .map_err(|e| e.to_string())?;
-        if !result.success() {
-            return Err(format!(
-                "Borg {role} SSH key generation failed; inspect partial files"
-            ));
-        }
+    let path = c.state_dir.join("append-only-key");
+    let result = Command::new(&c.binary)
+        .args([
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-C",
+            &format!("{}-borg-append-only", c.name),
+            "-f",
+        ])
+        .arg(&path)
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !result.success() {
+        return Err("Borg append-only SSH key generation failed; inspect partial files".into());
     }
     File::open(&c.state_dir)
         .and_then(|file| file.sync_all())
         .map_err(|e| e.to_string())?;
     println!(
-        "Borg credential files generated. Register these public keys with the repository provider:"
+        "Borg credential files generated. Register this public key with append-only repository access:"
     );
-    for role in ["append-only", "maintenance"] {
-        let public = fs::read_to_string(c.state_dir.join(format!("{role}-key.pub")))
-            .map_err(|e| e.to_string())?;
-        println!("{role}: {}", public.trim_end());
-    }
+    let public =
+        fs::read_to_string(c.state_dir.join("append-only-key.pub")).map_err(|e| e.to_string())?;
+    println!("append-only: {}", public.trim_end());
     println!("Once the repository exists, run service-enroll recovery {} SSH_REPOSITORY_URL in a private terminal to copy its passphrase and Borg key export to 1Password.", c.name);
     Ok(())
 }
@@ -1120,7 +1100,7 @@ mod tests {
             fs::read_to_string(path.join("passphrase")).unwrap().trim(),
             "existing-repository-passphrase"
         );
-        for file in ["passphrase", "append-only-key", "maintenance-key"] {
+        for file in ["passphrase", "append-only-key"] {
             assert_eq!(
                 fs::metadata(path.join(file)).unwrap().permissions().mode() & 0o777,
                 0o600

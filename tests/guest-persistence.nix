@@ -104,7 +104,7 @@ pkgs.testers.runNixOSTest {
     host.fail("service-enroll status")
     host.succeed("printf 'n\\n' | script -q -e -c 'service-enroll enroll borg' /dev/null")
     host.succeed("service-enroll status; test -f /persist/operator/git-helper-configured")
-    host.succeed("test $(stat -c %a /persist/borg/passphrase) = 600; test $(stat -c %a /persist/borg/append-only-key) = 600; test $(stat -c %a /persist/borg/maintenance-key) = 600")
+    host.succeed("test $(stat -c %a /persist/borg/passphrase) = 600; test $(stat -c %a /persist/borg/append-only-key) = 600; test ! -e /persist/borg/maintenance-key")
     host.succeed("git config --file /persist/operator/.gitconfig --get credential.https://github.com.helper | grep -F /run/current-system/sw/bin/gh")
     host.succeed("test $(stat -c %u /persist/operator/.config/gh/hosts.yml) = 1234; test $(stat -c %a /persist/operator/.config/gh/hosts.yml) = 600")
     host.succeed("chmod 755 /persist/operator/.config/gh")
