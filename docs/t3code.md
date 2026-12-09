@@ -59,6 +59,13 @@ tailscale serve status
 Enter tokens only at interactive provider prompts. On the Incus host, create the
 agent enrollment token with `incus config trust add t3code-agent --restricted
 --projects test`; never give it host administration or a production certificate.
+The Tailscale machine name must match the Incus name. If the tailnet already
+uses that name, Tailscale may assign a numeric suffix; enrollment rejects it.
+Free the intended name in the Tailscale admin console before proceeding. If a
+device identity was revoked, rerun `service-enroll enroll tailscale` from the
+host-local guest console and type `replace` only after checking the reported
+mismatch. This logs out the old identity and requests a new interactive login;
+an ordinary offline period does not automatically erase the persisted identity.
 Tailscale reachability to the Incus host does not grant host or project authority.
 Use T3's installed CLI help for its current pairing procedure; keep its own
 session authentication enabled. Verify browser pairing and a Codex file edit
