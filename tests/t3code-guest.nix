@@ -9,6 +9,9 @@ let
     && guest.config.services.incusGuestPersistence.name == null
     && guest.config.networking.hostName == ""
     && guest.config.services.serviceEnrollment.credentials.tailscale.tag == "tag:t3"
+    &&
+      guest.config.services.serviceEnrollment.credentials.incus-test.endpoint
+      == "tailscale-peer:incus-lab"
     && guest.config.services.incusGuestPersistence.instanceType == "container"
     && guest.config.services.serviceEnrollment.enable
     && guest.config.services.serviceEnrollment.project == null

@@ -45,6 +45,25 @@ pkgs.testers.runNixOSTest {
   nodes.host = { config, pkgs, ... }: {
     imports = [ ../modules/nixos/service-enrollment.nix ];
     networking.hostName = "enroll-host";
+    services.openssh = {
+      enable = true;
+      settings.PasswordAuthentication = false;
+      hostKeys = [
+        {
+          path = "/etc/ssh/ssh_host_rsa_key";
+          type = "rsa";
+          bits = 3072;
+        }
+      ];
+    };
+    users.groups.borg = { };
+    users.users.borg = {
+      isSystemUser = true;
+      group = "borg";
+      home = "/var/lib/borg-test";
+      createHome = true;
+      shell = pkgs.bashInteractive;
+    };
     virtualisation.fileSystems."/persist" = {
       device = "enroll-fixture";
       fsType = "tmpfs";
@@ -61,8 +80,13 @@ pkgs.testers.runNixOSTest {
       "d /persist/operator/.config 0700 operator users -"
       "d /persist/operator/.config/gh 0700 operator users -"
       "d /persist/borg 0700 root root -"
+      "d /var/lib/borg-test/.ssh 0700 borg borg -"
     ];
-    environment.systemPackages = [ pkgs.util-linux ];
+    environment.systemPackages = [
+      pkgs.util-linux
+      pkgs.borgbackup
+      pkgs.openssh
+    ];
     services.serviceEnrollment = {
       enable = true;
       instanceType = "host";
@@ -99,11 +123,19 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     start_all()
     host.wait_for_unit("multi-user.target")
+    host.wait_for_unit("sshd.service")
     host.fail("service-enroll status")
     host.succeed("script -q -e -c 'service-enroll enroll github' /dev/null")
     host.fail("service-enroll status")
-    host.succeed("printf 'n\\n' | script -q -e -c 'service-enroll enroll borg' /dev/null")
-    host.succeed("service-enroll status; test -f /persist/operator/git-helper-configured")
+    host.fail("printf 'ssh://borg@127.0.0.1/./repo\\nn\\n\\n' | script -q -e -c 'service-enroll enroll borg' /dev/null")
+    host.succeed("cp /persist/borg/append-only-key.pub /tmp/borg-first-key.pub")
+    host.succeed("printf 'restrict,command=\"borg serve --append-only --restrict-to-path /var/lib/borg-test\" %s\\n' \"$(cat /persist/borg/append-only-key.pub)\" > /var/lib/borg-test/.ssh/authorized_keys; chown borg:borg /var/lib/borg-test/.ssh/authorized_keys; chmod 600 /var/lib/borg-test/.ssh/authorized_keys")
+    fingerprint = host.succeed("ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub | awk '{print $2}'").strip()
+    host.succeed(f"printf 'ssh://borg@127.0.0.1/./repo\\nn\\nready\\n{fingerprint}\\n' | script -q -e -c 'service-enroll enroll borg' /dev/null")
+    host.succeed("cmp /tmp/borg-first-key.pub /persist/borg/append-only-key.pub")
+    host.succeed("service-enroll status")
+    host.succeed("script -q -e -c 'service-enroll recovery borg' /tmp/borg-recovery >/dev/null; grep -q 'Repository ID:' /tmp/borg-recovery")
+    host.succeed("test -f /persist/operator/git-helper-configured")
     host.succeed("test $(stat -c %a /persist/borg/passphrase) = 600; test $(stat -c %a /persist/borg/append-only-key) = 600; test ! -e /persist/borg/maintenance-key")
     host.succeed("git config --file /persist/operator/.gitconfig --get credential.https://github.com.helper | grep -F /run/current-system/sw/bin/gh")
     host.succeed("test $(stat -c %u /persist/operator/.config/gh/hosts.yml) = 1234; test $(stat -c %a /persist/operator/.config/gh/hosts.yml) = 600")
@@ -111,7 +143,7 @@ pkgs.testers.runNixOSTest {
     host.fail("service-enroll status")
     host.succeed("chmod 700 /persist/operator/.config/gh; mount -t tmpfs wrong-source /persist/operator/.config/gh")
     host.fail("service-enroll status")
-    host.succeed("umount /persist/operator/.config/gh; service-enroll status")
+    host.succeed("umount /persist/operator/.config/gh; service-enroll status github")
     host.succeed("mount -t tmpfs wrong-source /persist")
     host.fail("service-enroll list")
     host.succeed("umount /persist")

@@ -10,7 +10,8 @@ authorized creating and destroying containers and VMs in the `test` project
 without another permission request. This does not authorize changing `prod`,
 `default`, the host, backup repositories, or another task's test resources.
 
-The remote is `lab-test` at `https://incus-lab.dorper-shade.ts.net:443`.
+The remote is `lab-test`. Enrollment derives the Incus host URL from this
+guest's Tailscale FQDN and the `incus-lab` service name.
 Tailscale permits this T3 node to reach TCP 443. Incus authorization comes
 separately from a server-side client certificate restricted to `test`.
 The operator enrolls that certificate at runtime; its private key and Incus

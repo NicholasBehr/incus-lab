@@ -69,7 +69,10 @@ in
   boot.isContainer = true;
 
   # Codex launches login shells that reset the service unit's PATH.
-  environment.systemPackages = [ pkgs.incus ];
+  environment.systemPackages = [
+    pkgs.incus
+    pkgs.tailscale
+  ];
 
   networking.hostName = "";
   networking.firewall = {
@@ -138,7 +141,7 @@ in
         gid = 33773;
         inherit home;
         remote = "lab-test";
-        endpoint = "https://incus-lab.dorper-shade.ts.net:443";
+        endpoint = "tailscale-peer:incus-lab";
       };
     };
   };
