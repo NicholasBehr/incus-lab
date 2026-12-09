@@ -28,7 +28,25 @@ The explicit `path:` reference matters because this checkout uses SHA-256 Git
 and Nix's Git reader may report `unknown object format 'sha256'`. The flake lock
 provides the pinned development dependencies.
 
-For checks, start with the relevant target and consult `tests/README.md`. The
-full CI entry point is `nix flake check --no-update-lock-file --print-build-logs`
-on x86_64 Linux. Integration checks requiring disposable Incus/ZFS/Borg are
-listed separately there.
+Before checking, format Nix files and Rust code:
+
+```sh
+nix fmt "path:$PWD"
+cargo fmt --manifest-path packages/service-deploy/Cargo.toml
+```
+
+For a fast focused check of T3 guest assertions and the Rust deploy CLI, run:
+
+```sh
+nix build \
+  "path:$PWD#checks.x86_64-linux.formatting" \
+  "path:$PWD#checks.x86_64-linux.rust-formatting" \
+  "path:$PWD#checks.x86_64-linux.service-deploy-clippy" \
+  "path:$PWD#checks.x86_64-linux.t3code-guest" \
+  --no-link --print-build-logs
+```
+
+The full CI entry point is `nix flake check --no-update-lock-file
+--print-build-logs` on x86_64 Linux. It also runs formatting, lint and build
+checks. Start with relevant targets, and consult `tests/README.md` for
+integration checks requiring disposable Incus/ZFS/Borg infrastructure.
