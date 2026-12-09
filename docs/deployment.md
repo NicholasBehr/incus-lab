@@ -50,7 +50,9 @@ needs repository contents and Actions artifact read permission.
 
 ## Build, import and create
 
-As `admin`, dispatch **Build guest** on `main`:
+Wait for the `main` CI check to pass, then as `admin` dispatch **Build guest**
+on that commit. The workflow verifies the exact source commit's CI result before
+building the selected image:
 
 ```sh
 gh workflow run build-guest.yml --repo NicholasBehr/incus-lab --ref main -f guest=t3code
