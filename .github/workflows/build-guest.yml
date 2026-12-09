@@ -14,6 +14,7 @@ on:
           - backup-lab
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -25,6 +26,18 @@ jobs:
         env:
           BUILD_REF: ${{ github.ref }}
         run: test "$BUILD_REF" = refs/heads/main
+      - name: Require successful CI for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if ! gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$SOURCE_REVISION" -f status=success \
+            --jq '.workflow_runs[].head_sha' | grep -Fxq "$SOURCE_REVISION"; then
+            echo "No successful main CI run found for $SOURCE_REVISION" >&2
+            exit 1
+          fi
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         env:
           GIT_DEFAULT_HASH: sha256
@@ -32,7 +45,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
-      - name: Check and build the selected guest
+      - name: Build the selected guest
         env:
           GUEST: ${{ inputs.guest }}
           SOURCE_REVISION: ${{ github.sha }}
@@ -51,7 +64,6 @@ jobs:
           mkdir -p "$source_dir" "$out"
           # Export the exact commit: Nix/libgit2 does not support SHA-256 Git repos.
           git archive HEAD | tar -x -C "$source_dir"
-          nix flake check "path:$source_dir" --no-update-lock-file --print-build-logs
           image=$(nix build "path:$source_dir#$output-image" --no-update-lock-file --no-link --print-out-paths)
           metadata=$(nix build "path:$source_dir#$output-metadata" --no-update-lock-file --no-link --print-out-paths)
           mapfile -t roots < <(find "$image" -type f \( -name '*.tar.xz' -o -name '*.qcow2' \))
