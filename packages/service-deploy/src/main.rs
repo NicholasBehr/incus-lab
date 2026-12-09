@@ -6,7 +6,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Deserialize)]
@@ -185,122 +185,6 @@ fn gh(config: &Config, endpoint: &str) -> Result<Command> {
     ]);
     Ok(c)
 }
-fn workflow_runs(config: &Config) -> Result<Vec<Value>> {
-    let value = json_output(as_user(config, "gh")?.args([
-        "run",
-        "list",
-        "--repo",
-        &config.repository,
-        "--workflow",
-        "build-guest.yml",
-        "--branch",
-        "main",
-        "--event",
-        "workflow_dispatch",
-        "--limit",
-        "100",
-        "--json",
-        "databaseId,status,conclusion,headBranch,headSha,event,workflowName",
-    ]))?;
-    Ok(value
-        .as_array()
-        .ok_or("GitHub returned an invalid run list")?
-        .clone())
-}
-fn build(config: &Config, project: &str, kind: &str) -> Result<()> {
-    require(name(kind), "invalid service kind")?;
-    progress("fetching latest main source");
-    execute(as_user(config, "git")?.args([
-        "-C",
-        config.checkout.to_str().ok_or("non-UTF-8 checkout")?,
-        "fetch",
-        "origin",
-        "main",
-    ]))?;
-    let known: BTreeSet<u64> = workflow_runs(config)?
-        .iter()
-        .filter_map(|r| r["databaseId"].as_u64())
-        .collect();
-    progress(&format!("dispatching Build guest for {kind} on main"));
-    execute(as_user(config, "gh")?.args([
-        "workflow",
-        "run",
-        "build-guest.yml",
-        "--repo",
-        &config.repository,
-        "--ref",
-        "main",
-        "-f",
-        &format!("guest={kind}"),
-    ]))?;
-    progress("waiting for the new GitHub Actions run");
-    let mut last_status = String::new();
-    let mut last_report = Instant::now() - Duration::from_secs(30);
-    let run_id = loop {
-        let candidates: Vec<_> = workflow_runs(config)?
-            .into_iter()
-            .filter(|r| {
-                r["databaseId"]
-                    .as_u64()
-                    .is_some_and(|id| !known.contains(&id))
-                    && r["event"] == "workflow_dispatch"
-                    && r["headBranch"] == "main"
-            })
-            .collect();
-        if candidates.len() > 1 {
-            return Err("multiple new Build guest runs found; refusing ambiguous artifact".into());
-        }
-        if let Some(run) = candidates.first() {
-            let status = run["status"].as_str().unwrap_or("unknown");
-            if status == "completed" {
-                if run["conclusion"] != "success" {
-                    return Err(format!(
-                        "GitHub Actions run {} failed ({})",
-                        run["databaseId"],
-                        run["conclusion"].as_str().unwrap_or("unknown conclusion")
-                    )
-                    .into());
-                }
-                break run["databaseId"]
-                    .as_u64()
-                    .ok_or("invalid workflow run ID")?
-                    .to_string();
-            }
-            if status != last_status || last_report.elapsed() >= Duration::from_secs(30) {
-                progress(&format!(
-                    "GitHub Actions run {}: {status}",
-                    run["databaseId"]
-                ));
-                last_status = status.to_owned();
-                last_report = Instant::now();
-            }
-        } else {
-            if last_status != "pending" || last_report.elapsed() >= Duration::from_secs(30) {
-                progress("GitHub Actions run not visible yet");
-                last_status = "pending".into();
-                last_report = Instant::now();
-            }
-        }
-        std::thread::sleep(Duration::from_secs(15));
-    };
-    progress(&format!(
-        "run {run_id} succeeded; importing its artifact into {project}"
-    ));
-    execute(
-        cmd("incus-backup").args([
-            "with-lock",
-            "--",
-            std::env::current_exe()?
-                .to_str()
-                .ok_or("non-UTF-8 executable path")?,
-            "fetch",
-            project,
-            kind,
-            &run_id,
-        ]),
-    )?;
-    Ok(())
-}
 fn spec(config: &Config, kind: &str, revision: &str) -> Result<Spec> {
     require(
         name(kind) && hex(revision, &[40, 64]),
@@ -396,6 +280,14 @@ fn run_revision(run: &Value) -> Result<&str> {
     require(hex(rev, &[40, 64]), "invalid source revision")?;
     Ok(rev)
 }
+fn artifact_kind<'a>(artifact_name: &'a str, revision: &str) -> Result<&'a str> {
+    let suffix = format!("-{revision}");
+    let kind = artifact_name
+        .strip_suffix(&suffix)
+        .ok_or("artifact name does not match the workflow revision")?;
+    require(name(kind), "artifact has an invalid service name")?;
+    Ok(kind)
+}
 fn checksums(text: &str, expected: &BTreeSet<String>) -> Result<BTreeMap<String, String>> {
     let mut sums = BTreeMap::new();
     for line in text.lines() {
@@ -411,20 +303,20 @@ fn checksums(text: &str, expected: &BTreeSet<String>) -> Result<BTreeMap<String,
     require(sums.len() + 1 == expected.len(), "missing file checksums")?;
     Ok(sums)
 }
-fn fetch(config: &Config, project: &str, kind: &str, run: &str) -> Result<()> {
+fn import_artifact(
+    config: &Config,
+    project: &str,
+    expected_kind: Option<&str>,
+    run: &str,
+) -> Result<()> {
     require(
-        name(kind) && !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()),
-        "invalid kind or run ID",
+        !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()),
+        "invalid GitHub Actions run ID",
     )?;
     progress(&format!("checking GitHub Actions run {run}"));
     let info = json_output(&mut gh(config, &format!("actions/runs/{run}"))?)?;
     let revision = run_revision(&info)?;
-    progress(&format!(
-        "run is successful; validating {kind} definition at {revision}"
-    ));
-    let temp = Temp::new()?;
-    spec(config, kind, revision)?; // Exact Git definition must already be available locally.
-    progress("locating the matching unexpired artifact");
+    progress("locating the run's unexpired service artifact");
     let artifacts = json_output(&mut gh(
         config,
         &format!("actions/runs/{run}/artifacts?per_page=100"),
@@ -438,13 +330,38 @@ fn fetch(config: &Config, project: &str, kind: &str, run: &str) -> Result<()> {
     )?;
     let matches: Vec<_> = items
         .iter()
-        .filter(|a| a["name"] == format!("{kind}-{revision}") && a["expired"] == false)
+        .filter(|a| {
+            a["expired"] == false
+                && a["name"].as_str().is_some_and(|artifact_name| {
+                    artifact_kind(artifact_name, revision)
+                        .is_ok_and(|kind| expected_kind.is_none_or(|expected| kind == expected))
+                })
+        })
         .collect();
     require(
         matches.len() == 1,
         "expected exactly one unexpired service artifact",
     )?;
     let artifact = matches[0];
+    let kind = artifact_kind(
+        artifact["name"].as_str().ok_or("artifact has no name")?,
+        revision,
+    )?
+    .to_owned();
+    progress(&format!(
+        "run succeeded for {kind} at {revision}; validating its service definition"
+    ));
+    progress("fetching the exact source commit for provenance checks");
+    execute(as_user(config, "git")?.args([
+        "-C",
+        config.checkout.to_str().ok_or("non-UTF-8 checkout")?,
+        "fetch",
+        "--no-tags",
+        "origin",
+        revision,
+    ]))?;
+    spec(config, &kind, revision)?; // Exact Git definition must already be available locally.
+    let temp = Temp::new()?;
     let id = artifact["id"].as_u64().ok_or("invalid artifact ID")?;
     let digest = artifact["digest"]
         .as_str()
@@ -487,7 +404,7 @@ fn fetch(config: &Config, project: &str, kind: &str, run: &str) -> Result<()> {
     let metadata = release.get("metadata").ok_or("missing metadata name")?;
     require(
         release.len() == 4
-            && release.get("guest").map(String::as_str) == Some(kind)
+            && release.get("guest").map(String::as_str) == Some(kind.as_str())
             && release.get("project").map(String::as_str) == Some("runtime")
             && release.get("payload").map(String::as_str) == Some("rootfs.tar.xz")
             && ["metadata.tar.gz", "metadata.tar.xz"].contains(&metadata.as_str())
@@ -529,7 +446,7 @@ fn fetch(config: &Config, project: &str, kind: &str, run: &str) -> Result<()> {
         "image must be a retained, non-updating container image",
     )?;
     for (key, value) in [
-        ("kind", kind),
+        ("kind", kind.as_str()),
         ("revision", revision),
         ("repository", config.repository.as_str()),
     ] {
@@ -537,10 +454,12 @@ fn fetch(config: &Config, project: &str, kind: &str, run: &str) -> Result<()> {
             require(old == value, "existing image has conflicting provenance")?;
         }
     }
+    let description = format!("incus-lab {kind} service ({})", &revision[..8]);
     execute(incus(project).args([
         "image",
         "set-property",
         fingerprint,
+        &format!("description={description}"),
         &format!("user.service.kind={kind}"),
         &format!("user.service.revision={revision}"),
         &format!("user.service.repository={}", config.repository),
@@ -967,19 +886,30 @@ fn run() -> Result<()> {
             None
         };
     require(
-        (args.first().is_some_and(|a| a == "build") && args.len() == 3) || args.len() == 4,
-        "usage: service-deploy build PROJECT KIND | fetch PROJECT KIND RUN | create PROJECT NAME FINGERPRINT | rotate PROJECT NAME FINGERPRINT\nFor RUN, use the number after /runs/ in the GitHub Actions run URL.",
+        args.len() >= 3
+            && args.first().is_some_and(|action| {
+                matches!(action.as_str(), "import" | "create" | "rotate")
+            }),
+        "usage: service-deploy import PROJECT RUN_ID | create PROJECT NAME FINGERPRINT | rotate PROJECT NAME FINGERPRINT\nRUN_ID is the number after /runs/ in the GitHub Actions URL (not the job ID).",
     )?;
     let action = &args[0];
     let project = &args[1];
     require(
-        matches!(project.as_str(), "prod" | "test") && name(&args[2]),
-        "project must be prod/test and name must be lowercase DNS-compatible",
+        matches!(project.as_str(), "prod" | "test"),
+        "project must be prod or test",
     )?;
     require(
-        matches!(action.as_str(), "build" | "fetch" | "create" | "rotate"),
-        "invalid command arguments",
+        args.len() == (if action == "import" { 3 } else { 4 }),
+        "invalid number of arguments",
     )?;
+    match action.as_str() {
+        "import" => require(
+            !args[2].is_empty() && args[2].bytes().all(|b| b.is_ascii_digit()),
+            "RUN_ID must be the numeric ID from the GitHub Actions URL",
+        )?,
+        "create" | "rotate" => require(name(&args[2]), "invalid instance name")?,
+        _ => unreachable!(),
+    }
     let config: Config = serde_json::from_slice(&fs::read("/etc/service-deployment.json")?)?;
     require(
         config.repository.split('/').count() == 2
@@ -990,9 +920,6 @@ fn run() -> Result<()> {
             && config.checkout.is_absolute(),
         "invalid deployment configuration",
     )?;
-    if action == "build" {
-        return build(&config, project, &args[2]);
-    }
     if !locked {
         let mut lock = cmd("incus-backup");
         lock.arg("with-lock");
@@ -1031,7 +958,7 @@ fn run() -> Result<()> {
         "internal worker requires the incus-backup lock supervisor",
     )?;
     match action.as_str() {
-        "fetch" => fetch(&config, project, &args[2], &args[3]),
+        "import" => import_artifact(&config, project, None, &args[2]),
         "create" => create(&config, project, &args[2], &args[3]),
         "rotate" => rotate(&config, project, &args[2], &args[3], backup_source.as_ref()),
         _ => unreachable!(),
@@ -1079,6 +1006,20 @@ mod tests {
             bad[key] = json!(value);
             assert!(run_revision(&bad).is_err());
         }
+    }
+    #[test]
+    fn detects_service_from_artifact_name_and_revision() {
+        let revision = "a".repeat(40);
+        assert_eq!(
+            artifact_kind(&format!("t3code-{revision}"), &revision).unwrap(),
+            "t3code"
+        );
+        assert_eq!(
+            artifact_kind(&format!("reference-container-{revision}"), &revision).unwrap(),
+            "reference-container"
+        );
+        assert!(artifact_kind(&format!("t3code-{revision}"), &"b".repeat(40)).is_err());
+        assert!(artifact_kind(&format!("bad name-{revision}"), &revision).is_err());
     }
     #[test]
     fn device_validation_rejects_host_paths_and_privilege() {
