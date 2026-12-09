@@ -21,7 +21,7 @@ agents receive Incus credentials restricted to `test`.
 the shared persistence and credential modules. Guest definitions live under
 `guests/<name>/`; `examples/` contains minimal container and VM fixtures.
 `hosts/` composes host configuration, `modules/nixos/` supplies reusable modules,
-and `packages/` contains the Rust backup and enrollment tools.
+and `packages/` contains the Rust backup, enrollment and deployment tools.
 
 There are two GitHub workflows: **CI** runs on every push and pull request;
 **Build guest** is manually dispatched on `main` and exports an importable,

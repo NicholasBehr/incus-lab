@@ -6,6 +6,8 @@
 }:
 let
   cfg = config.services.serviceEnrollment;
+  isHost = cfg.instanceType == "host";
+  guest = config.services.incusGuestPersistence or { };
   credentialType = lib.types.submodule (
     { name, ... }: {
       options = {
@@ -30,8 +32,38 @@ let
           type = lib.types.str;
           description = "Provider-managed directory on /persist.";
         };
-        uid = lib.mkOption { type = lib.types.int; };
-        gid = lib.mkOption { type = lib.types.int; };
+        user = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+        };
+        uid = lib.mkOption {
+          type = lib.types.int;
+          default = 0;
+        };
+        gid = lib.mkOption {
+          type = lib.types.int;
+          default = 0;
+        };
+        tailscaleSSH = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+        };
+        acceptDNS = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+        };
+        netfilterMode = lib.mkOption {
+          type = lib.types.enum [
+            "on"
+            "off"
+            "nodivert"
+          ];
+          default = "on";
+        };
+        gitCredentialHelper = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+        };
         home = lib.mkOption { type = lib.types.str; };
         hostname = lib.mkOption {
           type = lib.types.str;
@@ -57,10 +89,14 @@ let
   isPersisted =
     credential:
     lib.hasPrefix "/persist/" credential.stateDir
-    || builtins.any (entry: entry.directory == credential.stateDir) persistedDirectories;
+    || builtins.any (
+      entry:
+      entry.directory == credential.stateDir || lib.hasPrefix "${entry.directory}/" credential.stateDir
+    ) persistedDirectories;
   credentials = lib.mapAttrsToList (_: value: {
     inherit (value)
       name
+      user
       kind
       binary
       uid
@@ -72,6 +108,10 @@ let
       endpoint
       ;
     state_dir = value.stateDir;
+    tailscale_ssh = value.tailscaleSSH;
+    accept_dns = value.acceptDNS;
+    netfilter_mode = value.netfilterMode;
+    git_credential_helper = value.gitCredentialHelper;
   }) cfg.credentials;
 in
 {
@@ -94,6 +134,7 @@ in
       type = lib.types.enum [
         "container"
         "virtual-machine"
+        "host"
       ];
     };
     credentials = lib.mkOption {
@@ -107,25 +148,37 @@ in
     assertions = [
       {
         assertion =
-          config.services.incusGuestPersistence.enable
-          && cfg.project == config.services.incusGuestPersistence.project
-          && cfg.service == config.services.incusGuestPersistence.name
-          && cfg.instanceType == config.services.incusGuestPersistence.instanceType;
-        message = "serviceEnrollment identity must match the guarded Incus service persistence declaration";
+          if isHost then
+            cfg.project == null
+            && cfg.service == config.networking.hostName
+            && config.fileSystems ? "/persist"
+            && config.fileSystems."/persist".neededForBoot
+          else
+            (guest.enable or false)
+            && cfg.project == guest.project
+            && cfg.service == guest.name
+            && cfg.instanceType == guest.instanceType;
+        message = "serviceEnrollment requires matching guarded guest identity or a host with /persist neededForBoot";
       }
       {
         assertion = builtins.all isPersisted (builtins.attrValues cfg.credentials);
         message = "every serviceEnrollment stateDir must be mapped from /persist or lie beneath it";
       }
     ];
-    environment.systemPackages = [ package ];
+    environment.systemPackages = [
+      package
+    ]
+    ++ lib.optionals (builtins.any (c: c.gitCredentialHelper) (builtins.attrValues cfg.credentials)) [
+      pkgs.git
+      pkgs.gh
+    ];
     environment.etc."service-enrollment.json" = {
       text = builtins.toJSON {
         project = if cfg.project == null then "" else cfg.project;
         service = if cfg.service == null then "" else cfg.service;
-        identity_client =
-          if config.services.incusGuestPersistence.identityFromIncus then "${pkgs.curl}/bin/curl" else null;
-        secondary = config.services.incusGuestPersistence.secondary;
+        identity_client = if !isHost && guest.identityFromIncus then "${pkgs.curl}/bin/curl" else null;
+        secondary = !isHost && guest.secondary;
+        persistence_source = if isHost then config.fileSystems."/persist".device else null;
         instance_type = cfg.instanceType;
         inherit credentials;
       };

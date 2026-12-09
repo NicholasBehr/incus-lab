@@ -18,5 +18,10 @@
   networking.firewall.interfaces.tailscale0.allowedTCPPorts = [
     22
   ];
-  environment.persistence."/persist".directories = [ "/var/lib/tailscale" ];
+  environment.persistence."/persist".directories = [
+    {
+      directory = "/var/lib/tailscale";
+      mode = "0700";
+    }
+  ];
 }

@@ -60,6 +60,17 @@ allowed pool placement, and explicit VirtioFS without unsafe caching for VMs.
 An invalid service is reported and untouched; independent valid services may
 still complete, but the overall run reports failure.
 
+`incus-backup run-service NAME` uses the same pipeline for exactly one production
+service. The credential-bearing `incus-backup-service@NAME.service` template calls
+it for `service-deploy rotate`; scheduled backups still call `run` for all services.
+
+Each archive is a complete recovery point for one service. Scheduled runs capture
+services sequentially, not at one shared instant. A targeted run adds a new archive
+for that service and leaves other services' archives unchanged; it does not fill
+an archive with older data from other services. Restore each service from its
+chosen archive. Applications needing consistency across multiple services require
+additional coordination; the shared repository alone does not provide it.
+
 `incus-backup run` first checks encrypted repository access. Before each new
 capture it requires at least 10% free pool capacity and `minimumFreeBytes`
 (default 256 MiB). It durably records the instance UUID, original state and
@@ -125,7 +136,14 @@ Failure, a missing executable, supervisor death, or host reboot leaves the marke
 and blocks new captures and maintenance. Inspect the operation and service
 state, then explicitly run `incus-backup resolve-lifecycle ID`, using the ID in
 `/var/lib/incus-backup/journals/.lifecycle`. This acknowledges reconciliation;
-it does not repair or roll back the service. The lock prevents resolution while
+it does not repair or roll back the service. `with-lock --require-backup NAME UNIX_NANOSECONDS -- COMMAND` additionally requires
+a cleaned, verified capture newer than the supplied start time for the current
+instance UUID and owned volumes. It passes the selected recovery point to the
+child; an old successful unit result alone is insufficient. `service-deploy` uses
+this check automatically after its targeted backup completes. No additional
+persistent deployment record is introduced.
+
+The lock prevents resolution while
 the child still holds it. Upgrade scripts must run synchronously and must not
 invoke another backup command while holding the lock.
 

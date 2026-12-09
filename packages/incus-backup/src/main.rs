@@ -397,10 +397,16 @@ fn archive_one(
     Ok(())
 }
 
-fn run_backup() -> Result<(), String> {
+fn run_backup(only: Option<&str>) -> Result<(), String> {
     let store = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))?;
     store.require_no_lifecycle()?;
-    let plan = run_plan()?;
+    let mut plan = run_plan()?;
+    if let Some(name) = only {
+        plan.instances.retain(|instance| instance.name == name);
+        if plan.instances.is_empty() {
+            return Err("requested production service was not found".into());
+        }
+    }
     let mut failures = Vec::new();
     let repository = std::env::var("BORG_REPO").map_err(|_| "BORG_REPO is required")?;
     let borg = BorgClient::new(&repository)?;
@@ -423,7 +429,11 @@ fn run_backup() -> Result<(), String> {
         .map_err(|error| format!("protect runtime directory: {error}"))?;
     let backend = IncusCli::production_local();
     let mut replayed = BTreeSet::new();
-    let pending = store.pending()?;
+    let pending: Vec<_> = store
+        .pending()?
+        .into_iter()
+        .filter(|journal| only.is_none_or(|name| journal.instance == name))
+        .collect();
     let mut counts = BTreeMap::new();
     for journal in &pending {
         if !matches!(journal.phase, Phase::Cleaned | Phase::Abandoned) {
@@ -574,18 +584,80 @@ fn abandon(point: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn backup_time(record: &Journal) -> Option<u128> {
+    record
+        .recovery_point
+        .strip_prefix("incus-backup-")?
+        .split('-')
+        .next()?
+        .parse()
+        .ok()
+}
+
+fn fresh_backup(
+    record: &Journal,
+    name: &str,
+    instance_id: &str,
+    volumes: &[PlannedVolume],
+    since: u128,
+) -> bool {
+    record.project == PROJECT
+        && record.instance == name
+        && record.instance_id == instance_id
+        && record.phase == Phase::Cleaned
+        && backup_time(record).is_some_and(|time| time >= since)
+        && record.snapshots.len() == volumes.len()
+        && volumes.iter().all(|volume| {
+            record
+                .snapshots
+                .iter()
+                .any(|s| s.pool == volume.pool && s.volume == volume.source)
+        })
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().collect();
-    if args.len() >= 4 && args[1] == "with-lock" && args[2] == "--" {
+    if args.get(1).is_some_and(|s| s == "with-lock") {
         let result = (|| -> Result<i32, String> {
+            let (command_index, requirement) = if args.len() >= 4 && args[2] == "--" {
+                (3, None)
+            } else if args.len() >= 7 && args[2] == "--require-backup" && args[5] == "--" {
+                let since = args[4]
+                    .parse::<u128>()
+                    .map_err(|_| "invalid backup start time")?;
+                if !name_is_safe(&args[3]) {
+                    return Err("invalid backup service name".into());
+                }
+                (6, Some((args[3].as_str(), since)))
+            } else {
+                return Err("usage: incus-backup with-lock [--require-backup INSTANCE UNIX_NANOSECONDS] -- COMMAND [ARGS...]".into());
+            };
             let store = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))?;
-            if store
-                .pending()?
+            let records = store.pending()?;
+            if records
                 .iter()
                 .any(|point| !matches!(point.phase, Phase::Cleaned | Phase::Abandoned))
             {
                 return Err("lifecycle command refused while recovery points are pending".into());
             }
+            let recovery_point = if let Some((name, since)) = requirement {
+                let plan = run_plan()?;
+                let service = plan
+                    .instances
+                    .iter()
+                    .find(|s| s.name == name)
+                    .ok_or("backup target missing from production plan")?;
+                if !service.violations.is_empty() {
+                    return Err(service.violations.join("; "));
+                }
+                let state = IncusCli::production_local().instance(PROJECT, name)?;
+                Some(records.iter().filter(|record| fresh_backup(record, name, &state.id, &service.volumes, since))
+                    .max_by_key(|record| backup_time(record).unwrap_or_default())
+                    .ok_or("no fresh, verified backup for this instance and its current volumes; complete pending backup recovery, then retry rotation")?
+                    .recovery_point.clone())
+            } else {
+                None
+            };
             store.inherit_lock()?;
             let id = format!(
                 "lifecycle-{}-{}",
@@ -595,11 +667,15 @@ fn main() {
                     .as_nanos(),
                 std::process::id()
             );
-            store.begin_lifecycle(&id, &args[3..])?;
-            let status = Command::new(&args[3])
-                .args(&args[4..])
-                .status()
-                .map_err(|e| e.to_string())?;
+            store.begin_lifecycle(&id, &args[command_index..])?;
+            let mut command = Command::new(&args[command_index]);
+            command
+                .args(&args[command_index + 1..])
+                .env_remove("INCUS_BACKUP_RECOVERY_POINT");
+            if let Some(point) = recovery_point {
+                command.env("INCUS_BACKUP_RECOVERY_POINT", point);
+            }
+            let status = command.status().map_err(|e| e.to_string())?;
             if status.success() {
                 store.resolve_lifecycle(&id)?;
             } else {
@@ -614,6 +690,17 @@ fn main() {
                 std::process::exit(1);
             }
         }
+    }
+    if args.len() == 3 && args[1] == "run-service" {
+        if !name_is_safe(&args[2]) {
+            eprintln!("incus-backup: invalid service name");
+            std::process::exit(2);
+        }
+        if let Err(error) = run_backup(Some(&args[2])) {
+            eprintln!("incus-backup: {error}");
+            std::process::exit(1);
+        }
+        return;
     }
     if args.len() == 3 && args[1] == "resolve-lifecycle" {
         let result = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))
@@ -638,7 +725,7 @@ fn main() {
             "plan" | "run" | "verify" | "prune" | "prune-dry-run" | "compact"
         )
     {
-        eprintln!("usage: incus-backup <plan|run|verify|prune|prune-dry-run|compact|abandon-capture POINT|resolve-lifecycle ID|with-lock -- COMMAND [ARGS...]>");
+        eprintln!("usage: incus-backup <plan|run|verify|prune|prune-dry-run|compact|abandon-capture POINT|resolve-lifecycle ID|run-service INSTANCE|with-lock [--require-backup INSTANCE UNIX_NANOSECONDS] -- COMMAND [ARGS...]>");
         std::process::exit(2);
     }
     if matches!(args[1].as_str(), "prune" | "prune-dry-run" | "compact") {
@@ -656,7 +743,7 @@ fn main() {
         return;
     }
     if args[1] == "run" {
-        if let Err(error) = run_backup() {
+        if let Err(error) = run_backup(None) {
             eprintln!("incus-backup: {error}");
             std::process::exit(1);
         }
@@ -942,5 +1029,37 @@ mod tests {
             assert!(!name_is_safe(name));
         }
         assert!(name_is_safe("app_1"));
+    }
+    #[test]
+    fn rotation_requires_a_fresh_cleaned_backup_of_the_current_instance_and_volumes() {
+        let volumes = vec![PlannedVolume {
+            device: "persist".into(),
+            mount: "/persist".into(),
+            pool: "fast".into(),
+            source: "app-persist".into(),
+        }];
+        let mut record = Journal {
+            schema_version: 1,
+            project: "prod".into(),
+            instance: "app".into(),
+            instance_kind: "container".into(),
+            instance_id: "uuid".into(),
+            original_status: "Running".into(),
+            recovery_point: "incus-backup-100-1".into(),
+            snapshots: vec![SnapshotIntent {
+                pool: "fast".into(),
+                volume: "app-persist".into(),
+                snapshot: "incus-backup-100-1".into(),
+            }],
+            phase: Phase::Cleaned,
+        };
+        assert!(fresh_backup(&record, "app", "uuid", &volumes, 100));
+        assert!(!fresh_backup(&record, "app", "uuid", &volumes, 101));
+        assert!(!fresh_backup(&record, "app", "other-uuid", &volumes, 100));
+        record.phase = Phase::Archived;
+        assert!(!fresh_backup(&record, "app", "uuid", &volumes, 100));
+        record.phase = Phase::Cleaned;
+        record.snapshots[0].volume = "other-persist".into();
+        assert!(!fresh_backup(&record, "app", "uuid", &volumes, 100));
     }
 }

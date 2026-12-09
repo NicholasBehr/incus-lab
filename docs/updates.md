@@ -7,19 +7,24 @@ Guest releases use [Build guest and deployment](deployment.md).
 
 ## Stage a reviewed host update
 
-Keep the checkout under `/persist`, use a clean checkout at the exact reviewed
-commit, and run these from that checkout on the physical host:
+Keep the checkout at `/home/admin/incus-lab`, owned by `admin`; the host already
+persists that home. Use Git as `admin` and elevate only the system operations.
+Start from a clean checkout at the exact reviewed commit on the physical host:
 
 ```sh
+cd /home/admin/incus-lab
 git status --short
 git rev-parse HEAD
 nix flake check --no-update-lock-file
 sudo sbctl status
 sudo zpool status
 for esp in /boot /boot1 /boot2 /boot3; do findmnt --mountpoint "$esp"; done
-sudo nixos-rebuild boot --flake .#incus-lab --no-update-lock-file
+sudo nixos-rebuild boot --flake path:/home/admin/incus-lab#incus-lab --no-update-lock-file
 sudo sbctl verify
 ```
+
+The explicit `path:` form also supports SHA-256 Git repositories with Nix versions
+whose Git backend cannot read them. Check for untracked files before building.
 
 Require Secure Boot enabled with the intended Host certificate enrolled, healthy
 pools, all four correct ESPs mounted and writable, and a successful bootloader

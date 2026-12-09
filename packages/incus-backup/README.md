@@ -23,3 +23,9 @@ The `capture-hostlab` and interruption examples are restricted test
 helpers. They are not production entry points. `capture-hostlab` has explicit
 fault-injection points used to test durable state transitions; the production
 binary has no environment-controlled crash hooks.
+
+Production root rotation uses `run-service NAME` through the credential-bearing
+`incus-backup-service@NAME.service` template, then
+`with-lock --require-backup NAME UNIX_NANOSECONDS -- COMMAND`. The latter checks
+the existing cleaned journal against the current instance UUID and volume set
+before starting a lifecycle command. Scheduled `run` still covers all services.

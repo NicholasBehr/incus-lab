@@ -10,6 +10,7 @@
     ../../modules/nixos/networking/uplink.nix
     ../../modules/nixos/networking/policy.nix
     ../../modules/nixos/networking/incus.nix
+    ./service-tools.nix
     ../../modules/nixos/base.nix
     ../../modules/nixos/persistence.nix
     ../../modules/nixos/incus.nix

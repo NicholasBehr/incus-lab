@@ -13,7 +13,7 @@ keypair. Back up the production VM private key and certificate in 1Password
 separately from the host key hierarchy. Disposable test VMs use temporary test
 keys generated for each test; those keys do not need a long-term backup.
 
-The host key bundle lives in `/persist/secureboot` and must not enter Git, the
+The host key bundle lives in root-owned mode `0700` `/persist/secureboot` and must not enter Git, the
 Nix store, build artifacts or CI logs. Back up all PK, KEK and db private keys,
 certificates and the sbctl GUID in a protected 1Password attachment; recovery
 then depends on access to that account. Routine host signing needs access to

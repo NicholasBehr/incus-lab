@@ -6,11 +6,11 @@ also runs it before exporting a guest. CI uses no production credentials.
 
 | Checks | Regression protected |
 | --- | --- |
-| Rust packages and Clippy | Backup journal/lock recovery, Borg archive integrity and retention; enrollment input validation |
+| Rust packages and Clippy | Backup journal/lock recovery, Borg archive integrity and retention; enrollment identity/mount validation; deployment provenance and device boundaries |
 | `incus-backup-plan`, `service-devices`, `backup-timer` | Discovery boundaries, canonical volume devices and configured timers |
 | `storage-layout`, host build | Disk inventory constraints and composed NixOS configuration |
 | `network-policy`, `incus-management` | Firewall/peer discovery boundaries and Incus client authentication |
-| `guest-persistence`, `exclusive-virtiofs` | Missing/wrong-volume refusal and exact-device mmap routing |
+| `guest-persistence`, `exclusive-virtiofs` | Missing/wrong-volume refusal, synthetic host enrollment and exact-device mmap routing |
 | `reference-http`, `reference-guests`, `t3code-guest` | Listener scope, guest composition, provider compatibility, persistence and service restrictions |
 | Formatting, deadnix, Statix, ShellCheck, actionlint | Source and workflow errors |
 
@@ -56,3 +56,25 @@ Filesystem probes confirm service restrictions, not isolation from T3 state
 shared by its agent UID. See [T3 limits](../docs/t3code.md). Record results for the
 exact source revision/artifact in release notes; do not carry transient fixture
 names, pairing links or chronological investigation logs into operator docs.
+
+For deployment/enrollment changes, also run the following inside the disposable
+nested host (the marker `/etc/incus-backup-synthetic-host-lab` is required):
+
+```sh
+python3 tests/service-deploy-live.py SERVICE_DEPLOY_PACKAGE ROOTFS_TAR_XZ METADATA_TAR DEPLOYMENT_NIX
+```
+
+Use the actual T3 build outputs and `guests/t3code/deployment.nix`. The fixture
+creates an unprivileged synthetic fetch account, a temporary Git repository and
+GitHub API responses; it does not use real GitHub credentials. It verifies
+main-only import, digest/checksums, temporary-file cleanup, locked provisioning,
+wrong-project rejection before shutdown, root replacement, retained data and
+paired recovery snapshot metadata. Set `SERVICE_DEPLOY_TEST_PROJECT=prod` **only
+inside that marked disposable nested host** to additionally exercise real encrypted
+Borg upload/data verification, targeted backup isolation, failed-backup refusal and
+stale-success refusal. This mode installs a temporary template using the existing
+synthetic Borg unit's credentials; it refuses any non-synthetic repository.
+It removes successful fixtures; on failure,
+inspect retained resources and the exact journal before resolving/retrying.
+Do not run another lifecycle test concurrently. Allow enough memory or temporary
+swap for NixOS VM tests; this test uses the CLI's own lifecycle locking.

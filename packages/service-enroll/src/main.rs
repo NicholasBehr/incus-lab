@@ -14,6 +14,8 @@ struct Manifest {
     #[serde(default)]
     identity_client: Option<PathBuf>,
     #[serde(default)]
+    persistence_source: Option<String>,
+    #[serde(default)]
     secondary: bool,
     project: String,
     service: String,
@@ -28,8 +30,20 @@ struct Credential {
     kind: Kind,
     binary: PathBuf,
     state_dir: PathBuf,
+    #[serde(default)]
+    user: Option<String>,
+    #[serde(default)]
     uid: u32,
+    #[serde(default)]
     gid: u32,
+    #[serde(default)]
+    tailscale_ssh: bool,
+    #[serde(default = "yes")]
+    accept_dns: bool,
+    #[serde(default = "netfilter_default")]
+    netfilter_mode: String,
+    #[serde(default)]
+    git_credential_helper: bool,
     home: PathBuf,
     #[serde(default)]
     hostname: String,
@@ -39,6 +53,13 @@ struct Credential {
     remote: String,
     #[serde(default)]
     endpoint: String,
+}
+
+fn yes() -> bool {
+    true
+}
+fn netfilter_default() -> String {
+    "on".into()
 }
 
 #[derive(Deserialize)]
@@ -66,18 +87,19 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
-    let action = args
-        .next()
-        .ok_or("usage: service-enroll <list|status|enroll|identity|prepare|resume> [name]")?;
+    let action = args.next().ok_or(
+        "usage: service-enroll <list|status|enroll|identity|initialize|prepare|resume> [name]",
+    )?;
     let selected = args.next();
     if args.next().is_some()
         || !matches!(
             action.as_str(),
-            "list" | "status" | "enroll" | "identity" | "prepare" | "resume"
+            "list" | "status" | "enroll" | "identity" | "initialize" | "prepare" | "resume"
         )
     {
         return Err(
-            "usage: service-enroll <list|status|enroll|identity|prepare|resume> [name]".into(),
+            "usage: service-enroll <list|status|enroll|identity|initialize|prepare|resume> [name]"
+                .into(),
         );
     }
     if unsafe { libc::geteuid() } != 0 {
@@ -92,6 +114,46 @@ fn run() -> Result<(), String> {
             "{}",
             serde_json::json!({"project": manifest.project, "name": manifest.service})
         );
+        return Ok(());
+    }
+    if action == "initialize" {
+        if selected.is_some() || manifest.instance_type == "host" {
+            return Err("initialize takes no arguments and is guest-only".into());
+        }
+        for role in if manifest.secondary {
+            vec!["persist", "persist-data"]
+        } else {
+            vec!["persist"]
+        } {
+            let path = PathBuf::from(format!("/{role}"));
+            let mount = mount_for(&path, true)?;
+            if fs::canonicalize(&path).map_err(|e| e.to_string())? != path
+                || (manifest.instance_type == "virtual-machine" && mount.fs_type != "virtiofs")
+                || !empty_directory_tree(&path)?
+            {
+                return Err(format!(
+                    "{role}: initialization requires a correctly mounted volume containing only empty directories"
+                ));
+            }
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path.join(".incus-service-volume"))
+                .map_err(|e| e.to_string())?;
+            writeln!(
+                f,
+                "{}:{}:{role}:{}-{role}",
+                manifest.project, manifest.service, manifest.service
+            )
+            .map_err(|e| e.to_string())?;
+            f.sync_all().map_err(|e| e.to_string())?;
+            fs::File::open(path)
+                .and_then(|f| f.sync_all())
+                .map_err(|e| e.to_string())?;
+        }
         return Ok(());
     }
     check_mount(&manifest)?;
@@ -174,6 +236,40 @@ fn run() -> Result<(), String> {
             }
             enroll(credential)?;
             state = verify(credential)?;
+        }
+        if action == "enroll" && matches!(state, State::Ready) && credential.git_credential_helper {
+            let mut cmd = command(credential);
+            cmd.args(["auth", "setup-git", "--hostname", "github.com"]);
+            if !output(cmd)?.status.success() {
+                return Err("Git credential helper setup failed".into());
+            }
+            // gh records its own store path. Normalize to the current system so
+            // persisted Git configuration survives root rotation and GC.
+            for host in ["github.com", "gist.github.com"] {
+                let key = format!("credential.https://{host}.helper");
+                for args in [
+                    vec!["config", "--global", "--replace-all", &key, ""],
+                    vec![
+                        "config",
+                        "--global",
+                        "--add",
+                        &key,
+                        "!/run/current-system/sw/bin/gh auth git-credential",
+                    ],
+                ] {
+                    let mut git =
+                        command_at(credential, Path::new("/run/current-system/sw/bin/git"));
+                    if !output({
+                        git.args(args);
+                        git
+                    })?
+                    .status
+                    .success()
+                    {
+                        return Err("stable Git credential helper setup failed".into());
+                    }
+                }
+            }
         }
         match state {
             State::Ready => println!("{}: ready", credential.name),
@@ -266,14 +362,37 @@ fn load_manifest() -> Result<Manifest, String> {
             }
         }
     }
+    for c in &mut m.credentials {
+        if let Some(user) = &c.user {
+            if c.uid != 0 || c.gid != 0 {
+                return Err("declare user or numeric IDs, not both".into());
+            }
+            let name = std::ffi::CString::new(user.as_str()).map_err(|e| e.to_string())?;
+            // Single-threaded CLI: copy the passwd IDs before another lookup.
+            let entry = unsafe { libc::getpwnam(name.as_ptr()) };
+            if entry.is_null() {
+                return Err(format!("unknown enrollment account: {user}"));
+            }
+            c.uid = unsafe { (*entry).pw_uid };
+            c.gid = unsafe { (*entry).pw_gid };
+        }
+    }
     validate_manifest(&m)?;
     Ok(m)
 }
 
 fn validate_manifest(m: &Manifest) -> Result<(), String> {
-    if !matches!(m.project.as_str(), "prod" | "test")
+    let host = m.instance_type == "host";
+    if (host
+        && (!m.project.is_empty()
+            || m.identity_client.is_some()
+            || m.secondary
+            || m.persistence_source.as_ref().is_none_or(|s| s.is_empty())))
+        || (!host
+            && (!matches!(m.project.as_str(), "prod" | "test")
+                || m.persistence_source.is_some()
+                || !matches!(m.instance_type.as_str(), "container" | "virtual-machine")))
         || !valid_name(&m.service)
-        || !matches!(m.instance_type.as_str(), "container" | "virtual-machine")
     {
         return Err("invalid service identity in manifest".into());
     }
@@ -285,6 +404,9 @@ fn validate_manifest(m: &Manifest) -> Result<(), String> {
             || !c.home.is_absolute()
             || !c.state_dir.is_absolute()
             || c.state_dir == Path::new("/persist")
+            || !matches!(c.netfilter_mode.as_str(), "on" | "off" | "nodivert")
+            || (c.git_credential_helper
+                && (!matches!(c.kind, Kind::Github) || c.state_dir != c.home.join(".config/gh")))
         {
             return Err("invalid credential declaration".into());
         }
@@ -304,20 +426,69 @@ fn validate_manifest(m: &Manifest) -> Result<(), String> {
     Ok(())
 }
 
-fn mount_entry(path: &Path) -> Result<Option<(String, String)>, String> {
+#[derive(Debug)]
+struct Mount {
+    device: String,
+    fs_type: String,
+    root: PathBuf,
+    source: String,
+    path: PathBuf,
+}
+
+fn mount_for(path: &Path, exact: bool) -> Result<Mount, String> {
     let mountinfo = fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
-    let wanted = path.to_str().ok_or("non-UTF-8 path")?;
-    for line in mountinfo.lines() {
-        let Some((left, right)) = line.split_once(" - ") else {
-            continue;
-        };
-        let fields: Vec<_> = left.split_whitespace().collect();
-        let after: Vec<_> = right.split_whitespace().collect();
-        if fields.len() > 4 && after.len() > 1 && fields[4] == wanted {
-            return Ok(Some((fields[2].to_string(), after[0].to_string())));
+    parse_mount(&mountinfo, path, exact).ok_or_else(|| format!("no mount for {}", path.display()))
+}
+
+fn unescape_mount(value: &str) -> String {
+    value
+        .replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+}
+
+fn parse_mount(info: &str, path: &Path, exact: bool) -> Option<Mount> {
+    info.lines()
+        .filter_map(|line| {
+            let (left, right) = line.split_once(" - ")?;
+            let fields: Vec<_> = left.split_whitespace().collect();
+            let after: Vec<_> = right.split_whitespace().collect();
+            if fields.len() < 5 || after.len() < 2 {
+                return None;
+            }
+            let mount_path = unescape_mount(fields[4]);
+            let mounted = Path::new(&mount_path);
+            if (exact && mounted != path) || (!exact && !path.starts_with(mounted)) {
+                return None;
+            }
+            Some(Mount {
+                device: fields[2].into(),
+                fs_type: after[0].into(),
+                root: unescape_mount(fields[3]).into(),
+                source: unescape_mount(after[1]),
+                path: mounted.into(),
+            })
+        })
+        .max_by_key(|m| m.path.components().count())
+}
+
+// Impermanence creates bootstrap directories even while the marker guard blocks
+// startup. Permit those directories, but never adopt files, links or different filesystems.
+fn empty_directory_tree(root: &Path) -> Result<bool, String> {
+    let device = fs::symlink_metadata(root).map_err(|e| e.to_string())?.dev();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if !metadata.is_dir() || metadata.dev() != device {
+                return Ok(false);
+            }
+            pending.push(path);
         }
     }
-    Ok(None)
+    Ok(true)
 }
 
 fn check_mount(m: &Manifest) -> Result<(), String> {
@@ -338,8 +509,24 @@ fn check_volume(m: &Manifest, role: &str) -> Result<(), String> {
     {
         return Err("/persist must not be a symlink".into());
     }
-    let (_, fs_type) = mount_entry(path)?.ok_or("/persist is not a mount point")?;
-    if m.instance_type == "virtual-machine" && fs_type != "virtiofs" {
+    let mount = mount_for(path, true)?;
+    if m.instance_type == "host" {
+        let expected = m
+            .persistence_source
+            .as_ref()
+            .ok_or("missing host persistence source")?;
+        let same_source = mount.source == *expected
+            || (expected.starts_with("/dev/")
+                && fs::canonicalize(expected)
+                    .ok()
+                    .zip(fs::canonicalize(&mount.source).ok())
+                    .is_some_and(|(a, b)| a == b));
+        if !same_source || mount.root != Path::new("/") {
+            return Err("host /persist is not the declared filesystem".into());
+        }
+        return Ok(());
+    }
+    if m.instance_type == "virtual-machine" && mount.fs_type != "virtiofs" {
         return Err("VM /persist is not VirtioFS".into());
     }
     let marker = path.join(".incus-service-volume");
@@ -372,19 +559,24 @@ fn check_state_dir(c: &Credential) -> Result<(), String> {
             c.name
         ));
     }
-    if !c.state_dir.starts_with("/persist/") {
-        let state_mount = mount_entry(&c.state_dir)?
-            .ok_or_else(|| format!("{}: state directory is not a mount", c.name))?;
-        let persist_mount = mount_entry(Path::new("/persist"))?.ok_or("/persist is not mounted")?;
-        if state_mount.0 != persist_mount.0 || state_mount.1 != persist_mount.1 {
-            return Err(format!("{}: state directory is not on /persist", c.name));
-        }
+    let state_mount = mount_for(&c.state_dir, false)?;
+    let persist_mount = mount_for(Path::new("/persist"), true)?;
+    if state_mount.device != persist_mount.device
+        || state_mount.fs_type != persist_mount.fs_type
+        || state_mount.source != persist_mount.source
+        || !state_mount.root.starts_with(&persist_mount.root)
+    {
+        return Err(format!("{}: state directory is not on /persist", c.name));
     }
     Ok(())
 }
 
 fn command(c: &Credential) -> Command {
-    let mut cmd = Command::new(&c.binary);
+    command_at(c, &c.binary)
+}
+
+fn command_at(c: &Credential, binary: &Path) -> Command {
+    let mut cmd = Command::new(binary);
     cmd.env_clear()
         .env("HOME", &c.home)
         .env("PATH", "/run/current-system/sw/bin")
@@ -445,21 +637,7 @@ fn verify(c: &Credential) -> Result<State, String> {
             }
             let json: serde_json::Value =
                 serde_json::from_slice(&result.stdout).map_err(|e| e.to_string())?;
-            let dns_name = json["Self"]["DNSName"].as_str().unwrap_or_default();
-            let has_tag = json["Self"]["Tags"]
-                .as_array()
-                .is_some_and(|tags| tags.iter().any(|tag| tag.as_str() == Some(c.tag.as_str())));
-            if json["BackendState"] == "Running"
-                && json["Self"]["Online"] == true
-                && dns_name.starts_with(&format!("{}.", c.hostname))
-                && has_tag
-            {
-                Ok(State::Ready)
-            } else {
-                Ok(State::Invalid(
-                    "Tailscale identity, tag, or connectivity is incorrect".into(),
-                ))
-            }
+            Ok(tailscale_state(&json, c))
         }
         Kind::Codex => {
             cmd.args(["login", "status"]);
@@ -514,6 +692,27 @@ fn verify(c: &Credential) -> Result<State, String> {
     }
 }
 
+fn tailscale_state(json: &serde_json::Value, c: &Credential) -> State {
+    // tailscaled writes a machine key before enrollment; an existing state file
+    // with NeedsLogin must still permit the operator's interactive login.
+    if json["BackendState"] == "NeedsLogin" {
+        return State::Missing;
+    }
+    let dns_name = json["Self"]["DNSName"].as_str().unwrap_or_default();
+    let has_tag = json["Self"]["Tags"]
+        .as_array()
+        .is_some_and(|tags| tags.iter().any(|tag| tag.as_str() == Some(c.tag.as_str())));
+    if json["BackendState"] == "Running"
+        && json["Self"]["Online"] == true
+        && dns_name.starts_with(&format!("{}.", c.hostname))
+        && has_tag
+    {
+        State::Ready
+    } else {
+        State::Invalid("Tailscale identity, tag, or connectivity is incorrect".into())
+    }
+}
+
 fn tailscale_up(cmd: &mut Command, c: &Credential, timeout: &str) {
     cmd.args([
         "up",
@@ -521,8 +720,9 @@ fn tailscale_up(cmd: &mut Command, c: &Credential, timeout: &str) {
         &format!("--hostname={}", c.hostname),
         &format!("--advertise-tags={}", c.tag),
         "--accept-routes=false",
-        "--accept-dns=true",
-        "--ssh=false",
+        &format!("--accept-dns={}", c.accept_dns),
+        &format!("--ssh={}", c.tailscale_ssh),
+        &format!("--netfilter-mode={}", c.netfilter_mode),
     ]);
 }
 
@@ -571,6 +771,7 @@ mod tests {
     fn incus_manifest() -> Manifest {
         Manifest {
             identity_client: None,
+            persistence_source: None,
             secondary: false,
             project: "test".into(),
             service: "agent-test".into(),
@@ -580,6 +781,11 @@ mod tests {
                 kind: Kind::IncusTest,
                 binary: "/nix/store/client/bin/incus".into(),
                 state_dir: "/var/lib/agent/.config/incus".into(),
+                user: None,
+                tailscale_ssh: false,
+                accept_dns: true,
+                netfilter_mode: "on".into(),
+                git_credential_helper: false,
                 uid: 33773,
                 gid: 33773,
                 home: "/var/lib/agent".into(),
@@ -589,6 +795,21 @@ mod tests {
                 endpoint: "https://incus-lab.example.ts.net:443".into(),
             }],
         }
+    }
+
+    #[test]
+    fn tailscale_machine_key_does_not_imply_enrollment() {
+        let mut c = incus_manifest().credentials.remove(0);
+        c.hostname = "host".into();
+        c.tag = "tag:incus-host".into();
+        assert!(matches!(
+            tailscale_state(&serde_json::json!({"BackendState":"NeedsLogin"}), &c),
+            State::Missing
+        ));
+        let mut ready = serde_json::json!({"BackendState":"Running","Self":{"Online":true,"DNSName":"host.example.ts.net.","Tags":["tag:incus-host"]}});
+        assert!(matches!(tailscale_state(&ready, &c), State::Ready));
+        ready["Self"]["Tags"] = serde_json::json!(["tag:t3"]);
+        assert!(matches!(tailscale_state(&ready, &c), State::Invalid(_)));
     }
 
     #[test]
@@ -624,6 +845,43 @@ mod tests {
         manifest.project = "test".into();
         manifest.credentials[0].endpoint = "http://incus-lab.example.ts.net:8443".into();
         assert!(validate_manifest(&manifest).is_err());
+    }
+
+    #[test]
+    fn host_requires_source_and_no_guest_identity() {
+        let mut m = incus_manifest();
+        m.instance_type = "host".into();
+        assert!(validate_manifest(&m).is_err());
+        m.project.clear();
+        m.persistence_source = Some("fast/host/persist".into());
+        assert!(validate_manifest(&m).is_ok());
+        m.identity_client = Some("/bin/curl".into());
+        assert!(validate_manifest(&m).is_err());
+    }
+
+    #[test]
+    fn nested_mounts_cannot_hide_state_redirection() {
+        let info = "1 0 0:1 / /persist rw - zfs fast/host/persist rw\n2 0 0:1 /home/admin /home/admin rw - zfs fast/host/persist rw\n3 2 0:2 / /home/admin/.config/gh rw - tmpfs tmpfs rw\n";
+        assert_eq!(
+            parse_mount(info, Path::new("/home/admin/.config/gh"), false)
+                .unwrap()
+                .source,
+            "tmpfs"
+        );
+        assert_eq!(
+            parse_mount(info, Path::new("/home/admin/.config/other"), false)
+                .unwrap()
+                .source,
+            "fast/host/persist"
+        );
+        let escaped = "4 1 0:3 /with\\040space /home/admin/.config/gh rw - tmpfs foreign rw\n";
+        assert_eq!(
+            parse_mount(escaped, Path::new("/home/admin/.config/gh"), false)
+                .unwrap()
+                .source,
+            "foreign"
+        );
+        assert!(parse_mount(info, Path::new("/persist/missing"), true).is_none());
     }
 
     #[test]

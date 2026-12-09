@@ -35,8 +35,10 @@ jobs:
       - name: Check and build the selected guest
         env:
           GUEST: ${{ inputs.guest }}
+          SOURCE_REVISION: ${{ github.sha }}
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
           case "$GUEST" in
             t3code) output=t3code-container; project="runtime"; payload=rootfs.tar.xz ;;
             reference-container) output=reference-container; project="test"; payload=rootfs.tar.xz ;;
@@ -57,8 +59,14 @@ jobs:
           test "${#roots[@]}" -eq 1
           test "${#headers[@]}" -eq 1
           cp "${roots[0]}" "$out/$payload"
-          header="metadata.tar.${headers[0]##*.}"
-          cp "${headers[0]}" "$out/$header"
+          # Include the source pin in image bytes: identical roots from different
+          # source revisions must not collide in Incus provenance properties.
+          metadata_dir="$RUNNER_TEMP/metadata"
+          mkdir -p "$metadata_dir"
+          tar -xf "${headers[0]}" -C "$metadata_dir"
+          git rev-parse HEAD > "$metadata_dir/service-source-revision"
+          header=metadata.tar.xz
+          tar --sort=name --mtime=@1 --owner=0 --group=0 --numeric-owner -cJf "$out/$header" -C "$metadata_dir" .
           git rev-parse HEAD > "$out/source-revision.txt"
           cp flake.lock "$out/flake.lock"
           printf 'guest=%s\nproject=%s\npayload=%s\nmetadata=%s\n' "$GUEST" "$project" "$payload" "$header" > "$out/release.txt"

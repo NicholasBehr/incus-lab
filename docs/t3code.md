@@ -40,10 +40,10 @@ untrusted agents, repositories or credentials.
 
 ## Enrollment and health
 
-After [provisioning](deployment.md), open the guest console using the deployment variables:
+After [provisioning](deployment.md), open its host-local console (replace `t3-work` with your instance name):
 
 ```sh
-incus exec "$remote:$name" --project "$project" -- /run/current-system/sw/bin/bash -l
+sudo incus --force-local exec t3-work --project prod -- /run/current-system/sw/bin/bash -l
 service-enroll list
 service-enroll enroll tailscale
 service-enroll enroll codex

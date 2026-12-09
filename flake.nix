@@ -29,6 +29,7 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       backupPackage = pkgs.callPackage ./packages/incus-backup/package.nix { };
+      serviceDeployPackage = pkgs.callPackage ./packages/service-deploy/package.nix { };
       serviceEnrollPackage = pkgs.callPackage ./packages/service-enroll/package.nix { };
       t3codeServer = pkgs.callPackage ./guests/t3code/package.nix { };
       t3codeCodex = pkgs.callPackage ./guests/t3code/codex.nix { };
@@ -98,6 +99,7 @@
         inherit (pkgs) sbctl;
         incus-backup = backupPackage;
         service-enroll = serviceEnrollPackage;
+        service-deploy = serviceDeployPackage;
         t3code-server = t3codeServer;
         t3code-codex = t3codeCodex;
         t3code-container-image = t3code.config.system.build.tarball;
@@ -141,6 +143,7 @@
       checks.${system} = {
         incus-backup = backupPackage;
         service-enroll = serviceEnrollPackage;
+        service-deploy = serviceDeployPackage;
         t3code-server = t3codeServer;
         t3code-codex = t3codeCodex;
         t3code-guest =
@@ -166,6 +169,8 @@
               cargo fmt --check
               cd ${./packages/service-enroll}
               cargo fmt --check
+              cd ${./packages/service-deploy}
+              cargo fmt --check
               touch "$out"
             '';
         rust-clippy = backupPackage.overrideAttrs (old: {
@@ -173,6 +178,10 @@
           preBuild = "cargo clippy --all-targets --locked --offline -- -D warnings";
         });
         service-enroll-clippy = serviceEnrollPackage.overrideAttrs (old: {
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.clippy ];
+          preBuild = "cargo clippy --all-targets --locked --offline -- -D warnings";
+        });
+        service-deploy-clippy = serviceDeployPackage.overrideAttrs (old: {
           nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.clippy ];
           preBuild = "cargo clippy --all-targets --locked --offline -- -D warnings";
         });

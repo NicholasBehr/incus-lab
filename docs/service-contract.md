@@ -48,21 +48,30 @@ an entire home to preserve a few application directories.
 
 ## Credential enrollment
 
-Every guest bundles the shared Rust `service-enroll` command through
+Hosts and guests bundle the shared Rust `service-enroll` command through
 `services.serviceEnrollment`. Declare provider kind, executable, persistent state
-directory, UID/GID, home and non-secret scope settings. The declaration must match
-the guarded service identity and map every state directory onto `/persist`.
+directory, UID/GID, home and non-secret scope settings. For guests, the declaration
+must match the guarded service identity. Hosts declare `instanceType = "host"`, a hostname,
+and a `/persist` filesystem with `neededForBoot`; the CLI validates its real mount
+source instead of a guest marker. Every state directory must be on `/persist`,
+either directly or beneath a persisted bind mount. Use `user` for an existing
+account with dynamically allocated IDs, or explicit `uid`/`gid` for service users.
+`gitCredentialHelper` configures HTTPS Git to use the current system's `gh`;
+its state directory must be `HOME/.config/gh`. Host Tailscale declarations explicitly
+preserve SSH, DNS and netfilter policy; guest defaults keep SSH disabled.
 Never include credentials in Nix, images, arguments or logs.
 
 For runtime identity, `service-enroll prepare` validates mounts and markers and
 sets the hostname before startup. `identity` displays the resolved name/project;
 `resume tailscale` restores an enrolled identity using that name and the declared
-tag. The guest API supplies only local metadata; it requires no host management
+tag. `initialize` creates markers only on correctly mounted guest volumes containing
+no files or links; empty bootstrap directories are allowed.
+The guest API supplies only local metadata; it requires no host management
 credential and is hidden from the T3 service namespace.
 
-The operator invokes `service-enroll list`, `status`, or `enroll NAME` through a
-host-local Incus console. Enrollment requires a terminal and runs the provider's
-native login as the declared account. It validates the volume, directory owner
+The operator invokes `service-enroll list`, `status`, or `enroll NAME` locally
+on the host or through a host-local guest console. Enrollment requires a terminal
+and runs the provider's native login as the declared account. It validates the volume, directory owner
 and privacy before login, then checks provider status. Existing valid credentials
 are retained. Client-managed state persists; the CLI and declaration rotate with
 the root. The CLI has no daemon, listener or privilege grant for agents.
@@ -73,6 +82,25 @@ project is insufficient. Verification requires access to `test` and explicit
 denial of `prod` and `default`. Revocation and server-side permissions remain
 operator tasks. Add providers only when needed, with disposable login and root
 rotation coverage. Static secret files may use systemd credentials where supported.
+
+## Deployment definition
+
+For `service-deploy`, add a standalone, data-only `guests/<kind>/deployment.nix`
+using T3's schema. The CLI reads it from the imported image's exact Git revision
+and evaluates it in restricted mode. Declare sizing, profile, nesting and health
+checks as argv arrays. The first implementation supports one-volume containers;
+unsupported topologies fail closed. Keep lifecycle behavior in the shared Rust
+package, not service-specific host shell scripts.
+
+Enable `services.serviceDeployment` on the host with repository, checkout and
+unprivileged fetch account. Every CLI mutation runs synchronously through the
+existing backup lock. Production rotation first runs and verifies a fresh targeted
+backup, then checks its existing journal under that lock. The old image and backup
+are the recovery pair; no manual recovery-approval flag is needed. Git is
+authoritative for desired service definitions;
+Incus is authoritative for deployed resources and source/image associations.
+No independent deployment inventory is written. Recovery journals and archive
+metadata serve different purposes and remain required.
 
 ## Runtime and acceptance
 

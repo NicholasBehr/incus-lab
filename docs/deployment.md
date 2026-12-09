@@ -1,242 +1,197 @@
-# Deploy and rotate T3 Code
+# Deploy and rotate a guest
 
-Run the Incus commands below on your workstation with an operator credential that
-can manage the selected project. Each command is one line; stop at the first error. Replace
-uppercase placeholders. Agent credentials remain restricted to `test`.
+Run these commands as the operator **on the Incus host**. The host bundles
+`service-deploy`, `service-enroll`, `gh` and `incus-backup`. The CLI always uses
+the local Incus socket and acquires the backup lifecycle lock automatically.
+Agent credentials remain restricted to `test`; production is operator-only.
 
-The host's backup lock needs a separate host terminal (console or Tailscale SSH).
-Production Incus API access alone cannot acquire that lock. Read the
-[T3 limits](t3code.md) before deploying; building an artifact is not acceptance.
+## Prepare the host once
 
-## 1. Build and import
+The host uses the same enrollment module as guests. Its declaration verifies the
+configured `/persist` filesystem; it does not pretend to belong to an Incus project.
+GitHub credentials belong to `admin`, Tailscale state to root. Both persist across
+root replacement. Enter credentials only at the native interactive prompts.
 
-1. In GitHub Actions, run **Build guest** on `main`, selecting **t3code**; download and unpack the successful `t3code-COMMIT` artifact into a new release directory.
-2. Open a terminal in that directory and choose your configured production remote:
+1. Enroll GitHub for artifact downloads and HTTPS Git access:
    ```sh
-   remote=YOUR_PROD_REMOTE
+   sudo service-enroll enroll github
    ```
-3. Choose `prod` for production or `test` for a disposable deployment:
+2. Enroll the host's Tailscale identity with `tag:incus-host` if not already enrolled:
    ```sh
-   project=prod
+   sudo service-enroll enroll tailscale
    ```
-4. Choose a lowercase instance name unique across your tailnet; it becomes both hostnames:
+3. Check enrollment:
    ```sh
-   name=t3-work
+   sudo service-enroll status
    ```
-5. Confirm the remote and project:
+4. If no checkout exists, clone into your persisted home as `admin`:
    ```sh
-   incus project show "$remote:$project"
-   ```
-6. Verify the downloaded files (on macOS use `shasum -a 256 -c SHA256SUMS`):
-   ```sh
-   sha256sum -c SHA256SUMS
-   ```
-7. Check that the release is `guest=t3code`, `project=runtime`, and the source revision matches the reviewed GitHub run:
-   ```sh
-   cat release.txt source-revision.txt
-   ```
-8. Read the revision for the image alias:
-   ```sh
-   revision=$(cat source-revision.txt)
-   ```
-9. Import both files into `prod`; the glob selects the supplied `.gz` or `.xz` metadata file:
-   ```sh
-   incus image import metadata.tar.* rootfs.tar.xz "$remote:" --project "$project" --alias "t3code-$revision"
-   ```
-10. Display the image and record its fingerprint:
-   ```sh
-   incus image info "$remote:t3code-$revision" --project "$project"
-   ```
-11. Set that immutable fingerprint for the following commands:
-   ```sh
-   image=APPROVED_FINGERPRINT
+   git clone https://github.com/NicholasBehr/incus-lab.git /home/admin/incus-lab
    ```
 
-Retain this release directory and the previous working release beyond GitHub's
-30-day artifact expiry. Use these same image bytes for every instance and both
-projects. Each instance needs its own independent volume and separately enrolled
-credentials. Tests must use disposable identities and volumes; never clone an
-enrolled production persistence volume into `test`.
-
-The guest reads its hostname from Incus metadata and the declared project from
-`user.service.project`. Set that value to the actual Incus project: the guest API
-exposes this operator-supplied setting, not an independently attested project name.
-Missing/unknown settings fail startup. The expected volume marker is
-`PROJECT:NAME:persist:NAME-persist`; an instance rename therefore requires an
-explicit identity/volume migration, not just `incus rename`.
-
-## 2. Hold the lifecycle lock
-
-Before first deployment or root rotation, open a terminal **on the Incus host**
-and run this one-line guard. Use the installed host backup runner, which shares
-`/var/lib/incus-backup/journals` with the backup service:
+For the existing root-owned checkout at `/persist/incus-lab`, move it instead of
+cloning again. First require that the destination does not exist:
 
 ```sh
-sudo incus-backup with-lock -- /run/current-system/sw/bin/bash -c 'read -r -p "Lock held. Type complete only after all lifecycle checks pass: " result && test "$result" = complete'
+test ! -e /home/admin/incus-lab && test ! -L /home/admin/incus-lab && sudo mv -T /persist/incus-lab /home/admin/incus-lab
 ```
 
-Wait for **Lock held** before continuing in your workstation terminal. Leave the
-host terminal open throughout the operation. Type `complete` there only after
-all checks pass. On failure, enter `failed`; the durable marker remains for
-inspection. If the lock terminal disconnects or exits unexpectedly, stop further
-mutations and inspect the lifecycle marker. Do not run backups while holding this
-lock. This is a manual operator procedure, not unattended deployment automation.
+Then give `admin` ownership of that checkout:
 
-## 3. First deployment only
+```sh
+sudo chown -R admin:users /home/admin/incus-lab
+```
 
-Hold the lock from section 2. These steps require a new instance and a new
-`${name}-persist` volume; an existing name is a reason to stop, not to overwrite it.
-The example uses 2 CPUs, 4 GiB RAM, 12 GiB root and 32 GiB persistence; check your
-project budget before proceeding. Nesting is required by the tested Codex runtime;
-the container remains unprivileged.
+Run Git commands as `admin`. An existing checkout must be readable by `admin` and
+owned by that account; do not overwrite it. `service-deploy` uses the configured
+checkout regardless of the current directory. It reads the image's **exact Git
+commit**, ignoring the checkout's branch and uncommitted files. GitHub access
+needs repository contents and Actions artifact read permission.
 
-1. Create the independent filesystem volume:
-   ```sh
-   incus storage volume create "$remote:fast" "${name}-persist" --project "$project" --type filesystem size=32GiB zfs.block_mode=false
-   ```
-2. Create the stopped container from the approved image:
-   ```sh
-   incus init "$remote:$image" "$remote:$name" --project "$project" -c limits.cpu=2 -c limits.memory=4GiB -d root,size=12GiB -c security.privileged=false -c security.nesting=true -c snapshots.schedule= -c user.service.revision="$revision" -c user.service.project="$project" -c security.guestapi=true
-   ```
-3. Attach persistence independently of instance deletion:
-   ```sh
-   incus config device add "$remote:$name" persist disk --project "$project" pool=fast source="${name}-persist" path=/persist
-   ```
-4. Inspect the expanded configuration: require the intended NIC, unprivileged/non-ephemeral container, canonical persistence device, and no proxy or extra host mounts:
-   ```sh
-   incus config show "$remote:$name" --expanded --project "$project"
-   ```
-5. Inspect the volume: require filesystem content, block mode disabled, and only this guest as owner:
-   ```sh
-   incus storage volume show "$remote:fast" "${name}-persist" --project "$project"
-   ```
-6. Boot for initialization; the absent marker must prevent T3 and Tailscale startup:
-   ```sh
-   incus start "$remote:$name" --project "$project"
-   ```
-7. Verify the real mount and stopped application units, then initialize the new marker without overwriting an existing one:
-   ```sh
-   incus exec "$remote:$name" --project "$project" -- /run/current-system/sw/bin/bash -lc 'set -e; service-enroll identity; mountpoint -q /persist; if systemctl is-active --quiet t3code tailscaled; then exit 1; fi; test ! -e /persist/.incus-service-volume; set -o noclobber; printf "%s:%s:persist:%s-persist\n" "$1" "$2" "$2" > /persist/.incus-service-volume' _ "$project" "$name"
-   ```
-8. Restart gracefully so activation creates the persistent directories and ownership:
-   ```sh
-   incus restart "$remote:$name" --project "$project" --timeout 120
-   ```
-9. Verify the mount guard, T3 service and local HTTP response:
-   ```sh
-   incus exec "$remote:$name" --project "$project" -- /run/current-system/sw/bin/bash -lc 'for unit in t3code; do systemctl is-active --quiet "$unit" || exit 1; done; curl --fail --silent --output /dev/null http://127.0.0.1:3773/'
-   ```
-10. Type `complete` in the host lock terminal; continue with enrollment below.
+## Build, import and create
 
-## 4. Enroll and verify
+As `admin`, dispatch **Build guest** on `main`:
 
-1. Open an interactive root shell in the guest:
+```sh
+gh workflow run build-guest.yml --repo NicholasBehr/incus-lab --ref main -f guest=t3code
+```
+
+Check the run and copy its numeric ID once it succeeds:
+
+```sh
+gh run list --repo NicholasBehr/incus-lab --workflow build-guest.yml --branch main --limit 5
+```
+
+The GitHub Actions UI provides the same controls. Replace uppercase placeholders
+below.
+
+1. Fetch source commits without changing the checked-out branch:
    ```sh
-   incus exec "$remote:$name" --project "$project" -- /run/current-system/sw/bin/bash -l
+   git -C /home/admin/incus-lab fetch origin main
    ```
-2. Enroll Tailscale and follow its approval link:
+2. Download, verify and import the selected artifact into production:
+   ```sh
+   sudo service-deploy fetch prod t3code RUN_ID
+   ```
+3. Copy the full fingerprint printed on the last line and create a uniquely named instance:
+   ```sh
+   sudo service-deploy create prod t3-work IMAGE_FINGERPRINT
+   ```
+4. Open its root console:
+   ```sh
+   sudo incus --force-local exec t3-work --project prod -- /run/current-system/sw/bin/bash -l
+   ```
+5. Enroll Tailscale (`tag:t3`):
    ```sh
    service-enroll enroll tailscale
    ```
-3. Enroll Codex through its device login:
+6. Enroll Codex:
    ```sh
    service-enroll enroll codex
    ```
-4. Enroll GitHub through its interactive login:
+7. Enroll GitHub:
    ```sh
    service-enroll enroll github
    ```
-5. Enroll the Incus agent certificate, issued by the host administrator with access to `test` only:
+8. Enroll a separately issued Incus certificate restricted to `test`:
    ```sh
    service-enroll enroll incus-test
    ```
-6. Verify all declared credentials:
+9. Check provider state:
    ```sh
    service-enroll status
    ```
-7. Verify Serve and its HTTPS proxy (allow startup retries to finish):
+10. Check HTTPS serving:
+    ```sh
+    tailscale serve status
+    ```
+11. Exit the guest:
+    ```sh
+    exit
+    ```
+
+Open `https://t3-work.YOUR-TAILNET.ts.net`, pair using T3's current CLI procedure,
+and verify a Codex file edit. Configure [backups](backup.md) and rehearse
+[restore](restore.md) before relying on production data. See [T3 limits](t3code.md).
+
+Use the same image for another name, for example `t3-personal`. Each instance gets
+an independent `<name>-persist` volume and separately enrolled identities. Its
+Incus name becomes its host and Tailscale hostname; all T3 instances use `tag:t3`.
+Do not rename an enrolled instance without an explicit identity/volume migration.
+For disposable testing, replace `prod` with `test` throughout and use separate
+identities. Never attach production storage or credentials to a test instance.
+
+## Rotate the root
+
+Build and import the next release as above. Production rotation automatically
+runs a fresh, targeted off-host backup through `incus-backup-service@NAME.service`.
+It requires a successful upload and Borg data verification, then checks the
+completed journal against the same instance and volumes under the lifecycle lock.
+Missing backup configuration, backup failure, stale success, pending recovery or
+a changed root identity prevents rotation. Other production services are not
+captured by this targeted job. Disposable `test` services remain outside backups.
+
+1. Rotate to the selected full fingerprint:
    ```sh
-   tailscale serve status
+   sudo service-deploy rotate prod t3-work NEW_IMAGE_FINGERPRINT
    ```
-8. Exit the guest shell:
+2. Verify persisted credentials:
    ```sh
-   exit
+   sudo incus --force-local exec t3-work --project prod -- /run/current-system/sw/bin/service-enroll status
    ```
-9. Open `https://NAME.YOUR-TAILNET.ts.net` using your chosen name, pair using T3's current CLI procedure, and verify a Codex file edit; confirm no Funnel and no direct bridge/LAN application access.
-10. Configure [host backups](backup.md), obtain a verified off-host archive and rehearse [restore](restore.md) before relying on production data.
+3. Verify the same Tailscale identity, browser access, workspace and a Codex edit.
+4. Obtain a verified post-upgrade backup and retain the previous image and recovery snapshot throughout the rollback window.
 
-Enter credentials only at provider prompts. The agent's Incus credential is
-separate from your production-capable operator credential.
+The retained old image and verified backup form the recovery pair automatically;
+there is no separate recovery-approval flag. Rotation validates the instance,
+exclusive volume, old image/revision and absence of instance snapshots. It stops gracefully, creates and verifies a non-expiring
+persistence snapshot, rebuilds the root, starts the guest and checks application
+health. It preserves existing resource limits and devices. No forced shutdown or
+automatic data rollback occurs. A failed command leaves the shared durable lifecycle
+marker; backups and further lifecycle work remain blocked. A backup failure before
+the lifecycle starts leaves the root unchanged; any pending backup journal must
+be reconciled before retrying.
 
-## 5. Rotate an existing root
+The backup contract resumes the service before upload. The off-host recovery point
+is therefore its recorded capture time; writes between that capture and the final
+shutdown are preserved by the local pre-upgrade snapshot. Off-host restoration can
+lose those writes. Restoring any recovery pair remains explicit because it also
+discards subsequent writes; a failed upgrade never triggers automatic restoration.
 
-Repeat section 1 for the new release, setting `revision` and `image` to its values.
-Before proceeding, retain the old root/revision, verify a recent off-host archive,
-record its possible data-loss window, and review database migration compatibility.
-If that window is unacceptable, obtain an off-host copy of the exact pre-upgrade
-state before allowing migration. These steps assume T3 is normally running. Its Incus name and `user.service.project`
-must remain unchanged across rotation. For an older deployment missing that key,
-set it under the lifecycle lock before rebuilding:
+After a failure, inspect the guest, volumes, snapshots and marker before resolving
+its exact ID. Repair the interrupted operation before starting another deployment:
 
 ```sh
-incus config set "$remote:$name" user.service.project="$project" --project "$project"
+sudo incus-backup resolve-lifecycle OPERATION_ID
 ```
 
-1. Inspect the guest and check for manual instance snapshots; resolve any snapshots explicitly before rebuild:
-   ```sh
-   incus info "$remote:$name" --project "$project"
-   ```
-2. Acquire the host lifecycle lock using section 2.
-3. Choose a unique recovery-point name:
-   ```sh
-   point="pre-upgrade-$(date -u +%Y%m%dT%H%M%SZ)"
-   ```
-4. Stop gracefully; abort if shutdown fails:
-   ```sh
-   incus stop "$remote:$name" --project "$project" --timeout 120
-   ```
-5. Confirm the guest is stopped:
-   ```sh
-   incus info "$remote:$name" --project "$project"
-   ```
-6. Snapshot its persistence volume:
-   ```sh
-   incus storage volume snapshot create "$remote:fast" "${name}-persist" "$point" --project "$project"
-   ```
-7. Verify the recovery snapshot exists before replacing the root:
-   ```sh
-   incus storage volume snapshot show "$remote:fast" "${name}-persist" "$point" --project "$project"
-   ```
-8. Replace only the root with the approved image:
-   ```sh
-   incus rebuild "$remote:$image" "$remote:$name" --project "$project"
-   ```
-9. Record the deployed source revision:
-   ```sh
-   incus config set "$remote:$name" user.service.revision="$revision" --project "$project"
-   ```
-10. Start the guest:
-    ```sh
-    incus start "$remote:$name" --project "$project"
-    ```
-11. Verify the mount guard, T3, persisted credentials and local HTTP (allow network retries to finish):
-    ```sh
-    incus exec "$remote:$name" --project "$project" -- /run/current-system/sw/bin/bash -lc 'for unit in t3code t3code-serve; do systemctl is-active --quiet "$unit" || exit 1; done; service-enroll status && curl --fail --silent --output /dev/null http://127.0.0.1:3773/'
-    ```
-12. Verify the same tailnet identity, browser access, retained workspace and a Codex edit; then type `complete` in the host lock terminal.
-13. Obtain a verified post-upgrade backup; retain the previous root and pre-upgrade snapshot through the rollback window.
+The CLI currently supports guarded containers with one `/persist` volume. VM,
+secondary-volume and custom-device deployment are refused until their complete
+lifecycle is implemented. Existing manually provisioned guests need an explicit
+migration to the CLI's provenance/device contract; it does not silently adopt them.
 
-The independent volume preserves credentials, databases and workspace data.
-The new root updates packages, units and packaged skills. Never use forced
-shutdown or automatically roll back persistent data. A future service with
-`/persist-data` needs both volumes snapshotted during the same stopped interval.
+## What is retained
 
-On failure, inspect and repair the service before resolving the exact lifecycle
-ID on the host with `sudo incus-backup resolve-lifecycle ID`. If the old code is
-not proven compatible with current data, [restore](restore.md) requires the old
-root paired with matching pre-upgrade data and explicit acceptance of lost later
-writes. Fence the original Tailscale identity before starting a restored copy.
+Git contains the service definition (`guests/<kind>/deployment.nix`), package pins
+and lock file. The build adds the source revision to the image metadata so even
+identical roots from different commits have distinct fingerprints.
 
-References: [image import](https://linuxcontainers.org/incus/docs/main/reference/manpages/incus/image/import/),
-[root rebuild](https://linuxcontainers.org/incus/docs/main/reference/manpages/incus/rebuild/),
-[volume snapshot inspection](https://linuxcontainers.org/incus/docs/main/reference/manpages/incus/storage/volume/snapshot/show/).
+Incus holds imported images, fingerprint, source revision/repository/kind properties,
+instance configuration and devices. `user.service.revision` advances only after
+health checks pass. `volatile.base_image` identifies the current root. The instance
+records the latest recovery point, verified off-host backup point and previous
+fingerprint; each recovery snapshot's description records its paired source
+revision and image. Keep these images and
+snapshots until their recovery window closes. The CLI never expires or prunes them.
+
+Downloads, workflow responses, checksums and evaluated service definitions live
+only in a private temporary directory under `/var/tmp` and are removed on normal
+success or failure. A killed process can leave temporary files to remove after
+inspection. There is no separate deployment manifest or persistent artifact cache.
+The existing lifecycle/recovery journals remain necessary for interrupted work;
+the backup archive's recovery manifest remains necessary for restoration.
+
+Incus image retention protects routine root rotation, not total host/storage loss.
+Keep a recoverable copy of required root images outside the host, or retain their
+published artifacts beyond GitHub's 30-day expiry. A source commit alone does not
+guarantee that all upstream build inputs will remain downloadable indefinitely.
