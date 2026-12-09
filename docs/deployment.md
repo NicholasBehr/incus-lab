@@ -29,19 +29,6 @@ root replacement. Enter credentials only at the native interactive prompts.
    git clone https://github.com/NicholasBehr/incus-lab.git /home/admin/incus-lab
    ```
 
-For the existing root-owned checkout at `/persist/incus-lab`, move it instead of
-cloning again. First require that the destination does not exist:
-
-```sh
-test ! -e /home/admin/incus-lab && test ! -L /home/admin/incus-lab && sudo mv -T /persist/incus-lab /home/admin/incus-lab
-```
-
-Then give `admin` ownership of that checkout:
-
-```sh
-sudo chown -R admin:users /home/admin/incus-lab
-```
-
 Run Git commands as `admin`. An existing checkout must be readable by `admin` and
 owned by that account; do not overwrite it. `service-deploy` uses the configured
 checkout regardless of the current directory. It reads the image's **exact Git
@@ -50,64 +37,51 @@ needs repository contents and Actions artifact read permission.
 
 ## Build, import and create
 
-Wait for the `main` CI check to pass, then as `admin` dispatch **Build guest**
-on that commit. The workflow verifies the exact source commit's CI result before
-building the selected image:
+Wait for the `main` CI check to pass, then run the single deployment command
+below. It fetches `main`, dispatches **Build guest**, reports the run status as
+it waits, then downloads, verifies and imports the resulting artifact:
 
 ```sh
-gh workflow run build-guest.yml --repo NicholasBehr/incus-lab --ref main -f guest=t3code
+sudo service-deploy build prod t3code
 ```
 
-Check the run and copy its numeric ID once it succeeds:
+The workflow verifies the exact source commit's CI result before building. When
+the command finishes, copy the full image fingerprint it prints and create a
+uniquely named instance:
 
-```sh
-gh run list --repo NicholasBehr/incus-lab --workflow build-guest.yml --branch main --limit 5
-```
-
-The GitHub Actions UI provides the same controls. Replace uppercase placeholders
-below.
-
-1. Fetch source commits without changing the checked-out branch:
-   ```sh
-   git -C /home/admin/incus-lab fetch origin main
-   ```
-2. Download, verify and import the selected artifact into production:
-   ```sh
-   sudo service-deploy fetch prod t3code RUN_ID
-   ```
-3. Copy the full fingerprint printed on the last line and create a uniquely named instance:
+1. Create an instance:
    ```sh
    sudo service-deploy create prod t3-work IMAGE_FINGERPRINT
    ```
-4. Open its root console:
+2. Open its root console:
    ```sh
    sudo incus --force-local exec t3-work --project prod -- /run/current-system/sw/bin/bash -l
    ```
-5. Enroll Tailscale (`tag:t3`):
+3. Enroll Tailscale (`tag:t3`):
    ```sh
    service-enroll enroll tailscale
    ```
-6. Enroll Codex:
+4. Enroll Codex:
    ```sh
    service-enroll enroll codex
    ```
-7. Enroll GitHub:
+5. Enroll GitHub:
    ```sh
    service-enroll enroll github
    ```
-8. Enroll a separately issued Incus certificate restricted to `test`:
+6. Enroll a separately issued Incus certificate restricted to `test`:
    ```sh
    service-enroll enroll incus-test
    ```
-9. Check provider state:
+7. Check provider state:
    ```sh
    service-enroll status
    ```
-10. Check HTTPS serving:
+8. Check HTTPS serving:
     ```sh
     tailscale serve status
     ```
-11. Exit the guest:
+9. Exit the guest:
     ```sh
     exit
     ```
@@ -171,6 +145,34 @@ The CLI currently supports guarded containers with one `/persist` volume. VM,
 secondary-volume and custom-device deployment are refused until their complete
 lifecycle is implemented. Existing manually provisioned guests need an explicit
 migration to the CLI's provenance/device contract; it does not silently adopt them.
+
+## Update the Incus host
+
+Host updates use the reviewed NixOS configuration in this repository; they are
+separate from importing a guest image. On the physical Incus host, check out the
+reviewed commit in `/home/admin/incus-lab` as `admin`, then inspect the checkout
+and host health before staging the new boot generation:
+
+```sh
+cd /home/admin/incus-lab
+git status --short
+git rev-parse HEAD
+nix flake check --no-update-lock-file
+sudo sbctl status
+sudo zpool status
+for esp in /boot /boot1 /boot2 /boot3; do findmnt --mountpoint "$esp"; done
+sudo nixos-rebuild boot --flake path:/home/admin/incus-lab#incus-lab --no-update-lock-file
+sudo sbctl verify
+```
+
+Reboot only after confirming Secure Boot, pool health, and all four ESPs are
+healthy and the new bootloader generation was installed. Arrange guest shutdown
+and have local console access available. After reboot, verify Secure Boot,
+storage pools, Incus and Tailscale management, and denied LAN application access.
+Keep the previous working signed generation until the host passes these checks.
+See [host update procedures](updates.md) for prerequisites, failure recovery,
+and the complete acceptance checklist. Do not run Disko during a routine host
+update.
 
 ## What is retained
 

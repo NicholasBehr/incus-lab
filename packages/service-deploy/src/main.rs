@@ -6,7 +6,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Deserialize)]
@@ -81,6 +81,9 @@ fn require(ok: bool, message: &str) -> Result<()> {
     } else {
         Err(message.into())
     }
+}
+fn progress(message: &str) {
+    eprintln!("service-deploy: {message}");
 }
 fn name(s: &str) -> bool {
     !s.is_empty()
@@ -181,6 +184,122 @@ fn gh(config: &Config, endpoint: &str) -> Result<Command> {
         &format!("repos/{}/{endpoint}", config.repository),
     ]);
     Ok(c)
+}
+fn workflow_runs(config: &Config) -> Result<Vec<Value>> {
+    let value = json_output(as_user(config, "gh")?.args([
+        "run",
+        "list",
+        "--repo",
+        &config.repository,
+        "--workflow",
+        "build-guest.yml",
+        "--branch",
+        "main",
+        "--event",
+        "workflow_dispatch",
+        "--limit",
+        "100",
+        "--json",
+        "databaseId,status,conclusion,headBranch,headSha,event,workflowName",
+    ]))?;
+    Ok(value
+        .as_array()
+        .ok_or("GitHub returned an invalid run list")?
+        .clone())
+}
+fn build(config: &Config, project: &str, kind: &str) -> Result<()> {
+    require(name(kind), "invalid service kind")?;
+    progress("fetching latest main source");
+    execute(as_user(config, "git")?.args([
+        "-C",
+        config.checkout.to_str().ok_or("non-UTF-8 checkout")?,
+        "fetch",
+        "origin",
+        "main",
+    ]))?;
+    let known: BTreeSet<u64> = workflow_runs(config)?
+        .iter()
+        .filter_map(|r| r["databaseId"].as_u64())
+        .collect();
+    progress(&format!("dispatching Build guest for {kind} on main"));
+    execute(as_user(config, "gh")?.args([
+        "workflow",
+        "run",
+        "build-guest.yml",
+        "--repo",
+        &config.repository,
+        "--ref",
+        "main",
+        "-f",
+        &format!("guest={kind}"),
+    ]))?;
+    progress("waiting for the new GitHub Actions run");
+    let mut last_status = String::new();
+    let mut last_report = Instant::now() - Duration::from_secs(30);
+    let run_id = loop {
+        let candidates: Vec<_> = workflow_runs(config)?
+            .into_iter()
+            .filter(|r| {
+                r["databaseId"]
+                    .as_u64()
+                    .is_some_and(|id| !known.contains(&id))
+                    && r["event"] == "workflow_dispatch"
+                    && r["headBranch"] == "main"
+            })
+            .collect();
+        if candidates.len() > 1 {
+            return Err("multiple new Build guest runs found; refusing ambiguous artifact".into());
+        }
+        if let Some(run) = candidates.first() {
+            let status = run["status"].as_str().unwrap_or("unknown");
+            if status == "completed" {
+                if run["conclusion"] != "success" {
+                    return Err(format!(
+                        "GitHub Actions run {} failed ({})",
+                        run["databaseId"],
+                        run["conclusion"].as_str().unwrap_or("unknown conclusion")
+                    )
+                    .into());
+                }
+                break run["databaseId"]
+                    .as_u64()
+                    .ok_or("invalid workflow run ID")?
+                    .to_string();
+            }
+            if status != last_status || last_report.elapsed() >= Duration::from_secs(30) {
+                progress(&format!(
+                    "GitHub Actions run {}: {status}",
+                    run["databaseId"]
+                ));
+                last_status = status.to_owned();
+                last_report = Instant::now();
+            }
+        } else {
+            if last_status != "pending" || last_report.elapsed() >= Duration::from_secs(30) {
+                progress("GitHub Actions run not visible yet");
+                last_status = "pending".into();
+                last_report = Instant::now();
+            }
+        }
+        std::thread::sleep(Duration::from_secs(15));
+    };
+    progress(&format!(
+        "run {run_id} succeeded; importing its artifact into {project}"
+    ));
+    execute(
+        cmd("incus-backup").args([
+            "with-lock",
+            "--",
+            std::env::current_exe()?
+                .to_str()
+                .ok_or("non-UTF-8 executable path")?,
+            "fetch",
+            project,
+            kind,
+            &run_id,
+        ]),
+    )?;
+    Ok(())
 }
 fn spec(config: &Config, kind: &str, revision: &str) -> Result<Spec> {
     require(
@@ -297,10 +416,15 @@ fn fetch(config: &Config, project: &str, kind: &str, run: &str) -> Result<()> {
         name(kind) && !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()),
         "invalid kind or run ID",
     )?;
+    progress(&format!("checking GitHub Actions run {run}"));
     let info = json_output(&mut gh(config, &format!("actions/runs/{run}"))?)?;
     let revision = run_revision(&info)?;
+    progress(&format!(
+        "run is successful; validating {kind} definition at {revision}"
+    ));
     let temp = Temp::new()?;
     spec(config, kind, revision)?; // Exact Git definition must already be available locally.
+    progress("locating the matching unexpired artifact");
     let artifacts = json_output(&mut gh(
         config,
         &format!("actions/runs/{run}/artifacts?per_page=100"),
@@ -327,8 +451,10 @@ fn fetch(config: &Config, project: &str, kind: &str, run: &str) -> Result<()> {
         .and_then(|s| s.strip_prefix("sha256:"))
         .ok_or("GitHub artifact digest is missing")?;
     require(hex(digest, &[64]), "invalid GitHub artifact digest")?;
+    progress(&format!("downloading artifact {id}"));
     let zip = temp.0.join("artifact.zip");
     execute(gh(config, &format!("actions/artifacts/{id}/zip"))?.stdout(File::create(&zip)?))?;
+    progress(&format!("verifying artifact digest sha256:{digest}"));
     require(
         sha256(&zip)? == digest,
         "download differs from GitHub artifact digest",
@@ -336,6 +462,7 @@ fn fetch(config: &Config, project: &str, kind: &str, run: &str) -> Result<()> {
     let files = archive_files(&String::from_utf8(output(
         cmd("unzip").arg("-Z1").arg(&zip),
     )?)?)?;
+    progress("checking release file checksums and source provenance");
     for file in &files {
         // Extract individually to pre-opened files: never trust ZIP paths/symlinks/modes.
         execute(
@@ -378,6 +505,9 @@ fn fetch(config: &Config, project: &str, kind: &str, run: &str) -> Result<()> {
         "image metadata lacks the matching source pin",
     )?;
     let alias = format!("service-import-{}", stamp()?);
+    progress(&format!(
+        "importing verified {kind} image into Incus project {project}"
+    ));
     execute(
         incus(project)
             .args(["image", "import"])
@@ -416,6 +546,10 @@ fn fetch(config: &Config, project: &str, kind: &str, run: &str) -> Result<()> {
         &format!("user.service.repository={}", config.repository),
     ]))?;
     execute(incus(project).args(["image", "alias", "delete", &alias]))?;
+    progress(&format!(
+        "import complete: {kind} revision {revision}; image fingerprint {fingerprint}"
+    ));
+    // Keep the fingerprint on its own final stdout line for easy copy/paste.
     println!("{fingerprint}");
     Ok(()) // RAII removes downloads; Incus owns the retained image.
 }
@@ -577,6 +711,9 @@ fn set(project: &str, name: &str, values: &[String]) -> Result<()> {
 }
 fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Result<()> {
     let (spec, kind, revision) = image_spec(config, project, fingerprint)?;
+    progress(&format!(
+        "creating {project}/{name} from {kind} revision {revision}"
+    ));
     pool(project)?;
     // Listing positively establishes absence; a permission/network error cannot mean "new".
     let instances = query(project, "instances")?;
@@ -611,6 +748,7 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
         "zfs.block_mode=false",
         &format!("size={}", spec.persist_size),
     ]))?;
+    progress(&format!("created persistence volume for {project}/{name}"));
     execute(incus(project).args([
         "init",
         fingerprint,
@@ -651,6 +789,9 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
     ]))?;
     instance(project, name, &spec)?;
     execute(incus(project).args(["start", name]))?;
+    progress(&format!(
+        "starting {project}/{name} and initializing persistent state"
+    ));
     // The packaged guard refuses application startup until this empty volume is initialized.
     let mut ready = false;
     for _ in 0..30 {
@@ -685,13 +826,14 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
         "initialize",
     ]))?;
     execute(incus(project).args(["restart", name, "--timeout", "120"]))?;
+    progress(&format!("checking health of {project}/{name}"));
     healthy(project, name, &spec)?;
     set(
         project,
         name,
         &[format!("user.service.revision={revision}")],
     )?;
-    println!("Created {project}/{name}; enroll credentials with service-enroll in its console.");
+    println!("Created {project}/{name} from image {fingerprint} (revision {revision}); enroll credentials with service-enroll in its console.");
     Ok(())
 }
 fn rotate(
@@ -702,6 +844,9 @@ fn rotate(
     backup_source: Option<&BackupSource>,
 ) -> Result<()> {
     let (spec, kind, revision) = image_spec(config, project, fingerprint)?;
+    progress(&format!(
+        "preparing {project}/{name} rotation to {kind} revision {revision}"
+    ));
     pool(project)?;
     let old = instance(project, name, &spec)?;
     let backup_point = if project == "prod" {
@@ -737,6 +882,7 @@ fn rotate(
         "previous root image/revision is not retained or does not match",
     )?;
     if let Some(point) = &backup_point {
+        progress(&format!("verified fresh backup {point}"));
         set(
             project,
             name,
@@ -788,6 +934,9 @@ fn rotate(
         "recovery snapshot pairing or retention could not be verified",
     )?;
     execute(incus(project).args(["rebuild", fingerprint, name]))?;
+    progress(&format!(
+        "rebuilt {project}/{name}; starting and checking service health"
+    ));
     execute(incus(project).args(["start", name]))?;
     instance(project, name, &spec)?;
     healthy(project, name, &spec)?;
@@ -796,7 +945,7 @@ fn rotate(
         name,
         &[format!("user.service.revision={revision}")],
     )?;
-    println!("Rotated {project}/{name}; retained {point} and previous image {old_image}. Verify credentials/UI and keep both through the recovery window.");
+    println!("Rotated {project}/{name} to image {fingerprint} (revision {revision}); retained recovery point {point} and previous image {old_image}. Verify credentials/UI and keep both through the recovery window.");
     Ok(())
 }
 fn run() -> Result<()> {
@@ -817,7 +966,10 @@ fn run() -> Result<()> {
         } else {
             None
         };
-    require(args.len() == 4,"usage: service-deploy fetch PROJECT KIND RUN | create PROJECT NAME FINGERPRINT | rotate PROJECT NAME FINGERPRINT")?;
+    require(
+        (args.first().is_some_and(|a| a == "build") && args.len() == 3) || args.len() == 4,
+        "usage: service-deploy build PROJECT KIND | fetch PROJECT KIND RUN | create PROJECT NAME FINGERPRINT | rotate PROJECT NAME FINGERPRINT\nFor RUN, use the number after /runs/ in the GitHub Actions run URL.",
+    )?;
     let action = &args[0];
     let project = &args[1];
     require(
@@ -825,7 +977,7 @@ fn run() -> Result<()> {
         "project must be prod/test and name must be lowercase DNS-compatible",
     )?;
     require(
-        matches!(action.as_str(), "fetch" | "create" | "rotate"),
+        matches!(action.as_str(), "build" | "fetch" | "create" | "rotate"),
         "invalid command arguments",
     )?;
     let config: Config = serde_json::from_slice(&fs::read("/etc/service-deployment.json")?)?;
@@ -838,6 +990,9 @@ fn run() -> Result<()> {
             && config.checkout.is_absolute(),
         "invalid deployment configuration",
     )?;
+    if action == "build" {
+        return build(&config, project, &args[2]);
+    }
     if !locked {
         let mut lock = cmd("incus-backup");
         lock.arg("with-lock");
@@ -853,6 +1008,10 @@ fn run() -> Result<()> {
             )?;
             expected = Some(BackupSource::read(&old)?);
             let since = stamp()?.to_string();
+            progress(&format!(
+                "requesting a fresh verified backup for {project}/{} before rotation",
+                args[2]
+            ));
             execute(cmd("systemctl").args([
                 "start",
                 &format!("incus-backup-service@{}.service", args[2]),
