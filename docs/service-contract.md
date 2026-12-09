@@ -82,6 +82,10 @@ project is insufficient. Verification requires access to `test` and explicit
 denial of `prod` and `default`. Revocation and server-side permissions remain
 operator tasks. Add providers only when needed, with disposable login and root
 rotation coverage. Static secret files may use systemd credentials where supported.
+The host's Borg provider generates persistent local passphrase and distinct SSH
+keys; an explicit terminal-only recovery display lets the operator copy them to
+1Password. This is a local handoff, not automatic escrow or proof of recovery.
+The backup repository and pinned server host key are configured separately.
 
 ## Deployment definition
 

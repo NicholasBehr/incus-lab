@@ -38,6 +38,29 @@ conflicting invocation fails visibly rather than running concurrently. Monitor
 unit failures and the age of each service's latest verified archive.
 
 Systemd loads credential files at execution; secrets never enter the Nix store.
+On the host, `sudo service-enroll enroll borg` asks whether the repository is
+new or existing. For a new repository it generates a 48-byte random passphrase;
+for an existing repository it accepts the current passphrase without terminal
+echo. Both paths generate fresh, separate Ed25519 SSH keypairs in the persistent, root-only
+`/var/lib/incus-backup-credentials` directory. It refuses to replace any existing
+file. The command prints only the public keys for registration with the backup
+provider. Grant the append-only key upload access and the maintenance key the
+separate retention/recovery access required by your repository. Use
+`sudo service-enroll recovery borg` in a private terminal to display the
+passphrase and both private keys, then save all three, the public keys, and the
+repository URL in 1Password. Verify the saved copy by a separate restore rehearsal.
+The CLI does not contact or write to 1Password and cannot attest that a copy was
+saved. Do not run the recovery display in a recorded terminal session.
+
+The repository endpoint and its SSH host key must be obtained from the provider
+after repository creation. Pin the verified key in the declared `known-hosts`
+file; the generator does not trust a key fetched over an unauthenticated network.
+The Borg repository must already be initialized with the selected passphrase
+before enabling the backup unit. `service-enroll status` checks the local
+generated material; it does not assert that the remote repository is configured.
+For an existing repository, retain its existing Borg key export as well if its
+encryption mode requires a separate key file. Test decryption and restoration
+with the 1Password copy before relying on it for host-loss recovery.
 SSH requires a pinned host key, noninteractive public-key authentication, and
 bounded connection/keepalive timeouts. Backup and verification use the
 append-only key. Maintenance loads a distinct key. The encrypted Borg 1

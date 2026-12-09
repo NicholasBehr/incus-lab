@@ -1,6 +1,8 @@
 use serde::Deserialize;
 use std::env;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -69,6 +71,7 @@ enum Kind {
     Codex,
     Github,
     IncusTest,
+    Borg,
 }
 
 #[derive(Debug)]
@@ -88,17 +91,24 @@ fn main() {
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     let action = args.next().ok_or(
-        "usage: service-enroll <list|status|enroll|identity|initialize|prepare|resume> [name]",
+        "usage: service-enroll <list|status|enroll|recovery|identity|initialize|prepare|resume> [name]",
     )?;
     let selected = args.next();
     if args.next().is_some()
         || !matches!(
             action.as_str(),
-            "list" | "status" | "enroll" | "identity" | "initialize" | "prepare" | "resume"
+            "list"
+                | "status"
+                | "enroll"
+                | "recovery"
+                | "identity"
+                | "initialize"
+                | "prepare"
+                | "resume"
         )
     {
         return Err(
-            "usage: service-enroll <list|status|enroll|identity|initialize|prepare|resume> [name]"
+            "usage: service-enroll <list|status|enroll|recovery|identity|initialize|prepare|resume> [name]"
                 .into(),
         );
     }
@@ -206,12 +216,30 @@ fn run() -> Result<(), String> {
             .iter()
             .find(|c| &c.name == name)
             .ok_or_else(|| format!("undeclared credential: {name}"))?],
-        None if action == "enroll" => return Err("enroll requires a credential name".into()),
+        None if action == "enroll" || action == "recovery" => {
+            return Err(format!("{action} requires a credential name"));
+        }
         None => manifest.credentials.iter().collect(),
     };
 
     let mut incomplete = false;
     for credential in chosen {
+        if action == "recovery" {
+            if !matches!(credential.kind, Kind::Borg) || !terminal() {
+                return Err("Borg recovery display requires an interactive terminal".into());
+            }
+            check_state_dir(credential)?;
+            if !matches!(verify(credential)?, State::Ready) {
+                return Err("Borg recovery material is incomplete".into());
+            }
+            for file in ["passphrase", "append-only-key", "maintenance-key"] {
+                let value = fs::read_to_string(credential.state_dir.join(file))
+                    .map_err(|e| e.to_string())?;
+                println!("----- {file} -----\n{value}----- end {file} -----");
+            }
+            println!("Save all three values in 1Password, together with the repository URL and both public keys. Confirm the 1Password copy by a separate recovery rehearsal.");
+            continue;
+        }
         if action == "list" {
             println!("{}", credential.name);
             continue;
@@ -226,9 +254,7 @@ fn run() -> Result<(), String> {
         }
         let mut state = verify(credential)?;
         if action == "enroll" && matches!(state, State::Missing) {
-            if unsafe { libc::isatty(libc::STDIN_FILENO) } != 1
-                || unsafe { libc::isatty(libc::STDOUT_FILENO) } != 1
-            {
+            if !terminal() {
                 return Err(
                     "enrollment needs an interactive terminal; never pass tokens in arguments"
                         .into(),
@@ -420,6 +446,7 @@ fn validate_manifest(m: &Manifest) -> Result<(), String> {
                     && c.remote == "lab-test"
                     && c.endpoint.starts_with("https://")
                     && c.endpoint.ends_with(":443") => {}
+            Kind::Borg if host && c.uid == 0 && c.gid == 0 => {}
             _ => return Err(format!("invalid {} provider settings", c.name)),
         }
     }
@@ -613,6 +640,7 @@ fn command_at(c: &Credential, binary: &Path) -> Command {
             cmd.env("INCUS_CONF", &c.state_dir);
         }
         Kind::Tailscale => {}
+        Kind::Borg => {}
     }
     cmd
 }
@@ -624,6 +652,7 @@ fn output(mut cmd: Command) -> Result<Output, String> {
 fn verify(c: &Credential) -> Result<State, String> {
     let mut cmd = command(c);
     match c.kind {
+        Kind::Borg => verify_borg(c),
         Kind::Tailscale => {
             if !c.state_dir.join("tailscaled.state").is_file() {
                 return Ok(State::Missing);
@@ -727,6 +756,9 @@ fn tailscale_up(cmd: &mut Command, c: &Credential, timeout: &str) {
 }
 
 fn enroll(c: &Credential) -> Result<(), String> {
+    if matches!(c.kind, Kind::Borg) {
+        return enroll_borg(c);
+    }
     let mut cmd = command(c);
     match c.kind {
         Kind::Tailscale => {
@@ -749,6 +781,7 @@ fn enroll(c: &Credential) -> Result<(), String> {
         Kind::IncusTest => {
             cmd.args(["remote", "add", &c.remote, &c.endpoint, "--project", "test"]);
         }
+        Kind::Borg => unreachable!(),
     }
     if cmd
         .stdin(Stdio::inherit())
@@ -764,9 +797,265 @@ fn enroll(c: &Credential) -> Result<(), String> {
     }
 }
 
+fn terminal() -> bool {
+    unsafe { libc::isatty(libc::STDIN_FILENO) == 1 && libc::isatty(libc::STDOUT_FILENO) == 1 }
+}
+
+fn private_file(path: &Path) -> Result<bool, String> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.uid() != 0
+        || metadata.gid() != 0
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err(format!("unsafe Borg credential file: {}", path.display()));
+    }
+    Ok(true)
+}
+
+fn verify_borg(c: &Credential) -> Result<State, String> {
+    let paths = ["passphrase", "append-only-key", "maintenance-key"];
+    let mut present = 0;
+    for file in paths {
+        if private_file(&c.state_dir.join(file))? {
+            present += 1;
+        }
+    }
+    if present == 0 {
+        return Ok(State::Missing);
+    }
+    if present != paths.len() {
+        return Ok(State::Invalid("incomplete Borg recovery set".into()));
+    }
+    let value = fs::read_to_string(c.state_dir.join("passphrase")).map_err(|e| e.to_string())?;
+    if value.is_empty()
+        || value.len() > 4097
+        || !value.ends_with('\n')
+        || value[..value.len() - 1].contains('\n')
+        || value[..value.len() - 1].contains('\r')
+    {
+        return Ok(State::Invalid("invalid Borg passphrase".into()));
+    }
+    for file in ["append-only-key", "maintenance-key"] {
+        let path = c.state_dir.join(file);
+        let public = c.state_dir.join(format!("{file}.pub"));
+        let public_metadata = fs::symlink_metadata(&public).map_err(|e| e.to_string())?;
+        if !public_metadata.is_file()
+            || public_metadata.file_type().is_symlink()
+            || public_metadata.uid() != 0
+            || public_metadata.gid() != 0
+            || public_metadata.permissions().mode() & 0o022 != 0
+        {
+            return Ok(State::Invalid(
+                "Borg public key is missing or unsafe".into(),
+            ));
+        }
+        let actual = output({
+            let mut cmd = Command::new(&c.binary);
+            cmd.args(["-y", "-f"]).arg(&path);
+            cmd
+        })?;
+        if !actual.status.success()
+            || actual
+                .stdout
+                .split(|b| *b == b' ')
+                .take(2)
+                .collect::<Vec<_>>()
+                != fs::read(&public)
+                    .map_err(|e| e.to_string())?
+                    .split(|b| *b == b' ')
+                    .take(2)
+                    .collect::<Vec<_>>()
+        {
+            return Ok(State::Invalid("Borg private/public key mismatch".into()));
+        }
+    }
+    Ok(State::Ready)
+}
+
+fn enroll_borg(c: &Credential) -> Result<(), String> {
+    for file in [
+        "passphrase",
+        "append-only-key",
+        "append-only-key.pub",
+        "maintenance-key",
+        "maintenance-key.pub",
+    ] {
+        if fs::symlink_metadata(c.state_dir.join(file)).is_ok() {
+            return Err("Borg files already exist; inspect them before retrying".into());
+        }
+    }
+    print!("Borg repository: [n]ew or [e]xisting? ");
+    std::io::stdout().flush().map_err(|e| e.to_string())?;
+    let mut choice = String::new();
+    std::io::stdin()
+        .read_line(&mut choice)
+        .map_err(|e| e.to_string())?;
+    let secret = match choice.trim() {
+        "n" | "new" => {
+            let mut random = [0u8; 48];
+            File::open("/dev/urandom")
+                .and_then(|mut file| file.read_exact(&mut random))
+                .map_err(|e| e.to_string())?;
+            random
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        }
+        "e" | "existing" => read_secret_tty("Existing Borg passphrase: ")?,
+        _ => return Err("choose n or e; no Borg files were written".into()),
+    };
+    if secret.is_empty() || secret.len() > 4096 || secret.contains(['\n', '\r']) {
+        return Err("invalid Borg passphrase length or line break".into());
+    }
+    write_borg(c, &secret)
+}
+
+fn write_borg(c: &Credential, secret: &str) -> Result<(), String> {
+    if secret.is_empty() || secret.len() > 4096 || secret.contains(['\n', '\r']) {
+        return Err("invalid Borg passphrase".into());
+    }
+    for file in [
+        "passphrase",
+        "append-only-key",
+        "append-only-key.pub",
+        "maintenance-key",
+        "maintenance-key.pub",
+    ] {
+        if fs::symlink_metadata(c.state_dir.join(file)).is_ok() {
+            return Err("Borg files already exist; inspect them before retrying".into());
+        }
+    }
+    let passphrase = c.state_dir.join("passphrase");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&passphrase)
+        .map_err(|e| e.to_string())?;
+    writeln!(file, "{secret}").map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    for role in ["append-only", "maintenance"] {
+        let path = c.state_dir.join(format!("{role}-key"));
+        let result = Command::new(&c.binary)
+            .args([
+                "-q",
+                "-t",
+                "ed25519",
+                "-N",
+                "",
+                "-C",
+                &format!("{}-borg-{role}", c.name),
+                "-f",
+            ])
+            .arg(&path)
+            .stdin(Stdio::null())
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !result.success() {
+            return Err(format!(
+                "Borg {role} SSH key generation failed; inspect partial files"
+            ));
+        }
+    }
+    File::open(&c.state_dir)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| e.to_string())?;
+    println!(
+        "Borg credential files generated. Register these public keys with the repository provider:"
+    );
+    for role in ["append-only", "maintenance"] {
+        let public = fs::read_to_string(c.state_dir.join(format!("{role}-key.pub")))
+            .map_err(|e| e.to_string())?;
+        println!("{role}: {}", public.trim_end());
+    }
+    println!("Run service-enroll recovery {} in a private terminal to copy the passphrase and private keys to 1Password.", c.name);
+    Ok(())
+}
+
+fn read_secret_tty(prompt: &str) -> Result<String, String> {
+    let mut tty = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .map_err(|e| e.to_string())?;
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&tty);
+    let mut old = unsafe { std::mem::zeroed::<libc::termios>() };
+    if unsafe { libc::tcgetattr(fd, &mut old) } != 0 {
+        return Err("cannot read terminal settings".into());
+    }
+    let mut hidden = old;
+    hidden.c_lflag &= !libc::ECHO;
+    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &hidden) } != 0 {
+        return Err("cannot hide terminal input".into());
+    }
+    struct Restore(i32, libc::termios);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            unsafe {
+                libc::tcsetattr(self.0, libc::TCSANOW, &self.1);
+            }
+        }
+    }
+    let restore = Restore(fd, old);
+    tty.write_all(prompt.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let mut value = Vec::new();
+    loop {
+        let mut byte = [0];
+        tty.read_exact(&mut byte).map_err(|e| e.to_string())?;
+        if byte[0] == b'\n' {
+            break;
+        }
+        if value.len() >= 4096 {
+            return Err("passphrase too long".into());
+        }
+        value.push(byte[0]);
+    }
+    drop(restore);
+    println!();
+    String::from_utf8(value).map_err(|_| "passphrase must be UTF-8".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn borg_generation_is_private_and_refuses_replacement() {
+        let path = std::env::temp_dir().join(format!(
+            "borg-enroll-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&path).unwrap();
+        let mut c = incus_manifest().credentials.remove(0);
+        c.kind = Kind::Borg;
+        c.name = "borg".into();
+        c.binary = "ssh-keygen".into();
+        c.state_dir = path.clone();
+        write_borg(&c, "existing-repository-passphrase").unwrap();
+        assert_eq!(
+            fs::read_to_string(path.join("passphrase")).unwrap().trim(),
+            "existing-repository-passphrase"
+        );
+        for file in ["passphrase", "append-only-key", "maintenance-key"] {
+            assert_eq!(
+                fs::metadata(path.join(file)).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert!(write_borg(&c, "new-passphrase").is_err());
+        fs::remove_dir_all(path).unwrap();
+    }
 
     fn incus_manifest() -> Manifest {
         Manifest {

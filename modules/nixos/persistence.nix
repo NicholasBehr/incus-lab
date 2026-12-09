@@ -13,6 +13,10 @@
         directory = "/var/lib/incus-backup";
         mode = "0700";
       }
+      {
+        directory = "/var/lib/incus-backup-credentials";
+        mode = "0700";
+      }
     ];
   };
 }

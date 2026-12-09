@@ -22,6 +22,7 @@ let
             "codex"
             "github"
             "incus-test"
+            "borg"
           ];
         };
         binary = lib.mkOption {

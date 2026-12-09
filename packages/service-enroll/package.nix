@@ -1,4 +1,8 @@
-{ lib, rustPlatform }:
+{
+  lib,
+  rustPlatform,
+  openssh,
+}:
 rustPlatform.buildRustPackage {
   pname = "service-enroll";
   version = "0.1.0";
@@ -11,4 +15,5 @@ rustPlatform.buildRustPackage {
     ];
   };
   cargoLock.lockFile = ./Cargo.lock;
+  nativeCheckInputs = [ openssh ];
 }

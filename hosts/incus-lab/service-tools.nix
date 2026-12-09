@@ -9,6 +9,12 @@
     instanceType = "host";
     service = config.networking.hostName;
     credentials = {
+      borg = {
+        kind = "borg";
+        binary = "${pkgs.openssh}/bin/ssh-keygen";
+        home = "/root";
+        stateDir = "/var/lib/incus-backup-credentials";
+      };
       github = {
         kind = "github";
         binary = "${pkgs.gh}/bin/gh";
