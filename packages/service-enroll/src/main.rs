@@ -299,7 +299,7 @@ fn run() -> Result<(), String> {
             }
             if matches!(credential.kind, Kind::IncusTest) {
                 println!(
-                    "On the Incus host, generate a one-time test-only trust token:\n  sudo incus --force-local config trust add {}-agent --restricted --projects test\nEnter that token only at the prompt below.",
+                    "On the Incus host, generate a one-time test-only trust token:\n  sudo incus --force-local config trust add {} --restricted --projects test\nEnter that token only at the prompt below.",
                     manifest.service
                 );
             }
