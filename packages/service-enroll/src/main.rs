@@ -267,6 +267,28 @@ fn run() -> Result<(), String> {
         }
         let mut state = verify(credential)?;
         if action == "enroll"
+            && matches!(credential.kind, Kind::Tailscale)
+            && matches!(state, State::Invalid(_))
+        {
+            if !terminal() {
+                return Err("Tailscale replacement requires an interactive terminal".into());
+            }
+            if let State::Invalid(reason) = &state {
+                println!("{reason}");
+            }
+            if prompt("If this device identity was revoked, resolve any name conflict first, then type replace to log it out and enroll a new identity: ")?
+                != "replace"
+            {
+                return Err("existing Tailscale identity kept; resolve the mismatch before retrying".into());
+            }
+            let mut logout = command(credential);
+            logout.arg("logout");
+            if !logout.status().map_err(|e| e.to_string())?.success() {
+                return Err("Tailscale logout failed; existing identity was not replaced".into());
+            }
+            state = State::Missing;
+        }
+        if action == "enroll"
             && (matches!(state, State::Missing) || matches!(credential.kind, Kind::Borg))
         {
             if !terminal() {
@@ -783,18 +805,26 @@ fn tailscale_state(json: &serde_json::Value, c: &Credential) -> State {
     if json["BackendState"] == "NeedsLogin" {
         return State::Missing;
     }
+    let backend = json["BackendState"].as_str().unwrap_or("unknown");
+    if backend != "Running" || json["Self"]["Online"] != true {
+        return State::Invalid(format!(
+            "Tailscale is offline (state {backend}); check connectivity or re-enroll a revoked device"
+        ));
+    }
     let dns_name = json["Self"]["DNSName"].as_str().unwrap_or_default();
+    if !dns_name.starts_with(&format!("{}.", c.hostname)) {
+        return State::Invalid(format!(
+            "Tailscale DNS name {dns_name} does not match {}; resolve the name conflict before replacing this identity",
+            c.hostname
+        ));
+    }
     let has_tag = json["Self"]["Tags"]
         .as_array()
         .is_some_and(|tags| tags.iter().any(|tag| tag.as_str() == Some(c.tag.as_str())));
-    if json["BackendState"] == "Running"
-        && json["Self"]["Online"] == true
-        && dns_name.starts_with(&format!("{}.", c.hostname))
-        && has_tag
-    {
+    if has_tag {
         State::Ready
     } else {
-        State::Invalid("Tailscale identity, tag, or connectivity is incorrect".into())
+        State::Invalid(format!("Tailscale identity lacks required tag {}", c.tag))
     }
 }
 
@@ -1423,8 +1453,20 @@ mod tests {
         ));
         let mut ready = serde_json::json!({"BackendState":"Running","Self":{"Online":true,"DNSName":"host.example.ts.net.","Tags":["tag:incus-host"]}});
         assert!(matches!(tailscale_state(&ready, &c), State::Ready));
+        ready["Self"]["DNSName"] = serde_json::json!("host-1.example.ts.net.");
+        assert!(
+            matches!(tailscale_state(&ready, &c), State::Invalid(reason) if reason.contains("name conflict"))
+        );
+        ready["Self"]["DNSName"] = serde_json::json!("host.example.ts.net.");
+        ready["Self"]["Online"] = serde_json::json!(false);
+        assert!(
+            matches!(tailscale_state(&ready, &c), State::Invalid(reason) if reason.contains("offline"))
+        );
+        ready["Self"]["Online"] = serde_json::json!(true);
         ready["Self"]["Tags"] = serde_json::json!(["tag:t3"]);
-        assert!(matches!(tailscale_state(&ready, &c), State::Invalid(_)));
+        assert!(
+            matches!(tailscale_state(&ready, &c), State::Invalid(reason) if reason.contains("required tag"))
+        );
     }
 
     #[test]
