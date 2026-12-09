@@ -237,23 +237,12 @@ fn run() -> Result<(), String> {
             let repository = repository
                 .as_deref()
                 .ok_or("recovery requires an SSH repository URL")?;
-            let (id, mode, export, version, known_hosts) = borg_recovery(credential, repository)?;
+            let (id, mode, export, version) = borg_recovery(credential, repository)?;
             println!("Repository: {repository}\nRepository ID: {id}\nEncryption: {mode}\nBorg: {version}");
             println!("----- Borg key export -----\n{export}----- end Borg key export -----");
-            println!(
-                "----- pinned SSH host key -----\n{known_hosts}----- end pinned SSH host key -----"
-            );
-            for role in ["append-only", "maintenance"] {
-                let public =
-                    fs::read_to_string(credential.state_dir.join(format!("{role}-key.pub")))
-                        .map_err(|e| e.to_string())?;
-                println!("{role} public SSH key: {}", public.trim_end());
-            }
-            for file in ["passphrase", "append-only-key", "maintenance-key"] {
-                let value = fs::read_to_string(credential.state_dir.join(file))
-                    .map_err(|e| e.to_string())?;
-                println!("----- {file} -----\n{value}----- end {file} -----");
-            }
+            let value = fs::read_to_string(credential.state_dir.join("passphrase"))
+                .map_err(|e| e.to_string())?;
+            println!("----- passphrase -----\n{value}----- end passphrase -----");
             println!("Save this complete record in 1Password. Confirm it by a separate recovery rehearsal.");
             continue;
         }
@@ -821,7 +810,7 @@ fn terminal() -> bool {
 fn borg_recovery(
     c: &Credential,
     repository: &str,
-) -> Result<(String, String, String, String, String), String> {
+) -> Result<(String, String, String, String), String> {
     if !repository.starts_with("ssh://")
         || repository
             .bytes()
@@ -882,7 +871,7 @@ fn borg_recovery(
     if !export.starts_with("BORG_KEY ") {
         return Err("Borg key export was empty or invalid".into());
     }
-    Ok((id.into(), mode.into(), export, version, known_hosts))
+    Ok((id.into(), mode.into(), export, version))
 }
 
 fn private_file(path: &Path) -> Result<bool, String> {
@@ -1058,7 +1047,7 @@ fn write_borg(c: &Credential, secret: &str) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         println!("{role}: {}", public.trim_end());
     }
-    println!("Run service-enroll recovery {} in a private terminal to copy the passphrase and private keys to 1Password.", c.name);
+    println!("Once the repository exists, run service-enroll recovery {} SSH_REPOSITORY_URL in a private terminal to copy its passphrase and Borg key export to 1Password.", c.name);
     Ok(())
 }
 

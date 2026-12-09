@@ -48,9 +48,12 @@ provider. Grant the append-only key upload access and the maintenance key the
 separate retention/recovery access required by your repository. Use
 `sudo service-enroll recovery borg 'ssh://USER@HOST/./REPO'` in a private terminal
 after the repository is initialized and its SSH host key is pinned. It queries
-the live repository and displays its ID, encryption mode, Borg version, encrypted
-key export, pinned host key, passphrase, and both private SSH keys. Save that
-complete record in 1Password. Verify the saved copy by a separate restore rehearsal.
+the live repository and displays its URL, ID, encryption mode, Borg version,
+encrypted key export and passphrase. Save that repository recovery record in
+1Password. The SSH keys are replaceable through the BorgBase account, and the
+provider's published SSH host key can be verified and pinned again on a new host.
+Retain independent access to the BorgBase account and verify the 1Password copy
+by a separate restore rehearsal.
 The CLI does not contact or write to 1Password and cannot attest that a copy was
 saved. Do not run the recovery display in a recorded terminal session.
 
