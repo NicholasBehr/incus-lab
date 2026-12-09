@@ -38,6 +38,11 @@ Codex can read T3 control state through its normal mapped path. Docker execution
 is out of scope. Do not treat this service as isolation between mutually
 untrusted agents, repositories or credentials.
 
+The service shows T3 its own cgroup I/O pressure at `/proc/pressure/io`. This
+avoids a false overload warning from unrelated idle host VM threads while still
+counting T3 and Codex I/O stalls. Check the T3 UI after a root rotation; the
+bind must succeed for `t3code.service` to start.
+
 ## Enrollment and health
 
 After [provisioning](deployment.md), open its host-local console (replace `t3-work` with your instance name):
