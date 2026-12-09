@@ -8,8 +8,7 @@ non-production project. Agents use only the outer `test` project; the unattended
 runner uses the host's local Incus socket and ZFS tools.
 
 The production configuration keeps backup disabled. Consult the
-[acceptance ledger](backup-acceptance.md) for executed tests and outstanding
-release gates; enabling production and supplying real credentials are operator
+[backup regression guide](backup-testing.md) for disposable validation; enabling production and supplying real credentials are operator
 steps. No real production service or repository is used by the tests.
 
 ## Configuration

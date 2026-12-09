@@ -56,10 +56,7 @@ capture=/root/incus-lab/packages/incus-backup/target/debug/examples/capture-host
 
 Setup refuses existing instances or credentials. It creates `hostlab-app` and
 `hostlab-db` with fast/bulk volumes, `hostlab-stopped` with fast/fast volumes,
-and `borg-server` in nested test at `10.78.0.3`. The `hostlab-db` base fixture is
-an ordinary container; database recovery is exercised by the full-restore
-SQLite probe. The separate PostgreSQL experiment recorded below installed a
-real PostgreSQL cluster explicitly. Setup pins the server key by reading it
+and `borg-server` in nested test at `10.78.0.3`. Setup pins the server key by reading it
 through Incus, generates disposable SSH keys, forces append-only access for the
 backup key and normal restricted Borg access for maintenance, and initializes
 an encrypted repository. No 1Password or production secrets are needed.
@@ -81,7 +78,6 @@ bash tests/hostlab-upload-interruption.sh
 bash tests/hostlab-commit-interruption.sh "$capture" packages/incus-backup/target/debug/examples/interrupt-archive-hostlab
 bash tests/hostlab-full-restore.sh container "$cimage" tests/guest-storage-probe.py
 bash tests/hostlab-full-restore.sh virtual-machine "$vimage" tests/guest-storage-probe.py
-bash tests/hostlab-dedup.sh
 bash tests/hostlab-timers.sh
 bash tests/hostlab-reboot.sh prepare "$capture"
 ```
@@ -113,8 +109,7 @@ that logical archive deletion is impossible.
 ## Built reference images
 
 Build `reference-container-image`, `reference-container-metadata`,
-`reference-vm-image` and `reference-vm-metadata` from the flake, or dispatch CI
-with `stage_service_images=true` and download both artifacts. Verify their
+`reference-vm-image` and `reference-vm-metadata` from the flake, or run **Build guest** on `main` once for each reference guest. Verify their
 `SHA256SUMS`, retain `source-revision.txt` and `flake.lock`, then import into the
 nested test project:
 
@@ -134,19 +129,13 @@ These images use test identities and are examples, not production services.
 Production uses the same pinned-artifact promotion procedure with a separately
 declared service image; agents never need production read credentials.
 
-## Evidence and cleanup
+## Cleanup and scope
 
-The [acceptance ledger](backup-acceptance.md) distinguishes executed tests from
-outstanding gates. Earlier manual tests also restored PostgreSQL 17: row `A`
-was captured on bulk, the original advanced to `B`, and a fresh container
-restored on fast returned `A` while the original still returned `B`. This was
-a clean-shutdown database restore, not an online database snapshot.
+The synthetic container and VirtioFS VM recovery, lifecycle interruption and
+built-reference-image tests passed in the nested lab on 2026-12-07. This is
+historical evidence, not certification of future revisions. Run the relevant
+suite after storage, lifecycle or backup changes. Tailscale identities and
+workload migrations need separate disposable acceptance.
 
-All fixture names and credentials are synthetic. Failed journals intentionally
-remain for inspection, and abandoned partial snapshots require an explicit
-cleanup decision. To discard the entire lab after collecting evidence, delete
-only its outer test VM:
-
-```sh
-incus delete "lab-test:$hostlab" --force --project test
-```
+Failed journals remain for inspection. Export needed logs, then delete only
+the task-owned outer test VM to discard the lab and its synthetic credentials.

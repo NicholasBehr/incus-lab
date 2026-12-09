@@ -1,0 +1,86 @@
+# T3 Code
+
+T3 has one guest definition and one image for every instance. Choose the Incus
+name at deployment (for example `t3-work` or `t3-personal`) and set
+`user.service.project` to its actual `prod` or `test` project. The guest reads
+that setting and its Incus metadata hostname on startup. Both OS and Tailscale
+use the instance name; every instance advertises `tag:t3`. Missing metadata,
+invalid names/projects and mismatched volume markers prevent service startup.
+
+The pinned packages are in `guests/t3code/`: T3 CLI
+0.1.15 and Codex 0.159.1. Both use complete upstream release archives; there is no
+Electron removal patch. Git, GitHub CLI and Incus CLI are included. Upgrade the
+pins together after checking provider compatibility and running the regression
+and disposable UI checks described in [tests](../tests/README.md).
+
+## State and access
+
+The `t3code` account has stable UID/GID 33773. Its home is `/var/lib/t3code`.
+Each exclusive `fast/NAME-persist` volume backs these paths:
+
+- `.t3/userdata`: database, sessions, settings and attachments.
+- `.t3/worktrees` and `projects`: workspaces, uncommitted changes and unpushed work.
+- `.codex`, `.config/gh` and `.config/incus`: provider-managed mutable state.
+- `/var/lib/tailscale`: root-owned network identity.
+
+Caches and the rest of the home are disposable. Skills live in
+`guests/t3code/skills/<name>/SKILL.md`, are registered in `t3codeSkills` in the
+flake, and appear at `~/.agents/skills/<name>` through root-managed links. Root
+rotation replaces modified skills and removes retired ones. Never copy skills
+into persistence.
+
+T3 listens on `127.0.0.1:3773`. The root-owned `t3code-serve` unit configures
+Tailscale HTTPS on port 443, with retries after network startup. The guest uses
+`tag:t3`, Tailscale DNS and no SSH. T3 cannot access the raw `/persist` tree,
+Tailscale state or its control socket. It can write only the declared state and
+cache paths. There is no separate execution sandbox around the T3 account:
+Codex can read T3 control state through its normal mapped path. Docker execution
+is out of scope. Do not treat this service as isolation between mutually
+untrusted agents, repositories or credentials.
+
+## Enrollment and health
+
+After [provisioning](deployment.md), open the guest console using the deployment variables:
+
+```sh
+incus exec "$remote:$name" --project "$project" -- /run/current-system/sw/bin/bash -l
+service-enroll list
+service-enroll enroll tailscale
+service-enroll enroll codex
+service-enroll enroll github
+service-enroll enroll incus-test
+service-enroll status
+systemctl show incus-guest-persistence -p Result
+systemctl is-active t3code tailscaled t3code-tailscale-resume t3code-serve
+curl --fail http://127.0.0.1:3773/
+tailscale serve status
+```
+
+Enter tokens only at interactive provider prompts. On the Incus host, create the
+agent enrollment token with `incus config trust add t3code-agent --restricted
+--projects test`; never give it host administration or a production certificate.
+Tailscale reachability to the Incus host does not grant host or project authority.
+Use T3's installed CLI help for its current pairing procedure; keep its own
+session authentication enabled. Verify browser pairing and a Codex file edit
+through the tailnet URL after every package upgrade.
+
+## Tested limits
+
+Disposable testing on 2026-12-08 verified root rotation, identity and workspace
+retention, tailnet HTTPS, synthetic authentication/revocation and WebSocket access,
+and a Codex file edit through T3. Codex required `security.nesting=true` on the
+test container. Production provisioning must explicitly accept that setting;
+keep `security.privileged=false`.
+
+Filesystem probes denied raw backing-path/Tailscale access and mount namespace
+entry, but confirmed the shared-account control-state access described above.
+No container-to-host exploit test proves an escape boundary. A local encrypted
+Borg restore recovered the T3 databases and workspace; container UID translation
+was necessary when populating a fresh volume (see [restore](restore.md)).
+
+The enrollment CLI verified existing disposable Tailscale, Codex and test-only
+Incus credentials after root rotation. First-time interactive enrollment through
+that CLI remains to be exercised for all providers. GitHub authentication was not
+tested with a disposable GitHub account. These are release acceptance gaps, not
+checks implicitly satisfied by building an artifact. No production deployment
+has been performed.

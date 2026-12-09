@@ -1,0 +1,54 @@
+{
+  lib,
+  guest,
+}:
+let
+  check =
+    guest.config.services.incusGuestPersistence.identityFromIncus
+    && guest.config.services.incusGuestPersistence.project == null
+    && guest.config.services.incusGuestPersistence.name == null
+    && guest.config.networking.hostName == ""
+    && guest.config.services.serviceEnrollment.credentials.tailscale.tag == "tag:t3"
+    && guest.config.services.incusGuestPersistence.instanceType == "container"
+    && guest.config.services.serviceEnrollment.enable
+    && guest.config.services.serviceEnrollment.project == null
+    && guest.config.services.serviceEnrollment.service == null
+    &&
+      builtins.attrNames guest.config.services.serviceEnrollment.credentials == [
+        "codex"
+        "github"
+        "incus-test"
+        "tailscale"
+      ]
+    &&
+      guest.config.services.incusGuestPersistence.guardedServices == [
+        "t3code"
+        "tailscaled"
+        "t3code-tailscale-resume"
+        "t3code-serve"
+      ]
+    && lib.hasInfix "--host 127.0.0.1" guest.config.systemd.services.t3code.serviceConfig.ExecStart
+    && builtins.elem guest.pkgs.gh guest.config.systemd.services.t3code.path
+    && builtins.elem guest.pkgs.incus guest.config.systemd.services.t3code.path
+    && builtins.elem guest.pkgs.incus guest.config.environment.systemPackages
+    && builtins.any (
+      package: (package.pname or "") == "codex-t3code" && lib.versionAtLeast package.version "0.159.0"
+    ) guest.config.systemd.services.t3code.path
+    && guest.config.systemd.services.t3code-serve.wants == [ "t3code-tailscale-resume.service" ]
+    && lib.hasInfix "tailscale serve reset" guest.config.systemd.services.t3code-serve.serviceConfig.ExecStartPre
+    && lib.hasInfix "tailscale serve --bg --https=443 http://127.0.0.1:3773" guest.config.systemd.services.t3code-serve.serviceConfig.ExecStart
+    && lib.hasInfix "service-enroll resume tailscale" guest.config.systemd.services.t3code-tailscale-resume.serviceConfig.ExecStart
+    &&
+      guest.config.systemd.services.t3code.serviceConfig.InaccessiblePaths == [
+        "/persist"
+        "/var/lib/tailscale"
+        "/run/tailscale"
+        "/dev/incus"
+      ]
+    && builtins.length guest.config.environment.persistence."/persist".directories == 7
+    &&
+      guest.config.environment.etc."t3code-skills/incus-test".source
+      == ../guests/t3code/skills/incus-test;
+in
+assert check;
+true

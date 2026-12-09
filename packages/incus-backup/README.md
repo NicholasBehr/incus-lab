@@ -17,9 +17,9 @@ exercise archive verification, recovery after commit, and retention. Borg 1
 must be available. Nix checks provide the pinned Borg and Rust toolchain.
 Live ZFS/Incus tests run only on the synthetic host documented in
 [backup testing](../../docs/backup-testing.md). See the
-[acceptance ledger](../../docs/backup-acceptance.md) for executed evidence.
+[backup regression guide](../../docs/backup-testing.md) for validation.
 
-The `capture-test`, `capture-hostlab`, and archive examples are restricted test
+The `capture-hostlab` and interruption examples are restricted test
 helpers. They are not production entry points. `capture-hostlab` has explicit
 fault-injection points used to test durable state transitions; the production
 binary has no environment-controlled crash hooks.

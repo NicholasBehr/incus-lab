@@ -1,0 +1,2 @@
+# NixOS modules deliberately use dotted option assignments across sections.
+disabled = ["repeated_keys"]

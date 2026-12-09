@@ -29,6 +29,19 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       backupPackage = pkgs.callPackage ./packages/incus-backup/package.nix { };
+      serviceEnrollPackage = pkgs.callPackage ./packages/service-enroll/package.nix { };
+      t3codeServer = pkgs.callPackage ./guests/t3code/package.nix { };
+      t3codeCodex = pkgs.callPackage ./guests/t3code/codex.nix { };
+      t3codeSkills = {
+        incus-test = ./guests/t3code/skills/incus-test;
+      };
+      t3code = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [
+          impermanence.nixosModules.impermanence
+          (import ./guests/t3code { skills = t3codeSkills; })
+        ];
+      };
       storageTest = nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [
@@ -68,15 +81,27 @@
     {
       nixosConfigurations = hosts // {
         backup-lab = backupLab;
+        inherit t3code;
       };
 
       lib.mkServiceDevices = import ./lib/service-devices.nix { inherit (nixpkgs) lib; };
+      lib.t3codeDevices =
+        { name, project }:
+        (import ./lib/service-devices.nix { inherit (nixpkgs) lib; }) {
+          inherit name project;
+          type = "container";
+        };
 
       formatter.${system} = pkgs.nixfmt;
       packages.${system} = {
         disko = disko.packages.${system}.disko;
         inherit (pkgs) sbctl;
         incus-backup = backupPackage;
+        service-enroll = serviceEnrollPackage;
+        t3code-server = t3codeServer;
+        t3code-codex = t3codeCodex;
+        t3code-container-image = t3code.config.system.build.tarball;
+        t3code-container-metadata = t3code.config.system.build.metadata;
         reference-container-image = referenceContainer.config.system.build.tarball;
         reference-container-metadata = referenceContainer.config.system.build.metadata;
         reference-vm-image = referenceVm.config.system.build.qemuImage;
@@ -115,6 +140,15 @@
 
       checks.${system} = {
         incus-backup = backupPackage;
+        service-enroll = serviceEnrollPackage;
+        t3code-server = t3codeServer;
+        t3code-codex = t3codeCodex;
+        t3code-guest =
+          assert import ./tests/t3code-guest.nix {
+            inherit (nixpkgs) lib;
+            guest = t3code;
+          };
+          pkgs.runCommand "t3code-guest" { } "touch $out";
         incus-backup-plan = pkgs.runCommand "incus-backup-plan" { nativeBuildInputs = [ pkgs.jq ]; } ''
           bash ${./tests/incus-backup-plan.sh} ${backupPackage}/bin/incus-backup
           touch "$out"
@@ -130,9 +164,15 @@
             ''
               cd ${./packages/incus-backup}
               cargo fmt --check
+              cd ${./packages/service-enroll}
+              cargo fmt --check
               touch "$out"
             '';
         rust-clippy = backupPackage.overrideAttrs (old: {
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.clippy ];
+          preBuild = "cargo clippy --all-targets --locked --offline -- -D warnings";
+        });
+        service-enroll-clippy = serviceEnrollPackage.overrideAttrs (old: {
           nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.clippy ];
           preBuild = "cargo clippy --all-targets --locked --offline -- -D warnings";
         });
@@ -172,7 +212,7 @@
           touch "$out"
         '';
         statix = pkgs.runCommand "nix-static-analysis" { nativeBuildInputs = [ pkgs.statix ]; } ''
-          statix check ${self}
+          statix check --config ${self}/statix.toml ${self}
           touch "$out"
         '';
         shellcheck = pkgs.runCommand "shell-analysis" { nativeBuildInputs = [ pkgs.shellcheck ]; } ''
