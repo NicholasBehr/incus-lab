@@ -8,7 +8,9 @@ let
     && guest.config.services.incusGuestPersistence.project == null
     && guest.config.services.incusGuestPersistence.name == null
     && guest.config.networking.hostName == ""
-    && builtins.all (feature: builtins.elem feature guest.config.nix.settings.experimental-features) [
+    && builtins.all (
+      feature: builtins.elem feature guest.config.nix.settings.experimental-features
+    ) [
       "nix-command"
       "flakes"
     ]
@@ -62,7 +64,9 @@ let
     &&
       guest.config.environment.etc."t3code-skills/project-bootstrap".source
       == ../guests/t3code/skills/project-bootstrap
-    && builtins.all (package: builtins.elem package guest.config.environment.systemPackages) [
+    && builtins.all (
+      package: builtins.elem package guest.config.environment.systemPackages
+    ) [
       guest.pkgs.cargo
       guest.pkgs.rustc
       guest.pkgs.rustfmt
