@@ -13,6 +13,30 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const PROJECT: &str = "prod";
 
+fn parse_repository_credential(value: &str) -> Result<String, String> {
+    if !value.starts_with("ssh://")
+        || !value.ends_with('\n')
+        || value[..value.len() - 1]
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return Err("invalid Borg repository credential".into());
+    }
+    Ok(value[..value.len() - 1].into())
+}
+
+fn borg_repository() -> Result<String, String> {
+    if let Ok(path) = std::env::var("BORG_REPO_FILE") {
+        if std::env::var_os("BORG_REPO").is_some() {
+            return Err("set only one of BORG_REPO_FILE or BORG_REPO".into());
+        }
+        let value = fs::read_to_string(path)
+            .map_err(|e| format!("read Borg repository credential: {e}"))?;
+        return parse_repository_credential(&value);
+    }
+    std::env::var("BORG_REPO").map_err(|_| "BORG_REPO or BORG_REPO_FILE is required".into())
+}
+
 fn capacity_ok(total: u64, used: u64, minimum: u64) -> bool {
     total > 0 && used <= total && total - used >= minimum && total - used >= total / 10
 }
@@ -408,7 +432,7 @@ fn run_backup(only: Option<&str>) -> Result<(), String> {
         }
     }
     let mut failures = Vec::new();
-    let repository = std::env::var("BORG_REPO").map_err(|_| "BORG_REPO is required")?;
+    let repository = borg_repository()?;
     let borg = BorgClient::new(&repository)?;
     borg.preflight()?;
     let host = Command::new("hostname")
@@ -526,7 +550,7 @@ fn run_backup(only: Option<&str>) -> Result<(), String> {
 }
 
 fn verify_backup() -> Result<(), String> {
-    let repository = std::env::var("BORG_REPO").map_err(|_| "BORG_REPO is required")?;
+    let repository = borg_repository()?;
     let borg = BorgClient::new(&repository)?;
     let _store = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))?;
     borg.verify_data()?;
@@ -535,7 +559,7 @@ fn verify_backup() -> Result<(), String> {
 }
 
 fn maintenance(action: &str) -> Result<(), String> {
-    let repository = std::env::var("BORG_REPO").map_err(|_| "BORG_REPO is required")?;
+    let repository = borg_repository()?;
     let borg = BorgClient::new(&repository)?;
     let store = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))?;
     store.require_no_lifecycle()?;
@@ -773,6 +797,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repository_credential_is_single_line_ssh_url() {
+        assert_eq!(
+            parse_repository_credential("ssh://backup@backup.example.test/./repo\n").unwrap(),
+            "ssh://backup@backup.example.test/./repo"
+        );
+        for value in [
+            "ssh://backup@backup.example.test/./repo",
+            "ssh://backup@backup.example.test/./repo\nextra\n",
+            "ssh://backup@backup.example.test/./repo\r\n",
+            "file:///tmp/repo\n",
+        ] {
+            assert!(parse_repository_credential(value).is_err());
+        }
+    }
 
     #[test]
     fn capacity_rejects_exhaustion_and_invalid_accounting() {
