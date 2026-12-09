@@ -97,7 +97,8 @@ Test the target policy in the Tailscale editor before saving it. SSH check mode
 requires reauthentication; sudo separately needs the local administrator
 password.
 
-Enroll interactively, assign the tag and check node key expiry explicitly.
+On the installed host, run `sudo service-enroll enroll tailscale` to enroll
+interactively with `tag:incus-host`, then check node key expiry explicitly.
 Adding a tag after enrollment does not necessarily disable expiry. Persisted
 Tailscale state avoids repeated enrollment. Future automated installs can use a
 short-lived single-use tagged auth key supplied as a runtime secret, never in

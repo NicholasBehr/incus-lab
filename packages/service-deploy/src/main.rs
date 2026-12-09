@@ -1,0 +1,935 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    repository: String,
+    checkout: PathBuf,
+    fetch_user: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Spec {
+    schema: u32,
+    instance_type: String,
+    profile: String,
+    root_size: String,
+    persist_size: String,
+    nesting: bool,
+    cpu: String,
+    memory: String,
+    health: Vec<Vec<String>>,
+}
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct BackupSource {
+    uuid: String,
+    generation: String,
+    image: String,
+    revision: String,
+}
+impl BackupSource {
+    fn read(instance: &Value) -> Result<Self> {
+        let config = &instance["config"];
+        let required = |key: &str| -> Result<String> {
+            Ok(config[key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("missing current root identity")?
+                .into())
+        };
+        Ok(Self {
+            uuid: required("volatile.uuid")?,
+            generation: required("volatile.uuid.generation")?,
+            image: required("volatile.base_image")?,
+            revision: required("user.service.revision")?,
+        })
+    }
+}
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Result<Self> {
+        let path = PathBuf::from(format!(
+            "/var/tmp/service-deploy-{}-{}",
+            std::process::id(),
+            stamp()?
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn stamp() -> Result<u128> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())
+}
+fn require(ok: bool, message: &str) -> Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(message.into())
+    }
+}
+fn name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 63
+        && s.as_bytes()[0].is_ascii_lowercase()
+        && s.as_bytes()[s.len() - 1].is_ascii_alphanumeric()
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+fn hex(s: &str, lengths: &[usize]) -> bool {
+    lengths.contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn cmd(program: &str) -> Command {
+    let mut c = Command::new(program);
+    c.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", "/root")
+        .env("LC_ALL", "C")
+        .current_dir("/")
+        .stdin(Stdio::null());
+    c
+}
+fn output(c: &mut Command) -> Result<Vec<u8>> {
+    let out = c.output()?;
+    require(
+        out.status.success(),
+        &format!(
+            "{} failed: {}",
+            c.get_program().to_string_lossy(),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )?;
+    Ok(out.stdout)
+}
+fn execute(c: &mut Command) -> Result<()> {
+    require(
+        c.status()?.success(),
+        &format!(
+            "{} failed; inspect service state before retrying",
+            c.get_program().to_string_lossy()
+        ),
+    )
+}
+fn json_output(c: &mut Command) -> Result<Value> {
+    Ok(serde_json::from_slice(&output(c)?)?)
+}
+fn incus(project: &str) -> Command {
+    let mut c = cmd("incus");
+    c.args(["--force-local", "--project", project]);
+    c
+}
+fn query(project: &str, path: &str) -> Result<Value> {
+    json_output(cmd("incus").args([
+        "--force-local",
+        "query",
+        &format!(
+            "/1.0/{path}{}project={project}",
+            if path.contains('?') { "&" } else { "?" }
+        ),
+    ]))
+}
+fn as_user(config: &Config, program: &str) -> Result<Command> {
+    let user = std::ffi::CString::new(config.fetch_user.as_str())?;
+    let pw = unsafe { libc::getpwnam(user.as_ptr()) };
+    require(!pw.is_null(), "fetch account does not exist")?;
+    let (uid, gid, home) = unsafe {
+        (
+            (*pw).pw_uid,
+            (*pw).pw_gid,
+            std::ffi::CStr::from_ptr((*pw).pw_dir).to_str()?.to_owned(),
+        )
+    };
+    require(uid != 0, "GitHub/Git fetch account must be unprivileged")?;
+    let mut c = cmd(program);
+    c.env("HOME", &home)
+        .env("GH_CONFIG_DIR", format!("{home}/.config/gh"));
+    unsafe {
+        c.pre_exec(move || {
+            if libc::setgroups(0, std::ptr::null()) != 0
+                || libc::setgid(gid) != 0
+                || libc::setuid(uid) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(c)
+}
+fn gh(config: &Config, endpoint: &str) -> Result<Command> {
+    let mut c = as_user(config, "gh")?;
+    c.args([
+        "api",
+        "--hostname",
+        "github.com",
+        &format!("repos/{}/{endpoint}", config.repository),
+    ]);
+    Ok(c)
+}
+fn spec(config: &Config, kind: &str, revision: &str) -> Result<Spec> {
+    require(
+        name(kind) && hex(revision, &[40, 64]),
+        "invalid service kind or source revision",
+    )?;
+    let source = output(as_user(config, "git")?.args([
+        "-C",
+        config.checkout.to_str().ok_or("non-UTF-8 checkout")?,
+        "show",
+        &format!("{revision}:guests/{kind}/deployment.nix"),
+    ]))?;
+    let source = String::from_utf8(source)?;
+    let value = output(
+        cmd("nix-instantiate")
+            .args(["--eval", "--strict", "--json", "--restrict-eval", "--expr"])
+            .arg(source),
+    )?;
+    let spec: Spec = serde_json::from_slice(&value)?;
+    // VM/secondary-volume support must implement its complete lifecycle before enabling it here.
+    require(
+        spec.schema == 1 && spec.instance_type == "container" && name(&spec.profile),
+        "unsupported deployment schema, instance type or profile",
+    )?;
+    require(
+        !spec.health.is_empty()
+            && spec
+                .health
+                .iter()
+                .all(|argv| !argv.is_empty() && argv[0].starts_with('/')),
+        "health commands must be nonempty absolute argv arrays",
+    )?;
+    Ok(spec)
+}
+fn sha256(path: &Path) -> Result<String> {
+    let bytes = output(cmd("sha256sum").arg(path))?;
+    let text = String::from_utf8(bytes)?;
+    let hash = text.split_whitespace().next().ok_or("missing checksum")?;
+    require(hex(hash, &[64]), "invalid checksum output")?;
+    Ok(hash.into())
+}
+fn fields(text: &str) -> Result<BTreeMap<String, String>> {
+    let mut result = BTreeMap::new();
+    for line in text.lines() {
+        let (k, v) = line.split_once('=').ok_or("invalid release field")?;
+        require(
+            result.insert(k.into(), v.into()).is_none(),
+            "duplicate release field",
+        )?;
+    }
+    Ok(result)
+}
+fn archive_files(list: &str) -> Result<BTreeSet<String>> {
+    let mut entries = BTreeSet::new();
+    for file in list.lines() {
+        require(
+            [
+                "metadata.tar.gz",
+                "metadata.tar.xz",
+                "rootfs.tar.xz",
+                "source-revision.txt",
+                "flake.lock",
+                "release.txt",
+                "SHA256SUMS",
+            ]
+            .contains(&file)
+                && entries.insert(file.into()),
+            "artifact contains an unexpected or duplicate path",
+        )?;
+    }
+    require(
+        entries.len() == 6
+            && entries.contains("rootfs.tar.xz")
+            && entries.contains("SHA256SUMS")
+            && entries.contains("source-revision.txt")
+            && entries.contains("flake.lock")
+            && entries.contains("release.txt"),
+        "artifact file set is incomplete",
+    )?;
+    Ok(entries)
+}
+fn run_revision(run: &Value) -> Result<&str> {
+    require(
+        run["conclusion"] == "success"
+            && run["status"] == "completed"
+            && run["head_branch"] == "main"
+            && run["path"] == ".github/workflows/build-guest.yml"
+            && run["event"] == "workflow_dispatch",
+        "run must be a successful Build guest dispatch from main",
+    )?;
+    let rev = run["head_sha"]
+        .as_str()
+        .ok_or("run has no source revision")?;
+    require(hex(rev, &[40, 64]), "invalid source revision")?;
+    Ok(rev)
+}
+fn checksums(text: &str, expected: &BTreeSet<String>) -> Result<BTreeMap<String, String>> {
+    let mut sums = BTreeMap::new();
+    for line in text.lines() {
+        let (hash, file) = line.split_once("  ").ok_or("invalid SHA256SUMS line")?;
+        require(
+            hex(hash, &[64])
+                && file != "SHA256SUMS"
+                && expected.contains(file)
+                && sums.insert(file.into(), hash.into()).is_none(),
+            "invalid, duplicate or unexpected checksum",
+        )?;
+    }
+    require(sums.len() + 1 == expected.len(), "missing file checksums")?;
+    Ok(sums)
+}
+fn fetch(config: &Config, project: &str, kind: &str, run: &str) -> Result<()> {
+    require(
+        name(kind) && !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()),
+        "invalid kind or run ID",
+    )?;
+    let info = json_output(&mut gh(config, &format!("actions/runs/{run}"))?)?;
+    let revision = run_revision(&info)?;
+    let temp = Temp::new()?;
+    spec(config, kind, revision)?; // Exact Git definition must already be available locally.
+    let artifacts = json_output(&mut gh(
+        config,
+        &format!("actions/runs/{run}/artifacts?per_page=100"),
+    )?)?;
+    let items = artifacts["artifacts"]
+        .as_array()
+        .ok_or("missing artifacts")?;
+    require(
+        artifacts["total_count"].as_u64() == Some(items.len() as u64),
+        "artifact pagination is unsupported",
+    )?;
+    let matches: Vec<_> = items
+        .iter()
+        .filter(|a| a["name"] == format!("{kind}-{revision}") && a["expired"] == false)
+        .collect();
+    require(
+        matches.len() == 1,
+        "expected exactly one unexpired service artifact",
+    )?;
+    let artifact = matches[0];
+    let id = artifact["id"].as_u64().ok_or("invalid artifact ID")?;
+    let digest = artifact["digest"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("sha256:"))
+        .ok_or("GitHub artifact digest is missing")?;
+    require(hex(digest, &[64]), "invalid GitHub artifact digest")?;
+    let zip = temp.0.join("artifact.zip");
+    execute(gh(config, &format!("actions/artifacts/{id}/zip"))?.stdout(File::create(&zip)?))?;
+    require(
+        sha256(&zip)? == digest,
+        "download differs from GitHub artifact digest",
+    )?;
+    let files = archive_files(&String::from_utf8(output(
+        cmd("unzip").arg("-Z1").arg(&zip),
+    )?)?)?;
+    for file in &files {
+        // Extract individually to pre-opened files: never trust ZIP paths/symlinks/modes.
+        execute(
+            cmd("unzip")
+                .arg("-p")
+                .arg(&zip)
+                .arg(file)
+                .stdout(File::create(temp.0.join(file))?),
+        )?;
+    }
+    for (file, hash) in checksums(&fs::read_to_string(temp.0.join("SHA256SUMS"))?, &files)? {
+        require(
+            sha256(&temp.0.join(file))? == hash,
+            "release checksum mismatch",
+        )?;
+    }
+    require(
+        fs::read_to_string(temp.0.join("source-revision.txt"))?.trim() == revision,
+        "artifact revision differs from workflow revision",
+    )?;
+    let release = fields(&fs::read_to_string(temp.0.join("release.txt"))?)?;
+    let metadata = release.get("metadata").ok_or("missing metadata name")?;
+    require(
+        release.len() == 4
+            && release.get("guest").map(String::as_str) == Some(kind)
+            && release.get("project").map(String::as_str) == Some("runtime")
+            && release.get("payload").map(String::as_str) == Some("rootfs.tar.xz")
+            && ["metadata.tar.gz", "metadata.tar.xz"].contains(&metadata.as_str())
+            && files.contains(metadata),
+        "unsupported release declaration",
+    )?;
+    let embedded = output(
+        cmd("tar")
+            .arg("-xOf")
+            .arg(temp.0.join(metadata))
+            .arg("./service-source-revision"),
+    )?;
+    require(
+        String::from_utf8(embedded)?.trim() == revision,
+        "image metadata lacks the matching source pin",
+    )?;
+    let alias = format!("service-import-{}", stamp()?);
+    execute(
+        incus(project)
+            .args(["image", "import"])
+            .arg(temp.0.join(metadata))
+            .arg(temp.0.join("rootfs.tar.xz"))
+            .args(["--alias", &alias]),
+    )?;
+    let imported = query(project, &format!("images/aliases/{alias}"))?;
+    let fingerprint = imported["target"]
+        .as_str()
+        .ok_or("image alias has no fingerprint")?;
+    require(hex(fingerprint, &[64]), "invalid imported fingerprint")?;
+    let image = query(project, &format!("images/{fingerprint}"))?;
+    require(
+        image["type"] == "container"
+            && image["cached"] == false
+            && image["auto_update"] == false
+            && image["expires_at"] == "0001-01-01T00:00:00Z",
+        "image must be a retained, non-updating container image",
+    )?;
+    for (key, value) in [
+        ("kind", kind),
+        ("revision", revision),
+        ("repository", config.repository.as_str()),
+    ] {
+        if let Some(old) = image["properties"][format!("user.service.{key}")].as_str() {
+            require(old == value, "existing image has conflicting provenance")?;
+        }
+    }
+    execute(incus(project).args([
+        "image",
+        "set-property",
+        fingerprint,
+        &format!("user.service.kind={kind}"),
+        &format!("user.service.revision={revision}"),
+        &format!("user.service.repository={}", config.repository),
+    ]))?;
+    execute(incus(project).args(["image", "alias", "delete", &alias]))?;
+    println!("{fingerprint}");
+    Ok(()) // RAII removes downloads; Incus owns the retained image.
+}
+fn image_spec(config: &Config, project: &str, fingerprint: &str) -> Result<(Spec, String, String)> {
+    require(
+        hex(fingerprint, &[64]),
+        "use a full immutable image fingerprint",
+    )?;
+    let image = query(project, &format!("images/{fingerprint}"))?;
+    require(
+        image["fingerprint"] == fingerprint
+            && image["type"] == "container"
+            && image["cached"] == false
+            && image["auto_update"] == false
+            && image["expires_at"] == "0001-01-01T00:00:00Z"
+            && image["properties"]["user.service.repository"] == config.repository,
+        "image provenance or retention is invalid",
+    )?;
+    let kind = image["properties"]["user.service.kind"]
+        .as_str()
+        .ok_or("missing service kind")?;
+    let revision = image["properties"]["user.service.revision"]
+        .as_str()
+        .ok_or("missing source revision")?;
+    Ok((spec(config, kind, revision)?, kind.into(), revision.into()))
+}
+fn pool(project: &str) -> Result<()> {
+    require(
+        query(project, "storage-pools/fast")?["driver"] == "zfs",
+        "fast must use ZFS",
+    )
+}
+fn validate_instance(
+    instance: &Value,
+    project: &str,
+    instance_name: &str,
+    spec: &Spec,
+) -> Result<()> {
+    let config = &instance["expanded_config"];
+    require(
+        instance["name"] == instance_name
+            && instance["type"] == "container"
+            && instance["ephemeral"] == false
+            && config["user.service.project"] == project
+            && config["security.privileged"] == "false"
+            && config["security.nesting"] == if spec.nesting { "true" } else { "false" }
+            && config["security.guestapi"] == "true"
+            && config["snapshots.schedule"]
+                .as_str()
+                .unwrap_or("")
+                .is_empty(),
+        "instance violates service identity or security contract",
+    )?;
+    let settings = config.as_object().ok_or("invalid expanded config")?;
+    require(
+        !settings.keys().any(|k| {
+            k.starts_with("raw.")
+                || k.starts_with("linux.kernel_modules")
+                || k.starts_with("security.syscalls")
+                || k == "security.idmap.isolated" && config[k] == "false"
+        }),
+        "unexpected low-level instance overrides",
+    )?;
+    let devices = instance["expanded_devices"]
+        .as_object()
+        .ok_or("missing expanded devices")?;
+    require(
+        devices.len() == 3,
+        "expected only root, persistence and one network device",
+    )?;
+    let mut nic = 0;
+    for (key, d) in devices {
+        let keys: BTreeSet<_> = d
+            .as_object()
+            .ok_or("invalid device")?
+            .keys()
+            .map(String::as_str)
+            .collect();
+        match key.as_str() {
+            "root" => require(
+                d["type"] == "disk"
+                    && d["path"] == "/"
+                    && d["pool"] == "fast"
+                    && keys.is_subset(&BTreeSet::from(["type", "path", "pool", "size"])),
+                "invalid root device",
+            )?,
+            "persist" => require(
+                d["type"] == "disk"
+                    && d["path"] == "/persist"
+                    && d["pool"] == "fast"
+                    && d["source"] == format!("{instance_name}-persist")
+                    && keys == BTreeSet::from(["type", "path", "pool", "source"]),
+                "invalid persistence device",
+            )?,
+            _ => {
+                require(
+                    d["type"] == "nic"
+                        && d["network"].as_str().is_some_and(name)
+                        && keys.is_subset(&BTreeSet::from([
+                            "type",
+                            "name",
+                            "network",
+                            "security.ipv4_filtering",
+                            "security.ipv6_filtering",
+                        ])),
+                    "unexpected device or host exposure",
+                )?;
+                nic += 1;
+            }
+        }
+    }
+    require(
+        nic == 1 && devices.contains_key("root") && devices.contains_key("persist"),
+        "missing canonical devices",
+    )
+}
+fn instance(project: &str, name: &str, spec: &Spec) -> Result<Value> {
+    let value = query(project, &format!("instances/{name}"))?;
+    validate_instance(&value, project, name, spec)?;
+    let volume = query(
+        project,
+        &format!("storage-pools/fast/volumes/custom/{name}-persist"),
+    )?;
+    require(
+        volume["content_type"] == "filesystem"
+            && volume["config"]["zfs.block_mode"]
+                .as_str()
+                .unwrap_or("false")
+                == "false"
+            && volume["used_by"] == json!([format!("/1.0/instances/{name}?project={project}")]),
+        "persistence must be an exclusive filesystem volume",
+    )?;
+    Ok(value)
+}
+fn healthy(project: &str, name: &str, spec: &Spec) -> Result<()> {
+    for _ in 0..60 {
+        let mut ok = true;
+        for argv in &spec.health {
+            let result = incus(project)
+                .args(["exec", name, "--"])
+                .args(argv)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()?;
+            if !result.success() {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    Err("guest health checks failed; persistence and recovery snapshots were retained".into())
+}
+fn set(project: &str, name: &str, values: &[String]) -> Result<()> {
+    execute(incus(project).args(["config", "set", name]).args(values))
+}
+fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Result<()> {
+    let (spec, kind, revision) = image_spec(config, project, fingerprint)?;
+    pool(project)?;
+    // Listing positively establishes absence; a permission/network error cannot mean "new".
+    let instances = query(project, "instances")?;
+    require(
+        !instances
+            .as_array()
+            .ok_or("invalid instances list")?
+            .iter()
+            .any(|v| {
+                v.as_str()
+                    .is_some_and(|s| s.split('?').next() == Some(&format!("/1.0/instances/{name}")))
+            }),
+        "instance already exists",
+    )?;
+    let volumes = query(project, "storage-pools/fast/volumes/custom?recursion=1")?;
+    require(
+        !volumes
+            .as_array()
+            .ok_or("invalid volume list")?
+            .iter()
+            .any(|v| v["name"] == format!("{name}-persist")),
+        "persistence volume already exists",
+    )?;
+    execute(incus(project).args([
+        "storage",
+        "volume",
+        "create",
+        "fast",
+        &format!("{name}-persist"),
+        "--type",
+        "filesystem",
+        "zfs.block_mode=false",
+        &format!("size={}", spec.persist_size),
+    ]))?;
+    execute(incus(project).args([
+        "init",
+        fingerprint,
+        name,
+        "--profile",
+        &spec.profile,
+        "-d",
+        "root,pool=fast",
+        "-d",
+        &format!("root,size={}", spec.root_size),
+        "-c",
+        "security.privileged=false",
+        "-c",
+        &format!("security.nesting={}", spec.nesting),
+        "-c",
+        "security.guestapi=true",
+        "-c",
+        "snapshots.schedule=",
+        "-c",
+        &format!("limits.cpu={}", spec.cpu),
+        "-c",
+        &format!("limits.memory={}", spec.memory),
+        "-c",
+        &format!("user.service.project={project}"),
+        "-c",
+        &format!("user.service.kind={kind}"),
+    ]))?;
+    execute(incus(project).args([
+        "config",
+        "device",
+        "add",
+        name,
+        "persist",
+        "disk",
+        "pool=fast",
+        &format!("source={name}-persist"),
+        "path=/persist",
+    ]))?;
+    instance(project, name, &spec)?;
+    execute(incus(project).args(["start", name]))?;
+    // The packaged guard refuses application startup until this empty volume is initialized.
+    let mut ready = false;
+    for _ in 0..30 {
+        if incus(project)
+            .args([
+                "exec",
+                name,
+                "--",
+                "/run/current-system/sw/bin/test",
+                "-x",
+                "/run/current-system/sw/bin/service-enroll",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?
+            .success()
+        {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    require(
+        ready,
+        "guest enrollment executable did not become available",
+    )?;
+    execute(incus(project).args([
+        "exec",
+        name,
+        "--",
+        "/run/current-system/sw/bin/service-enroll",
+        "initialize",
+    ]))?;
+    execute(incus(project).args(["restart", name, "--timeout", "120"]))?;
+    healthy(project, name, &spec)?;
+    set(
+        project,
+        name,
+        &[format!("user.service.revision={revision}")],
+    )?;
+    println!("Created {project}/{name}; enroll credentials with service-enroll in its console.");
+    Ok(())
+}
+fn rotate(
+    config: &Config,
+    project: &str,
+    name: &str,
+    fingerprint: &str,
+    backup_source: Option<&BackupSource>,
+) -> Result<()> {
+    let (spec, kind, revision) = image_spec(config, project, fingerprint)?;
+    pool(project)?;
+    let old = instance(project, name, &spec)?;
+    let backup_point = if project == "prod" {
+        require(
+            backup_source.is_some_and(|source| {
+                BackupSource::read(&old).is_ok_and(|current| current == *source)
+            }),
+            "root identity changed while obtaining the backup; retry rotation",
+        )?;
+        let point = std::env::var("INCUS_BACKUP_RECOVERY_POINT")
+            .map_err(|_| "fresh verified backup receipt is missing")?;
+        require(point.starts_with("incus-backup-"), "invalid backup receipt")?;
+        Some(point)
+    } else {
+        None
+    };
+    require(
+        old["status"] == "Running" && old["config"]["user.service.kind"] == kind,
+        "rotation requires a running instance of the same service kind",
+    )?;
+    require(
+        query(project, &format!("instances/{name}/snapshots"))?
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "manual instance snapshots block rebuild",
+    )?;
+    let old_image = old["config"]["volatile.base_image"]
+        .as_str()
+        .ok_or("missing previous image fingerprint")?;
+    let (_, old_kind, old_revision) = image_spec(config, project, old_image)?;
+    require(
+        old_kind == kind && old["config"]["user.service.revision"] == old_revision,
+        "previous root image/revision is not retained or does not match",
+    )?;
+    if let Some(point) = &backup_point {
+        set(
+            project,
+            name,
+            &[format!("user.service.backup-point={point}")],
+        )?;
+    }
+    let point = format!("pre-upgrade-{}", stamp()?);
+    // Recovery association belongs to the instance; the shared journal records interruptions.
+    set(
+        project,
+        name,
+        &[
+            format!("user.service.previous-image={old_image}"),
+            format!("user.service.recovery-point={point}"),
+        ],
+    )?;
+    execute(incus(project).args(["stop", name, "--timeout", "120"]))?;
+    require(
+        query(project, &format!("instances/{name}"))?["status"] == "Stopped",
+        "guest did not stop cleanly",
+    )?;
+    execute(incus(project).args([
+        "storage",
+        "volume",
+        "snapshot",
+        "create",
+        "--no-expiry",
+        "fast",
+        &format!("{name}-persist"),
+        &point,
+        "--description",
+        &format!("service={kind} revision={old_revision} image={old_image}"),
+    ]))?;
+    let snapshot_path =
+        format!("storage-pools/fast/volumes/custom/{name}-persist/snapshots/{point}");
+    let snapshot = query(project, &snapshot_path)?;
+    let description = format!(
+        "service={kind} revision={old_revision} image={old_image} backup={}",
+        backup_point.as_deref().unwrap_or("test-only")
+    );
+    // Persist and read back the pairing explicitly; do not assume the snapshot
+    // create CLI retained its optional description on every Incus version.
+    execute(cmd("incus").args(["--force-local", "query", "--request", "PUT", "--wait",
+        &format!("/1.0/{snapshot_path}?project={project}"), "--data",
+        &json!({"description": description, "expires_at": "0001-01-01T00:00:00Z", "config": snapshot["config"]}).to_string()]))?;
+    let snapshot = query(project, &snapshot_path)?;
+    require(
+        snapshot["description"] == description && snapshot["expires_at"] == "0001-01-01T00:00:00Z",
+        "recovery snapshot pairing or retention could not be verified",
+    )?;
+    execute(incus(project).args(["rebuild", fingerprint, name]))?;
+    execute(incus(project).args(["start", name]))?;
+    instance(project, name, &spec)?;
+    healthy(project, name, &spec)?;
+    set(
+        project,
+        name,
+        &[format!("user.service.revision={revision}")],
+    )?;
+    println!("Rotated {project}/{name}; retained {point} and previous image {old_image}. Verify credentials/UI and keep both through the recovery window.");
+    Ok(())
+}
+fn run() -> Result<()> {
+    require(
+        unsafe { libc::geteuid() } == 0,
+        "run service-deploy as root on the Incus host",
+    )?;
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let locked = args.first().is_some_and(|s| s == "--locked");
+    if locked {
+        args.remove(0);
+    }
+    let backup_source: Option<BackupSource> =
+        if locked && args.first().is_some_and(|s| s == "--backup-source") {
+            require(args.len() >= 2, "missing internal backup source")?;
+            args.remove(0);
+            Some(serde_json::from_str(&args.remove(0))?)
+        } else {
+            None
+        };
+    require(args.len() == 4,"usage: service-deploy fetch PROJECT KIND RUN | create PROJECT NAME FINGERPRINT | rotate PROJECT NAME FINGERPRINT")?;
+    let action = &args[0];
+    let project = &args[1];
+    require(
+        matches!(project.as_str(), "prod" | "test") && name(&args[2]),
+        "project must be prod/test and name must be lowercase DNS-compatible",
+    )?;
+    require(
+        matches!(action.as_str(), "fetch" | "create" | "rotate"),
+        "invalid command arguments",
+    )?;
+    let config: Config = serde_json::from_slice(&fs::read("/etc/service-deployment.json")?)?;
+    require(
+        config.repository.split('/').count() == 2
+            && config
+                .repository
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/_.-".contains(&b))
+            && config.checkout.is_absolute(),
+        "invalid deployment configuration",
+    )?;
+    if !locked {
+        let mut lock = cmd("incus-backup");
+        lock.arg("with-lock");
+        let mut expected = None;
+        if action == "rotate" && project == "prod" {
+            // Validate before invoking the credential-bearing backup unit. The
+            // existing unit owns its credentials and verifies uploaded Borg data.
+            let (spec, _, _) = image_spec(&config, project, &args[3])?;
+            let old = instance(project, &args[2], &spec)?;
+            require(
+                old["status"] == "Running",
+                "rotation requires a running service",
+            )?;
+            expected = Some(BackupSource::read(&old)?);
+            let since = stamp()?.to_string();
+            execute(cmd("systemctl").args([
+                "start",
+                &format!("incus-backup-service@{}.service", args[2]),
+            ]))?;
+            lock.args(["--require-backup", &args[2], &since]);
+        }
+        lock.arg("--").arg(std::env::current_exe()?).arg("--locked");
+        if let Some(source) = expected {
+            lock.arg("--backup-source")
+                .arg(serde_json::to_string(&source)?);
+        }
+        return execute(lock.args(args));
+    }
+    let parent = fs::read_link(format!("/proc/{}/exe", unsafe { libc::getppid() }))?;
+    require(
+        parent.file_name().is_some_and(|n| n == "incus-backup"),
+        "internal worker requires the incus-backup lock supervisor",
+    )?;
+    match action.as_str() {
+        "fetch" => fetch(&config, project, &args[2], &args[3]),
+        "create" => create(&config, project, &args[2], &args[3]),
+        "rotate" => rotate(&config, project, &args[2], &args[3], backup_source.as_ref()),
+        _ => unreachable!(),
+    }
+}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("service-deploy: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_untrusted_artifact_paths_and_missing_checksums() {
+        let good="metadata.tar.xz\nrootfs.tar.xz\nSHA256SUMS\nsource-revision.txt\nflake.lock\nrelease.txt\n";
+        let files = archive_files(good).unwrap();
+        for suffix in ["../root/.ssh/authorized_keys\n", "release.txt\n", "dir/\n"] {
+            assert!(archive_files(&format!("{good}{suffix}")).is_err());
+        }
+        let sums = files
+            .iter()
+            .filter(|f| *f != "SHA256SUMS")
+            .map(|f| format!("{}  {f}\n", "a".repeat(64)))
+            .collect::<String>();
+        assert!(checksums(&sums, &files).is_ok());
+        assert!(checksums("", &files).is_err());
+        assert!(checksums(&format!("{sums}{}  ../escape\n", "a".repeat(64)), &files).is_err());
+        assert!(checksums(&format!("{sums}{sums}"), &files).is_err());
+    }
+    #[test]
+    fn only_successful_main_builds_are_accepted() {
+        let good = json!({"status":"completed","conclusion":"success","head_branch":"main","head_sha":"a".repeat(40),"path":".github/workflows/build-guest.yml","event":"workflow_dispatch"});
+        assert!(run_revision(&good).is_ok());
+        for (key, value) in [
+            ("head_branch", "feature"),
+            ("event", "pull_request"),
+            ("conclusion", "failure"),
+            ("path", "other.yml"),
+            ("head_sha", "main"),
+        ] {
+            let mut bad = good.clone();
+            bad[key] = json!(value);
+            assert!(run_revision(&bad).is_err());
+        }
+    }
+    #[test]
+    fn device_validation_rejects_host_paths_and_privilege() {
+        let spec:Spec=serde_json::from_value(json!({"schema":1,"instance_type":"container","profile":"default","root_size":"1GiB","persist_size":"1GiB","nesting":true,"cpu":"1","memory":"1GiB","health":[["/bin/true"]]})).unwrap();
+        let mut instance = json!({"name":"demo","type":"container","ephemeral":false,"expanded_config":{"user.service.project":"test","security.privileged":"false","security.nesting":"true","security.guestapi":"true"},"expanded_devices":{"root":{"type":"disk","path":"/","pool":"fast"},"persist":{"type":"disk","path":"/persist","pool":"fast","source":"demo-persist"},"eth0":{"type":"nic","name":"eth0","network":"incusbr0"}}});
+        assert!(validate_instance(&instance, "test", "demo", &spec).is_ok());
+        instance["expanded_devices"]["persist"]["source"] = json!("/persist/host");
+        assert!(validate_instance(&instance, "test", "demo", &spec).is_err());
+        instance["expanded_devices"]["persist"]["source"] = json!("demo-persist");
+        instance["expanded_config"]["security.privileged"] = json!("true");
+        assert!(validate_instance(&instance, "test", "demo", &spec).is_err());
+    }
+}

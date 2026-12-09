@@ -1,7 +1,10 @@
 { name, instanceType }:
 { pkgs, ... }:
 {
-  imports = [ ../modules/nixos/guest-persistence.nix ];
+  imports = [
+    ../modules/nixos/guest-persistence.nix
+    ../modules/nixos/service-enrollment.nix
+  ];
 
   services.incusGuestPersistence = {
     enable = true;
@@ -11,6 +14,22 @@
       "tailscaled"
       "reference-http"
     ];
+  };
+  services.serviceEnrollment = {
+    enable = true;
+    project = "test";
+    service = name;
+    inherit instanceType;
+    credentials.tailscale = {
+      kind = "tailscale";
+      binary = "${pkgs.tailscale}/bin/tailscale";
+      stateDir = "/persist/tailscale";
+      uid = 0;
+      gid = 0;
+      home = "/root";
+      hostname = name;
+      tag = "tag:app";
+    };
   };
 
   services.tailscale = {

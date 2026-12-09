@@ -1,0 +1,197 @@
+# Deploy and rotate a guest
+
+Run these commands as the operator **on the Incus host**. The host bundles
+`service-deploy`, `service-enroll`, `gh` and `incus-backup`. The CLI always uses
+the local Incus socket and acquires the backup lifecycle lock automatically.
+Agent credentials remain restricted to `test`; production is operator-only.
+
+## Prepare the host once
+
+The host uses the same enrollment module as guests. Its declaration verifies the
+configured `/persist` filesystem; it does not pretend to belong to an Incus project.
+GitHub credentials belong to `admin`, Tailscale state to root. Both persist across
+root replacement. Enter credentials only at the native interactive prompts.
+
+1. Enroll GitHub for artifact downloads and HTTPS Git access:
+   ```sh
+   sudo service-enroll enroll github
+   ```
+2. Enroll the host's Tailscale identity with `tag:incus-host` if not already enrolled:
+   ```sh
+   sudo service-enroll enroll tailscale
+   ```
+3. Check enrollment:
+   ```sh
+   sudo service-enroll status
+   ```
+4. If no checkout exists, clone into your persisted home as `admin`:
+   ```sh
+   git clone https://github.com/NicholasBehr/incus-lab.git /home/admin/incus-lab
+   ```
+
+For the existing root-owned checkout at `/persist/incus-lab`, move it instead of
+cloning again. First require that the destination does not exist:
+
+```sh
+test ! -e /home/admin/incus-lab && test ! -L /home/admin/incus-lab && sudo mv -T /persist/incus-lab /home/admin/incus-lab
+```
+
+Then give `admin` ownership of that checkout:
+
+```sh
+sudo chown -R admin:users /home/admin/incus-lab
+```
+
+Run Git commands as `admin`. An existing checkout must be readable by `admin` and
+owned by that account; do not overwrite it. `service-deploy` uses the configured
+checkout regardless of the current directory. It reads the image's **exact Git
+commit**, ignoring the checkout's branch and uncommitted files. GitHub access
+needs repository contents and Actions artifact read permission.
+
+## Build, import and create
+
+As `admin`, dispatch **Build guest** on `main`:
+
+```sh
+gh workflow run build-guest.yml --repo NicholasBehr/incus-lab --ref main -f guest=t3code
+```
+
+Check the run and copy its numeric ID once it succeeds:
+
+```sh
+gh run list --repo NicholasBehr/incus-lab --workflow build-guest.yml --branch main --limit 5
+```
+
+The GitHub Actions UI provides the same controls. Replace uppercase placeholders
+below.
+
+1. Fetch source commits without changing the checked-out branch:
+   ```sh
+   git -C /home/admin/incus-lab fetch origin main
+   ```
+2. Download, verify and import the selected artifact into production:
+   ```sh
+   sudo service-deploy fetch prod t3code RUN_ID
+   ```
+3. Copy the full fingerprint printed on the last line and create a uniquely named instance:
+   ```sh
+   sudo service-deploy create prod t3-work IMAGE_FINGERPRINT
+   ```
+4. Open its root console:
+   ```sh
+   sudo incus --force-local exec t3-work --project prod -- /run/current-system/sw/bin/bash -l
+   ```
+5. Enroll Tailscale (`tag:t3`):
+   ```sh
+   service-enroll enroll tailscale
+   ```
+6. Enroll Codex:
+   ```sh
+   service-enroll enroll codex
+   ```
+7. Enroll GitHub:
+   ```sh
+   service-enroll enroll github
+   ```
+8. Enroll a separately issued Incus certificate restricted to `test`:
+   ```sh
+   service-enroll enroll incus-test
+   ```
+9. Check provider state:
+   ```sh
+   service-enroll status
+   ```
+10. Check HTTPS serving:
+    ```sh
+    tailscale serve status
+    ```
+11. Exit the guest:
+    ```sh
+    exit
+    ```
+
+Open `https://t3-work.YOUR-TAILNET.ts.net`, pair using T3's current CLI procedure,
+and verify a Codex file edit. Configure [backups](backup.md) and rehearse
+[restore](restore.md) before relying on production data. See [T3 limits](t3code.md).
+
+Use the same image for another name, for example `t3-personal`. Each instance gets
+an independent `<name>-persist` volume and separately enrolled identities. Its
+Incus name becomes its host and Tailscale hostname; all T3 instances use `tag:t3`.
+Do not rename an enrolled instance without an explicit identity/volume migration.
+For disposable testing, replace `prod` with `test` throughout and use separate
+identities. Never attach production storage or credentials to a test instance.
+
+## Rotate the root
+
+Build and import the next release as above. Production rotation automatically
+runs a fresh, targeted off-host backup through `incus-backup-service@NAME.service`.
+It requires a successful upload and Borg data verification, then checks the
+completed journal against the same instance and volumes under the lifecycle lock.
+Missing backup configuration, backup failure, stale success, pending recovery or
+a changed root identity prevents rotation. Other production services are not
+captured by this targeted job. Disposable `test` services remain outside backups.
+
+1. Rotate to the selected full fingerprint:
+   ```sh
+   sudo service-deploy rotate prod t3-work NEW_IMAGE_FINGERPRINT
+   ```
+2. Verify persisted credentials:
+   ```sh
+   sudo incus --force-local exec t3-work --project prod -- /run/current-system/sw/bin/service-enroll status
+   ```
+3. Verify the same Tailscale identity, browser access, workspace and a Codex edit.
+4. Obtain a verified post-upgrade backup and retain the previous image and recovery snapshot throughout the rollback window.
+
+The retained old image and verified backup form the recovery pair automatically;
+there is no separate recovery-approval flag. Rotation validates the instance,
+exclusive volume, old image/revision and absence of instance snapshots. It stops gracefully, creates and verifies a non-expiring
+persistence snapshot, rebuilds the root, starts the guest and checks application
+health. It preserves existing resource limits and devices. No forced shutdown or
+automatic data rollback occurs. A failed command leaves the shared durable lifecycle
+marker; backups and further lifecycle work remain blocked. A backup failure before
+the lifecycle starts leaves the root unchanged; any pending backup journal must
+be reconciled before retrying.
+
+The backup contract resumes the service before upload. The off-host recovery point
+is therefore its recorded capture time; writes between that capture and the final
+shutdown are preserved by the local pre-upgrade snapshot. Off-host restoration can
+lose those writes. Restoring any recovery pair remains explicit because it also
+discards subsequent writes; a failed upgrade never triggers automatic restoration.
+
+After a failure, inspect the guest, volumes, snapshots and marker before resolving
+its exact ID. Repair the interrupted operation before starting another deployment:
+
+```sh
+sudo incus-backup resolve-lifecycle OPERATION_ID
+```
+
+The CLI currently supports guarded containers with one `/persist` volume. VM,
+secondary-volume and custom-device deployment are refused until their complete
+lifecycle is implemented. Existing manually provisioned guests need an explicit
+migration to the CLI's provenance/device contract; it does not silently adopt them.
+
+## What is retained
+
+Git contains the service definition (`guests/<kind>/deployment.nix`), package pins
+and lock file. The build adds the source revision to the image metadata so even
+identical roots from different commits have distinct fingerprints.
+
+Incus holds imported images, fingerprint, source revision/repository/kind properties,
+instance configuration and devices. `user.service.revision` advances only after
+health checks pass. `volatile.base_image` identifies the current root. The instance
+records the latest recovery point, verified off-host backup point and previous
+fingerprint; each recovery snapshot's description records its paired source
+revision and image. Keep these images and
+snapshots until their recovery window closes. The CLI never expires or prunes them.
+
+Downloads, workflow responses, checksums and evaluated service definitions live
+only in a private temporary directory under `/var/tmp` and are removed on normal
+success or failure. A killed process can leave temporary files to remove after
+inspection. There is no separate deployment manifest or persistent artifact cache.
+The existing lifecycle/recovery journals remain necessary for interrupted work;
+the backup archive's recovery manifest remains necessary for restoration.
+
+Incus image retention protects routine root rotation, not total host/storage loss.
+Keep a recoverable copy of required root images outside the host, or retain their
+published artifacts beyond GitHub's 30-day expiry. A source commit alone does not
+guarantee that all upstream build inputs will remain downloadable indefinitely.

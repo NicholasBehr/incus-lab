@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Run only on the disposable nested host; uses real Incus/ZFS and synthetic GitHub."""
+import hashlib
+import io
+import json
+import os
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+
+
+def run(*args, good=True, **kwargs):
+    result = subprocess.run([str(a) for a in args], text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, **kwargs)
+    if (result.returncode == 0) != good:
+        raise RuntimeError(f"{args}: {result.stdout}")
+    return result.stdout
+
+
+def digest(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def main():
+    assert Path("/etc/incus-backup-synthetic-host-lab").is_file(), "disposable host only"
+    package, rootfs, metadata, definition = map(Path, sys.argv[1:])
+    project = os.environ.get("SERVICE_DEPLOY_TEST_PROJECT", "test")
+    assert project in ("prod", "test")
+    config = Path("/etc/service-deployment.json")
+    journal = Path("/var/lib/incus-backup/journals/.lifecycle")
+    assert not config.exists() and not config.is_symlink() and not journal.exists(), "existing deployment state must be inspected"
+    work = Path(tempfile.mkdtemp(prefix="deploy-live-", dir="/var/tmp"))
+    work.chmod(0o755)
+    fake = work / "bin"
+    fake.mkdir()
+    references = run("nix-store", "-q", "--references", package).splitlines()
+    tools = [str(Path(p) / "bin") for p in references if (Path(p) / "bin").is_dir()]
+    os.environ["PATH"] = ":".join([str(fake), *tools, "/run/current-system/sw/bin", "/bin"])
+    executable = package / "bin/.service-deploy-wrapped"
+    template = Path("/run/systemd/system/incus-backup-service@.service")
+    if project == "prod":
+        assert not template.exists()
+        unit = run("systemctl", "cat", "incus-backup.service")
+        assert "BORG_REPO=ssh://borg@10.78.0.3/./repo" in unit, "synthetic Borg only"
+        backup = next(Path(p) for p in references if Path(p).name.endswith("-incus-backup-0.1.0"))
+        unit, count = re.subn(r"(?m)^ExecStart=.*?/bin/incus-backup run$", f"ExecStart={backup}/bin/incus-backup run-service %i", unit)
+        assert count == 1
+        template.write_text(unit)
+        run("systemctl", "daemon-reload")
+        systemctl = fake / "systemctl"
+        systemctl.write_text(f'''#!{sys.executable}
+import os, sys
+from pathlib import Path
+root = Path({str(work)!r})
+if sys.argv[1] == "start":
+    if (root / "fail-backup").exists(): sys.exit(1)
+    if (root / "skip-backup").exists(): sys.exit(0)
+os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
+''')
+        systemctl.chmod(0o755)
+    account = "deploy-fixture"
+    run("useradd", "--system", "--home-dir", work / "home", account)
+    repo = work / "repo"
+    repo.mkdir()
+    (work / "home").mkdir()
+    guest_dir = repo / "guests/t3code"
+    guest_dir.mkdir(parents=True)
+    (guest_dir / "deployment.nix").write_text(definition.read_text().replace('"32GiB"', '"1GiB"').replace('"12GiB"', '"8GiB"').replace('"4GiB"', '"2GiB"'))
+    run("git", "init", repo)
+    run("git", "-C", repo, "add", ".")
+    run("git", "-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=Synthetic fixture",
+        "-c", "user.email=fixture@invalid", "commit", "-m", "Synthetic service definition")
+    revision = run("git", "-C", repo, "rev-parse", "HEAD").strip()
+    run("chown", "-R", account, repo, work / "home")
+    artifact = work / "artifact.zip"
+    pinned = work / "metadata.tar.xz"
+    with tarfile.open(metadata) as source, tarfile.open(pinned, "w:xz") as target:
+        for member in source.getmembers():
+            target.addfile(member, source.extractfile(member) if member.isfile() else None)
+        content = (revision + "\n").encode()
+        item = tarfile.TarInfo("./service-source-revision")
+        item.size = len(content)
+        target.addfile(item, io.BytesIO(content))
+    files = {"metadata.tar.xz": pinned, "rootfs.tar.xz": rootfs}
+    for name, content in {
+        "source-revision.txt": revision + "\n",
+        "release.txt": "guest=t3code\nproject=runtime\npayload=rootfs.tar.xz\nmetadata=metadata.tar.xz\n",
+        "flake.lock": "{}\n",
+    }.items():
+        path = work / name
+        path.write_text(content)
+        files[name] = path
+    sums = work / "SHA256SUMS"
+    sums.write_text("".join(f"{digest(path)}  {name}\n" for name, path in files.items()))
+    files["SHA256SUMS"] = sums
+    with zipfile.ZipFile(artifact, "w", compression=zipfile.ZIP_STORED, strict_timestamps=False) as archive:
+        for name, path in files.items():
+            archive.write(path, name)
+    data = {
+        "run": {"status": "completed", "conclusion": "success", "head_branch": "main", "head_sha": revision,
+                "path": ".github/workflows/build-guest.yml", "event": "workflow_dispatch"},
+        "artifacts": {"total_count": 1, "artifacts": [{"name": f"t3code-{revision}", "id": 1,
+                       "expired": False, "digest": "sha256:" + digest(artifact)}]},
+    }
+    (work / "responses.json").write_text(json.dumps(data))
+    helper = fake / "gh"
+    helper.write_text(f'''#!{sys.executable}
+import json, sys
+from pathlib import Path
+root = Path({str(work)!r})
+data = json.loads((root / "responses.json").read_text())
+endpoint = sys.argv[-1]
+if endpoint.endswith("/zip"):
+    with (root / "artifact.zip").open("rb") as f:
+        import shutil
+        shutil.copyfileobj(f, sys.stdout.buffer)
+elif "artifacts?" in endpoint:
+    print(json.dumps(data["artifacts"]))
+else:
+    if endpoint.endswith("/2"): data["run"]["head_branch"] = "feature"
+    print(json.dumps(data["run"]))
+''')
+    helper.chmod(0o755)
+    config.write_text(json.dumps({"repository": "synthetic/fixture", "checkout": str(repo), "fetch_user": account}))
+
+    def incus(*args):
+        if args[0] == "query":
+            return run("incus", "--force-local", *args)
+        return run("incus", "--force-local", "--project", project, *args)
+
+    def locked(*args):
+        return run("incus-backup", "with-lock", "--", *args)
+
+    def resolve():
+        if not journal.exists():
+            return
+        record = json.loads(journal.read_text())
+        assert any("service-deploy" in item for item in record["command"])
+        run("incus-backup", "resolve-lifecycle", record["id"])
+
+    try:
+        before = sorted(p.name for p in Path("/var/tmp").glob("service-deploy-*"))
+        images_before = {v["fingerprint"] for v in json.loads(incus("image", "list", "--format", "json"))}
+        run(executable, "fetch", project, "t3code", "2", good=False)
+        assert images_before == {v["fingerprint"] for v in json.loads(incus("image", "list", "--format", "json"))}
+        resolve()  # Failure was before any import and the inspected image set is unchanged.
+        result = run(executable, "fetch", project, "t3code", "1")
+        fingerprint = result.strip().splitlines()[-1]
+        assert len(fingerprint) == 64, result
+        assert before == sorted(p.name for p in Path("/var/tmp").glob("service-deploy-*"))
+        print("PASS: main-only artifact validation, checksum verification, import and temporary cleanup", flush=True)
+        run(executable, "create", project, "deploy-fixture", fingerprint)
+        assert not journal.exists()
+        status = run("incus", "--force-local", "--project", project, "exec", "deploy-fixture", "--",
+                     "/run/current-system/sw/bin/service-enroll", "status", good=False)
+        assert "invalid state directory" not in status, status
+        assert status.count("not enrolled") == 4, status
+        incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/touch", "/root/root-only", "/persist/retained")
+        print("PASS: locked creation, marker initialization and application health", flush=True)
+        # Wrong declared project is refused before shutdown/snapshot.
+        locked("incus", "--force-local", "--project", project, "config", "set", "deploy-fixture", "user.service.project=default")
+        run(executable, "rotate", project, "deploy-fixture", fingerprint, good=False)
+        current = json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))
+        assert current["status"] == "Running"
+        assert json.loads(incus("query", f"/1.0/storage-pools/fast/volumes/custom/deploy-fixture-persist/snapshots?project={project}")) == []
+        resolve()
+        locked("incus", "--force-local", "--project", project, "config", "set", "deploy-fixture", f"user.service.project={project}")
+        other_backups = set(Path("/var/lib/incus-backup/journals").glob("prod-hostlab-*/state.json"))
+        if project == "prod":
+            (work / "fail-backup").touch()
+            run(executable, "rotate", project, "deploy-fixture", fingerprint, good=False)
+            (work / "fail-backup").unlink()
+            assert not journal.exists()
+            assert json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))["status"] == "Running"
+        run(executable, "rotate", project, "deploy-fixture", fingerprint)
+        incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/test", "-f", "/persist/retained")
+        run("incus", "--force-local", "--project", project, "exec", "deploy-fixture", "--", "/run/current-system/sw/bin/test", "-e", "/root/root-only", good=False)
+        current = json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))
+        point = current["config"]["user.service.recovery-point"]
+        snapshot = json.loads(incus("query", f"/1.0/storage-pools/fast/volumes/custom/deploy-fixture-persist/snapshots/{point}?project={project}"))
+        assert fingerprint in snapshot["description"]
+        assert current["config"]["user.service.revision"] == revision
+        assert current["config"]["volatile.base_image"] == fingerprint
+        assert not journal.exists()
+        if project == "prod":
+            backup_point = current["config"]["user.service.backup-point"]
+            record = json.loads((Path("/var/lib/incus-backup/journals") / f"prod-deploy-fixture-{backup_point}" / "state.json").read_text())
+            assert record["phase"] == "cleaned"
+            assert record["instance_id"] == current["config"]["volatile.uuid"]
+            assert other_backups == set(Path("/var/lib/incus-backup/journals").glob("prod-hostlab-*/state.json"))
+            (work / "skip-backup").touch()
+            run(executable, "rotate", project, "deploy-fixture", fingerprint, good=False)
+            (work / "skip-backup").unlink()
+            assert not journal.exists()
+            assert json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))["status"] == "Running"
+            print("PASS: automatic targeted Borg backup; failed backup and stale success both block rotation", flush=True)
+        print("PASS: invalid identity refused while running; root rotation preserves persistence and paired recovery metadata", flush=True)
+        for args in [("stop", "deploy-fixture", "--timeout", "120"), ("delete", "deploy-fixture"),
+                     ("storage", "volume", "delete", "fast", "deploy-fixture-persist"), ("image", "delete", fingerprint)]:
+            locked("incus", "--force-local", "--project", project, *args)
+    finally:
+        config.unlink()
+        if project == "prod":
+            template.unlink()
+            run("/run/current-system/sw/bin/systemctl", "daemon-reload")
+        # Failed fixtures intentionally remain available for inspection.
+    run("userdel", account)
+    shutil.rmtree(work)
+
+
+if __name__ == "__main__":
+    main()

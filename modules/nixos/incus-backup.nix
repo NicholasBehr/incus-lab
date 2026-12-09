@@ -34,6 +34,44 @@ let
     "ssh-key:${toString cfg.sshKeyFile}"
     "known-hosts:${toString cfg.knownHostsFile}"
   ];
+  backupService = {
+    description = "Back up production Incus service persistence";
+    path =
+      with pkgs;
+      [
+        incus
+        zfs
+        util-linux
+        hostname
+      ]
+      ++ borgPath;
+    environment = borgEnvironment // {
+      INCUS_BACKUP_MIN_FREE_BYTES = toString cfg.minimumFreeBytes;
+    };
+    requires = [ "incus.service" ];
+    after = [
+      "incus.service"
+      "network-online.target"
+    ];
+    wants = [ "network-online.target" ];
+    unitConfig.RequiresMountsFor = [
+      "/persist"
+      "/var/lib/incus"
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "root";
+      ExecStart = if cfg.package == null then "/bin/false" else "${cfg.package}/bin/incus-backup run";
+      LoadCredential = borgCredentials;
+      StateDirectory = "incus-backup";
+      StateDirectoryMode = "0700";
+      CacheDirectory = "incus-backup";
+      CacheDirectoryMode = "0700";
+      RuntimeDirectory = "incus-backup";
+      RuntimeDirectoryMode = "0700";
+      UMask = "0077";
+    };
+  };
 in
 {
   options.services.incusBackup = {
@@ -150,42 +188,12 @@ in
             UMask = "0077";
           };
         };
-        incus-backup = {
-          description = "Back up production Incus service persistence";
-          path =
-            with pkgs;
-            [
-              incus
-              zfs
-              util-linux
-              hostname
-            ]
-            ++ borgPath;
-          environment = borgEnvironment // {
-            INCUS_BACKUP_MIN_FREE_BYTES = toString cfg.minimumFreeBytes;
-          };
-          requires = [ "incus.service" ];
-          after = [
-            "incus.service"
-            "network-online.target"
-          ];
-          wants = [ "network-online.target" ];
-          unitConfig.RequiresMountsFor = [
-            "/persist"
-            "/var/lib/incus"
-          ];
-          serviceConfig = {
-            Type = "oneshot";
-            User = "root";
-            ExecStart = if cfg.package == null then "/bin/false" else "${cfg.package}/bin/incus-backup run";
-            LoadCredential = borgCredentials;
-            StateDirectory = "incus-backup";
-            StateDirectoryMode = "0700";
-            CacheDirectory = "incus-backup";
-            CacheDirectoryMode = "0700";
-            RuntimeDirectory = "incus-backup";
-            RuntimeDirectoryMode = "0700";
-            UMask = "0077";
+        incus-backup = backupService;
+        "incus-backup-service@" = backupService // {
+          description = "Back up one production service before root rotation";
+          serviceConfig = backupService.serviceConfig // {
+            ExecStart =
+              if cfg.package == null then "/bin/false" else "${cfg.package}/bin/incus-backup run-service %i";
           };
         };
         incus-backup-verify = {

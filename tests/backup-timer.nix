@@ -31,6 +31,7 @@ let
   };
   service = configured.config.systemd.services.incus-backup;
   timer = configured.config.systemd.timers.incus-backup;
+  targetService = configured.config.systemd.services."incus-backup-service@";
   verifyService = configured.config.systemd.services.incus-backup-verify;
   verifyTimer = configured.config.systemd.timers.incus-backup-verify;
 in
@@ -40,6 +41,10 @@ assert builtins.elem "borg-passphrase:/var/lib/incus-backup-credentials/passphra
 assert nixpkgs.lib.hasPrefix "/nix/store/" service.environment.BORG_PASSCOMMAND;
 assert builtins.elem "incus.service" service.requires;
 assert builtins.elem "/persist" service.unitConfig.RequiresMountsFor;
+assert targetService.serviceConfig.ExecStart == "${runner}/bin/incus-backup run-service %i";
+assert targetService.serviceConfig.LoadCredential == service.serviceConfig.LoadCredential;
+assert targetService.environment == service.environment;
+assert targetService.path == service.path;
 assert timer.timerConfig.OnCalendar == "*-*-* 03:17:00";
 assert timer.timerConfig.Persistent;
 assert timer.timerConfig.Unit == "incus-backup.service";

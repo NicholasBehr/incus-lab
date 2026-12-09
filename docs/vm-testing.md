@@ -5,9 +5,13 @@ host disks. The `vm-disko` output is intentionally bound to the Incus serials
 `incus_disk1` through `incus_disk7`; it must not be used on another system.
 The test environment and production host are separate.
 
-The manually dispatched CI job with `stage_disko=true` builds the generated
-Disko script, VM system and VM UKI using the committed flake lock and uploads
-their transitive runtime closures as an artifact. The test VM configuration
+Build `vm-disko`, `vm-system`, `vm-uki` and (when needed) `vm-boot-tools`
+on a Linux builder using `nix build --no-update-lock-file .#OUTPUT`.
+For an offline VM, export their requisites with `nix-store --export` and import
+with `nix-store --import`. Record the commit and checksums beside that export.
+These specialized host tests are local tools, not additional Actions modes.
+
+The test VM configuration
 shares the host modules, but overrides disk IDs, host identity, virtual hardware,
 and the EFI partition size. It retains the host Lanzaboote configuration. The
 separately exported UKI can be hash-enrolled for bootstrap testing; signed-boot

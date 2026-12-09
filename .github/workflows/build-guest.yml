@@ -1,0 +1,80 @@
+name: Build guest
+
+on:
+  workflow_dispatch:
+    inputs:
+      guest:
+        description: Guest to build
+        required: true
+        type: choice
+        options:
+          - t3code
+          - reference-container
+          - reference-vm
+          - backup-lab
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Require main
+        env:
+          BUILD_REF: ${{ github.ref }}
+        run: test "$BUILD_REF" = refs/heads/main
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - name: Check and build the selected guest
+        env:
+          GUEST: ${{ inputs.guest }}
+          SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          case "$GUEST" in
+            t3code) output=t3code-container; project="runtime"; payload=rootfs.tar.xz ;;
+            reference-container) output=reference-container; project="test"; payload=rootfs.tar.xz ;;
+            reference-vm) output=reference-vm; project="test"; payload=rootfs.qcow2 ;;
+            backup-lab) output=backup-lab; project="test"; payload=rootfs.qcow2 ;;
+            *) exit 2 ;;
+          esac
+          source_dir="$RUNNER_TEMP/nix-source"
+          out="$RUNNER_TEMP/guest"
+          mkdir -p "$source_dir" "$out"
+          # Export the exact commit: Nix/libgit2 does not support SHA-256 Git repos.
+          git archive HEAD | tar -x -C "$source_dir"
+          nix flake check "path:$source_dir" --no-update-lock-file --print-build-logs
+          image=$(nix build "path:$source_dir#$output-image" --no-update-lock-file --no-link --print-out-paths)
+          metadata=$(nix build "path:$source_dir#$output-metadata" --no-update-lock-file --no-link --print-out-paths)
+          mapfile -t roots < <(find "$image" -type f \( -name '*.tar.xz' -o -name '*.qcow2' \))
+          mapfile -t headers < <(find "$metadata" -type f \( -name '*.tar.xz' -o -name '*.tar.gz' \))
+          test "${#roots[@]}" -eq 1
+          test "${#headers[@]}" -eq 1
+          cp "${roots[0]}" "$out/$payload"
+          # Include the source pin in image bytes: identical roots from different
+          # source revisions must not collide in Incus provenance properties.
+          metadata_dir="$RUNNER_TEMP/metadata"
+          mkdir -p "$metadata_dir"
+          tar -xf "${headers[0]}" -C "$metadata_dir"
+          git rev-parse HEAD > "$metadata_dir/service-source-revision"
+          header=metadata.tar.xz
+          tar --sort=name --mtime=@1 --owner=0 --group=0 --numeric-owner -cJf "$out/$header" -C "$metadata_dir" .
+          git rev-parse HEAD > "$out/source-revision.txt"
+          cp flake.lock "$out/flake.lock"
+          printf 'guest=%s\nproject=%s\npayload=%s\nmetadata=%s\n' "$GUEST" "$project" "$payload" "$header" > "$out/release.txt"
+          cd "$out"
+          sha256sum "$payload" "$header" source-revision.txt flake.lock release.txt > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.2
+        with:
+          name: ${{ inputs.guest }}-${{ github.sha }}
+          path: ${{ runner.temp }}/guest
+          retention-days: 30
+          if-no-files-found: error

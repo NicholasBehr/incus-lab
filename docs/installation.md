@@ -86,10 +86,10 @@ pools are available and healthy; investigate device or pool errors separately.
 After boot, log in locally as `admin`:
 
 ```sh
-sudo tailscale up --ssh --accept-routes=false --netfilter-mode=off
+sudo service-enroll enroll tailscale
 ```
 
-Follow the authorization URL, assign `tag:incus-host`, approve the node if
+Follow the authorization URL for the declared `tag:incus-host`, approve the node if
 required and check that key expiry is disabled. Verify the name is `incus-lab`
 without a collision suffix. Its identity survives reboots in persistent state.
 
