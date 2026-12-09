@@ -703,7 +703,7 @@ fn main() {
             if status.success() {
                 store.resolve_lifecycle(&id)?;
             } else {
-                eprintln!("lifecycle {id} failed; inspect service state before resolving");
+                eprintln!("{}", store.lifecycle_guidance(&id));
             }
             Ok(status.code().unwrap_or(1))
         })();
