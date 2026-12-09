@@ -927,13 +927,19 @@ fn run() -> Result<()> {
         if action == "rotate" && project == "prod" {
             // Validate before invoking the credential-bearing backup unit. The
             // existing unit owns its credentials and verifies uploaded Borg data.
-            let (spec, _, _) = image_spec(&config, project, &args[3])?;
+            let (spec, kind, _) = image_spec(&config, project, &args[3])?;
             let old = instance(project, &args[2], &spec)?;
             require(
                 old["status"] == "Running",
                 "rotation requires a running service",
             )?;
-            expected = Some(BackupSource::read(&old)?);
+            let source = BackupSource::read(&old)?;
+            let (_, old_kind, old_revision) = image_spec(&config, project, &source.image)?;
+            require(
+                old_kind == kind && source.revision == old_revision,
+                "previous root image/revision is not retained or does not match; restore the exact previous image before rotating",
+            )?;
+            expected = Some(source);
             let since = stamp()?.to_string();
             progress(&format!(
                 "requesting a fresh verified backup for {project}/{} before rotation",
