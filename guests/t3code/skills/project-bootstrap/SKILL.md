@@ -17,13 +17,16 @@ to add ad hoc tools for a task. For the repository's full development toolset,
 use its flake dev shell from the checkout root:
 
 ```sh
-nix --extra-experimental-features 'nix-command flakes' develop "path:$PWD"
+nix develop "path:$PWD"
 ```
+
+The guest enables the `nix-command` and `flakes` features. Use `nix shell
+nixpkgs#PACKAGE` when you need a one-off tool without entering the project
+development shell.
 
 The explicit `path:` reference matters because this checkout uses SHA-256 Git
 and Nix's Git reader may report `unknown object format 'sha256'`. The flake lock
-provides the pinned development dependencies; `nix shell nixpkgs#PACKAGE` is
-convenient for one-off tools.
+provides the pinned development dependencies.
 
 For checks, start with the relevant target and consult `tests/README.md`. The
 full CI entry point is `nix flake check --no-update-lock-file --print-build-logs`

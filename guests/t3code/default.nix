@@ -68,6 +68,11 @@ in
 
   boot.isContainer = true;
 
+  nix.settings.experimental-features = [
+    "nix-command"
+    "flakes"
+  ];
+
   # Codex launches login shells that reset the service unit's PATH.
   environment.systemPackages = [
     pkgs.cargo

@@ -12,7 +12,8 @@ The pinned packages are in `guests/t3code/`: T3 CLI
 Electron removal patch. Git, GitHub CLI and Incus CLI are included. Cargo,
 rustc, rustfmt and Clippy are installed directly in the guest. The repository's
 `nix develop` shell remains available when you want the repo-pinned toolchain and
-Nix formatters/linters. The `project-bootstrap` skill summarizes checkout and
+Nix formatters/linters; the guest has `nix-command` and `flakes` enabled. The
+`project-bootstrap` skill summarizes checkout and
 tooling setup; `incus-test` covers disposable Incus operations. Upgrade the
 T3/Codex pins together after checking provider compatibility and running the
 regression and disposable UI checks described in [tests](../tests/README.md).

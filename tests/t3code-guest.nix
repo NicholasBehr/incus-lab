@@ -8,6 +8,10 @@ let
     && guest.config.services.incusGuestPersistence.project == null
     && guest.config.services.incusGuestPersistence.name == null
     && guest.config.networking.hostName == ""
+    && builtins.all (feature: builtins.elem feature guest.config.nix.settings.experimental-features) [
+      "nix-command"
+      "flakes"
+    ]
     && guest.config.services.serviceEnrollment.credentials.tailscale.tag == "tag:t3"
     &&
       guest.config.services.serviceEnrollment.credentials.incus-test.endpoint
