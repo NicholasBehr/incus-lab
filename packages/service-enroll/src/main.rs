@@ -297,6 +297,12 @@ fn run() -> Result<(), String> {
                         .into(),
                 );
             }
+            if matches!(credential.kind, Kind::IncusTest) {
+                println!(
+                    "On the Incus host, generate a one-time test-only trust token:\n  sudo incus --force-local config trust add {} --restricted --projects test\nEnter that token only at the prompt below.",
+                    manifest.service
+                );
+            }
             enroll(credential)?;
             state = verify(credential)?;
         }

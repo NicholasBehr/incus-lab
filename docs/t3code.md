@@ -56,9 +56,10 @@ curl --fail http://127.0.0.1:3773/
 tailscale serve status
 ```
 
-Enter tokens only at interactive provider prompts. On the Incus host, create the
-agent enrollment token with `incus config trust add t3code-agent --restricted
---projects test`; never give it host administration or a production certificate.
+Enter tokens only at interactive provider prompts. The Incus enrollment CLI
+prints the host-local command for a one-time client certificate token scoped to
+`test` and named for this guest; never grant it host administration or a
+production project.
 The Tailscale machine name must match the Incus name. If the tailnet already
 uses that name, Tailscale may assign a numeric suffix; enrollment rejects it.
 Free the intended name in the Tailscale admin console before proceeding. If a
