@@ -1,7 +1,7 @@
 # Regression tests
 
 Run `nix flake check --no-update-lock-file --print-build-logs` on x86_64 Linux.
-This is the same entry point used by CI on every push and PR. The build workflow
+This is the same entry point used by CI on PR updates and pushes to `main`. The build workflow
 also runs it before exporting a guest. CI uses no production credentials.
 
 | Checks | Regression protected |

@@ -23,7 +23,7 @@ the shared persistence and credential modules. Guest definitions live under
 `hosts/` composes host configuration, `modules/nixos/` supplies reusable modules,
 and `packages/` contains the Rust backup, enrollment and deployment tools.
 
-There are two GitHub workflows: **CI** runs on every push and pull request;
+There are two GitHub workflows: **CI** runs on pull requests and pushes to `main`;
 **Build guest** is manually dispatched on `main` and exports an importable,
 checksummed guest image. Neither workflow deploys. Dependency updates are
 reviewed changes to `flake.lock`; there is no scheduled update bot.

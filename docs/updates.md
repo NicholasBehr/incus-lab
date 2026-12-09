@@ -1,7 +1,7 @@
 # Updates
 
 Update dependencies in a branch with `nix flake update`, run `nix flake check`,
-and submit a reviewed PR. CI runs on each push and PR. Review upstream security
+and submit a reviewed PR. CI runs on PR updates and pushes to `main`. Review upstream security
 and migration notes; changing a pinned release or NixOS branch is explicit.
 Guest releases use [Build guest and deployment](deployment.md).
 
