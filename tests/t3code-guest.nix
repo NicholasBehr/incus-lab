@@ -34,6 +34,9 @@ let
     && builtins.elem guest.pkgs.gh guest.config.systemd.services.t3code.path
     && builtins.elem guest.pkgs.incus guest.config.systemd.services.t3code.path
     && builtins.elem guest.pkgs.incus guest.config.environment.systemPackages
+    &&
+      guest.config.systemd.services.t3code.serviceConfig.BindReadOnlyPaths
+      == [ "/sys/fs/cgroup/system.slice/t3code.service/io.pressure:/proc/pressure/io" ]
     && builtins.any (
       package: (package.pname or "") == "codex-t3code" && lib.versionAtLeast package.version "0.159.0"
     ) guest.config.systemd.services.t3code.path

@@ -1,6 +1,6 @@
 ---
 name: incus-test
-description: Create, inspect, and remove disposable Incus containers and VMs in the lab's test project from T3 Code. Use for test guest work, not production service operations.
+description: Deploy, test, inspect, and remove disposable Incus containers or VMs from T3 Code through the restricted lab-test remote. Use when asked to create or destroy a test guest.
 ---
 
 # Incus test guests
@@ -34,6 +34,12 @@ storage, and only test-project images, profiles, networks and volumes. For a
 persisted test guest, use independent or dependent test volumes as the task
 requires. Do not reuse a production volume, repository, Tailscale identity,
 backup credential or recovery journal.
+
+For a request to deploy and then remove a disposable test guest, choose an
+available test-project image and an unused task-specific name after inspecting
+the remote. The operator need not supply a production build artifact or name
+unless their request calls for a particular image or guest. Use the remote
+Incus CLI, not the local Incus socket or production `service-deploy` runbook.
 
 Inspect existing names before creation. You may stop and remove resources
 created for the current task, or resources the user explicitly named for

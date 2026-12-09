@@ -253,6 +253,12 @@ in
       ProtectControlGroups = true;
       RestrictSUIDSGID = true;
       LockPersonality = true;
+      # T3 v0.1.15 reads host-wide /proc/pressure/io. An idle QEMU io_uring
+      # waiter can make that look overloaded while this service has no I/O
+      # stalls. Show T3 its own cgroup PSI instead, including Codex children.
+      BindReadOnlyPaths = [
+        "/sys/fs/cgroup/system.slice/t3code.service/io.pressure:/proc/pressure/io"
+      ];
       ReadWritePaths = [
         "${home}/.t3/userdata"
         "${home}/.t3/worktrees"
