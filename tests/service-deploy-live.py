@@ -77,7 +77,10 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
     run("git", "-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=Synthetic fixture",
         "-c", "user.email=fixture@invalid", "commit", "-m", "Synthetic service definition")
     revision = run("git", "-C", repo, "rev-parse", "HEAD").strip()
-    run("chown", "-R", account, repo, work / "home")
+    origin = work / "origin.git"
+    run("git", "clone", "--bare", repo, origin)
+    run("git", "-C", repo, "remote", "add", "origin", origin)
+    run("chown", "-R", account, repo, origin, work / "home")
     artifact = work / "artifact.zip"
     pinned = work / "metadata.tar.xz"
     with tarfile.open(metadata) as source, tarfile.open(pinned, "w:xz") as target:
@@ -147,10 +150,10 @@ else:
     try:
         before = sorted(p.name for p in Path("/var/tmp").glob("service-deploy-*"))
         images_before = {v["fingerprint"] for v in json.loads(incus("image", "list", "--format", "json"))}
-        run(executable, "fetch", project, "t3code", "2", good=False)
+        run(executable, "import", project, "2", good=False)
         assert images_before == {v["fingerprint"] for v in json.loads(incus("image", "list", "--format", "json"))}
         resolve()  # Failure was before any import and the inspected image set is unchanged.
-        result = run(executable, "fetch", project, "t3code", "1")
+        result = run(executable, "import", project, "1")
         fingerprint = result.strip().splitlines()[-1]
         assert len(fingerprint) == 64, result
         assert before == sorted(p.name for p in Path("/var/tmp").glob("service-deploy-*"))

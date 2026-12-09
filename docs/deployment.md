@@ -37,17 +37,24 @@ needs repository contents and Actions artifact read permission.
 
 ## Build, import and create
 
-Wait for the `main` CI check to pass, then run the single deployment command
-below. It fetches `main`, dispatches **Build guest**, reports the run status as
-it waits, then downloads, verifies and imports the resulting artifact:
+Wait for the `main` CI check to pass, then start the build in GitHub:
 
-```sh
-sudo service-deploy build prod t3code
-```
+1. Open **Actions → Build guest → Run workflow**.
+2. Select branch `main` and the service to build (for example `t3code`), then
+   start the workflow and wait for it to succeed.
+3. Copy the numeric run ID from the run URL. It is the number after `/runs/`
+   (not the job ID after `/job/`). On the Incus host, import the completed run:
 
-The workflow verifies the exact source commit's CI result before building. When
-the command finishes, copy the full image fingerprint it prints and create a
-uniquely named instance:
+   ```sh
+   sudo service-deploy import prod RUN_ID
+   ```
+
+The workflow verifies the exact source commit's CI result before building.
+`service-deploy import` confirms the run succeeded on `main`, identifies the
+service from its artifact, fetches the exact source commit, checks the artifact
+digest and embedded checksums and source revision, then imports it under the
+lifecycle lock. The full image fingerprint is printed when import completes.
+Use it to create a uniquely named instance:
 
 1. Create an instance:
    ```sh
