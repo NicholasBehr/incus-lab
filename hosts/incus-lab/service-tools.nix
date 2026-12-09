@@ -1,5 +1,6 @@
 { config, pkgs, ... }:
 {
+  environment.systemPackages = [ pkgs.borgbackup pkgs.openssh ];
   imports = [
     ../../modules/nixos/service-enrollment.nix
     ../../modules/nixos/service-deployment.nix

@@ -46,9 +46,11 @@ echo. Both paths generate fresh, separate Ed25519 SSH keypairs in the persistent
 file. The command prints only the public keys for registration with the backup
 provider. Grant the append-only key upload access and the maintenance key the
 separate retention/recovery access required by your repository. Use
-`sudo service-enroll recovery borg` in a private terminal to display the
-passphrase and both private keys, then save all three, the public keys, and the
-repository URL in 1Password. Verify the saved copy by a separate restore rehearsal.
+`sudo service-enroll recovery borg 'ssh://USER@HOST/./REPO'` in a private terminal
+after the repository is initialized and its SSH host key is pinned. It queries
+the live repository and displays its ID, encryption mode, Borg version, encrypted
+key export, pinned host key, passphrase, and both private SSH keys. Save that
+complete record in 1Password. Verify the saved copy by a separate restore rehearsal.
 The CLI does not contact or write to 1Password and cannot attest that a copy was
 saved. Do not run the recovery display in a recorded terminal session.
 
@@ -58,9 +60,11 @@ file; the generator does not trust a key fetched over an unauthenticated network
 The Borg repository must already be initialized with the selected passphrase
 before enabling the backup unit. `service-enroll status` checks the local
 generated material; it does not assert that the remote repository is configured.
-For an existing repository, retain its existing Borg key export as well if its
-encryption mode requires a separate key file. Test decryption and restoration
-with the 1Password copy before relying on it for host-loss recovery.
+The recovery display refuses an unavailable repository, unknown encryption mode,
+or missing key export; locally generated credentials alone are incomplete.
+The current host recovery workflow supports Borg 1 `repokey` and
+`repokey-blake2`. A `keyfile` repository needs a separate persistent Borg key
+file and explicit key-location configuration before it can be used here.
 SSH requires a pinned host key, noninteractive public-key authentication, and
 bounded connection/keepalive timeouts. Backup and verification use the
 append-only key. Maintenance loads a distinct key. The encrypted Borg 1

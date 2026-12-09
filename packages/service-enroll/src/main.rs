@@ -91,10 +91,12 @@ fn main() {
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     let action = args.next().ok_or(
-        "usage: service-enroll <list|status|enroll|recovery|identity|initialize|prepare|resume> [name]",
+        "usage: service-enroll <list|status|enroll|identity|initialize|prepare|resume> [name] | recovery borg SSH_REPOSITORY_URL",
     )?;
     let selected = args.next();
+    let repository = args.next();
     if args.next().is_some()
+        || (repository.is_some() && action != "recovery")
         || !matches!(
             action.as_str(),
             "list"
@@ -108,7 +110,7 @@ fn run() -> Result<(), String> {
         )
     {
         return Err(
-            "usage: service-enroll <list|status|enroll|recovery|identity|initialize|prepare|resume> [name]"
+            "usage: service-enroll <list|status|enroll|identity|initialize|prepare|resume> [name] | recovery borg SSH_REPOSITORY_URL"
                 .into(),
         );
     }
@@ -232,12 +234,27 @@ fn run() -> Result<(), String> {
             if !matches!(verify(credential)?, State::Ready) {
                 return Err("Borg recovery material is incomplete".into());
             }
+            let repository = repository
+                .as_deref()
+                .ok_or("recovery requires an SSH repository URL")?;
+            let (id, mode, export, version, known_hosts) = borg_recovery(credential, repository)?;
+            println!("Repository: {repository}\nRepository ID: {id}\nEncryption: {mode}\nBorg: {version}");
+            println!("----- Borg key export -----\n{export}----- end Borg key export -----");
+            println!(
+                "----- pinned SSH host key -----\n{known_hosts}----- end pinned SSH host key -----"
+            );
+            for role in ["append-only", "maintenance"] {
+                let public =
+                    fs::read_to_string(credential.state_dir.join(format!("{role}-key.pub")))
+                        .map_err(|e| e.to_string())?;
+                println!("{role} public SSH key: {}", public.trim_end());
+            }
             for file in ["passphrase", "append-only-key", "maintenance-key"] {
                 let value = fs::read_to_string(credential.state_dir.join(file))
                     .map_err(|e| e.to_string())?;
                 println!("----- {file} -----\n{value}----- end {file} -----");
             }
-            println!("Save all three values in 1Password, together with the repository URL and both public keys. Confirm the 1Password copy by a separate recovery rehearsal.");
+            println!("Save this complete record in 1Password. Confirm it by a separate recovery rehearsal.");
             continue;
         }
         if action == "list" {
@@ -799,6 +816,73 @@ fn enroll(c: &Credential) -> Result<(), String> {
 
 fn terminal() -> bool {
     unsafe { libc::isatty(libc::STDIN_FILENO) == 1 && libc::isatty(libc::STDOUT_FILENO) == 1 }
+}
+
+fn borg_recovery(
+    c: &Credential,
+    repository: &str,
+) -> Result<(String, String, String, String, String), String> {
+    if !repository.starts_with("ssh://")
+        || repository
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || !(0x21..=0x7e).contains(&b))
+    {
+        return Err("repository must be a printable ssh:// URL".into());
+    }
+    let known_path = c.state_dir.join("known-hosts");
+    let metadata = fs::symlink_metadata(&known_path)
+        .map_err(|_| "pin the provider SSH host key before recovery export")?;
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.uid() != 0
+        || metadata.gid() != 0
+        || metadata.permissions().mode() & 0o022 != 0
+    {
+        return Err("unsafe pinned SSH host key file".into());
+    }
+    let known_hosts = fs::read_to_string(&known_path).map_err(|e| e.to_string())?;
+    if known_hosts.trim().is_empty() {
+        return Err("empty pinned SSH host key file".into());
+    }
+    let borg = |arguments: &[&str]| -> Result<String, String> {
+        let result = Command::new("/run/current-system/sw/bin/borg")
+            .args(arguments)
+            .env_clear()
+            .env("HOME", "/root")
+            .env("BORG_PASSCOMMAND", format!("/run/current-system/sw/bin/cat {}", c.state_dir.join("passphrase").display()))
+            .env("BORG_RSH", format!("/run/current-system/sw/bin/ssh -i {} -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={} -o PasswordAuthentication=no", c.state_dir.join("maintenance-key").display(), known_path.display()))
+            .stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+        if !result.status.success() {
+            return Err(format!(
+                "Borg recovery query failed: {}",
+                String::from_utf8_lossy(&result.stderr).trim()
+            ));
+        }
+        String::from_utf8(result.stdout).map_err(|e| e.to_string())
+    };
+    let version = borg(&["--version"])?.trim().to_owned();
+    if !version.starts_with("borg 1.") {
+        return Err("recovery export requires Borg 1.x".into());
+    }
+    let info: serde_json::Value =
+        serde_json::from_str(&borg(&["info", "--json", repository])?).map_err(|e| e.to_string())?;
+    let id = info["repository"]["id"]
+        .as_str()
+        .ok_or("Borg repository ID unavailable")?;
+    let mode = info["encryption"]["mode"]
+        .as_str()
+        .ok_or("Borg encryption mode unavailable")?;
+    if id.len() != 64
+        || !id.bytes().all(|b| b.is_ascii_hexdigit())
+        || !matches!(mode, "repokey" | "repokey-blake2")
+    {
+        return Err("unexpected Borg repository ID or encryption mode".into());
+    }
+    let export = borg(&["key", "export", repository, "-"])?;
+    if !export.starts_with("BORG_KEY ") {
+        return Err("Borg key export was empty or invalid".into());
+    }
+    Ok((id.into(), mode.into(), export, version, known_hosts))
 }
 
 fn private_file(path: &Path) -> Result<bool, String> {
