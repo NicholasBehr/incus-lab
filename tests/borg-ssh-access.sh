@@ -23,15 +23,17 @@ borg init --encryption=repokey "$BORG_REPO"
 dd if=/dev/urandom of="$work/payload" bs=1M count=8 status=none
 cd "$work"
 backup
-borg create --compression none "$BORG_REPO::fixture" payload
-borg extract --stdout "$BORG_REPO::fixture" payload | cmp payload -
-borg delete "$BORG_REPO::fixture"
+borg create --compression none "$BORG_REPO::fixture-1" payload
+borg extract --stdout "$BORG_REPO::fixture-1" payload | cmp payload -
+borg create --compression none "$BORG_REPO::fixture-2" payload
 # Append-only protects committed segment data, not archive manifest visibility.
 segments() {
   # shellcheck disable=SC2016 # Expanded by the guest shell.
   incus exec borg-server --project test -- sh -c 'find "$1/data" -type f -exec sha256sum {} + | sort' sh "/home/borg/$repo_name"
 }
 segments > before
+borg prune --keep-last=1 --glob-archives 'fixture-*' "$BORG_REPO"
+test "$(borg list --short "$BORG_REPO")" = fixture-2
 borg compact "$BORG_REPO"
 segments > after
 test -z "$(comm -23 before after)"
@@ -47,4 +49,4 @@ if cmp -s before compacted; then
   echo 'maintenance compaction did not reclaim deleted data' >&2
   exit 1
 fi
-printf 'append-only preserves committed segments; maintenance compacts; repository deletion denied\n'
+printf 'append-only prune preserves committed segments; full-access compaction reclaims them; repository deletion denied\n'

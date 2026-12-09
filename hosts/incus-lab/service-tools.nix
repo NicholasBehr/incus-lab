@@ -1,5 +1,9 @@
 { config, pkgs, ... }:
 {
+  environment.systemPackages = [
+    pkgs.borgbackup
+    pkgs.openssh
+  ];
   imports = [
     ../../modules/nixos/service-enrollment.nix
     ../../modules/nixos/service-deployment.nix
@@ -9,6 +13,12 @@
     instanceType = "host";
     service = config.networking.hostName;
     credentials = {
+      borg = {
+        kind = "borg";
+        binary = "${pkgs.openssh}/bin/ssh-keygen";
+        home = "/root";
+        stateDir = "/var/lib/incus-backup-credentials";
+      };
       github = {
         kind = "github";
         binary = "${pkgs.gh}/bin/gh";

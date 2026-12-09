@@ -19,7 +19,6 @@ let
           knownHostsFile = "/var/lib/incus-backup-credentials/known-hosts";
           maintenance = {
             enable = true;
-            sshKeyFile = "/var/lib/incus-backup-credentials/maintenance-key";
           };
         };
       }
@@ -61,13 +60,10 @@ assert verifyTimer.timerConfig.Persistent;
 assert verifyTimer.timerConfig.Unit == "incus-backup-verify.service";
 assert !(disabled.config.systemd.timers ? incus-backup);
 assert !(disabled.config.systemd.timers ? incus-backup-verify);
-assert builtins.elem "ssh-key:/var/lib/incus-backup-credentials/maintenance-key"
-  configured.config.systemd.services.incus-backup-maintain.serviceConfig.LoadCredential;
 assert
-  !(builtins.elem "ssh-key:/var/lib/incus-backup-credentials/maintenance-key" service.serviceConfig.LoadCredential);
+  configured.config.systemd.services.incus-backup-maintain.serviceConfig.LoadCredential
+  == service.serviceConfig.LoadCredential;
 assert
-  configured.config.systemd.services.incus-backup-maintain.serviceConfig.ExecStart == [
-    "${runner}/bin/incus-backup prune"
-    "${runner}/bin/incus-backup compact"
-  ];
+  configured.config.systemd.services.incus-backup-maintain.serviceConfig.ExecStart
+  == "${runner}/bin/incus-backup prune";
 true

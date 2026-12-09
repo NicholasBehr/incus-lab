@@ -100,7 +100,6 @@
       knownHostsFile = "/root/borg-known-hosts";
       maintenance = {
         enable = true;
-        sshKeyFile = "/root/borg-hostlab-key";
       };
     };
     incusExclusiveVirtiofs.services = [
