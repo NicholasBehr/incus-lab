@@ -37,38 +37,35 @@ conflicting invocation fails visibly rather than running concurrently. Monitor
 unit failures and the age of each service's latest verified archive.
 
 Systemd loads credential files at execution; secrets never enter the Nix store.
-On the host, `sudo service-enroll enroll borg` asks whether the repository is
-new or existing. For a new repository it generates a 48-byte random passphrase;
-for an existing repository it accepts the current passphrase without terminal
-echo. Both paths generate a fresh Ed25519 SSH keypair in the persistent, root-only
-`/var/lib/incus-backup-credentials` directory. It refuses to replace any existing
-file. The command prints only the public key for registration with the backup
-provider. Grant this key append-only access. Use
-`sudo service-enroll recovery borg 'ssh://USER@HOST/./REPO'` in a private terminal
-after the repository is initialized and its SSH host key is pinned. It queries
-the live repository and displays its URL, ID, encryption mode, Borg version,
+On the host, `sudo service-enroll enroll borg` asks for the BorgBase repository
+URL and whether it is new or existing. For a new repository it generates a
+48-byte random passphrase; for an existing repository it accepts the current
+passphrase without terminal echo. It generates an Ed25519 SSH keypair in the
+persistent, root-only `/var/lib/incus-backup-credentials` directory. Assign the
+displayed public key to the new BorgBase repository with append-only access,
+then type `ready` in the interactive command. The command scans the SSH host key and
+requires you to type the matching fingerprint shown in BorgBase before pinning
+it. For a new repository it initializes encrypted Borg 1 storage through the
+append-only key. Enrollment finishes only after it verifies repository access,
+the encryption mode and the key export. If interrupted, rerun the command; it
+reuses existing credentials and does not replace an initialized repository.
+It prints the repository URL to copy into the Nix backup configuration below.
+
+Later, use `sudo service-enroll recovery borg` in a private terminal. It queries
+the enrolled repository and displays its URL, ID, encryption mode, Borg version,
 encrypted key export and passphrase. Save that repository recovery record in
-1Password. The SSH keys are replaceable through the BorgBase account, and the
+1Password. The SSH key is replaceable through the BorgBase account, and the
 provider's published SSH host key can be verified and pinned again on a new host.
 Retain independent access to the BorgBase account and verify the 1Password copy
 by a separate restore rehearsal.
 The CLI does not contact or write to 1Password and cannot attest that a copy was
 saved. Do not run the recovery display in a recorded terminal session.
 
-For a new BorgBase repository, initialize it with a temporary full-access key
-from an operator machine, then remove that key's repository access. The host's
-enrolled key needs append-only access to the initialized repository. Keep
-full-access recovery access outside the host and configure BorgBase's Compaction
-tab for scheduled cleanup after reviewing the retention schedule.
-
-The repository endpoint and its SSH host key must be obtained from the provider
-after repository creation. Pin the verified key in the declared `known-hosts`
-file; the generator does not trust a key fetched over an unauthenticated network.
-The Borg repository must already be initialized with the selected passphrase
-before enabling the backup unit. `service-enroll status` checks the local
-generated material; it does not assert that the remote repository is configured.
-The recovery display refuses an unavailable repository, unknown encryption mode,
-or missing key export; locally generated credentials alone are incomplete.
+Keep full-access recovery access outside the host and configure BorgBase's
+Compaction tab for scheduled cleanup after reviewing the retention schedule.
+`service-enroll status` checks the locally completed enrollment; `enroll borg`
+and `recovery borg` also verify remote access. The recovery display refuses an
+unavailable repository, unknown encryption mode, or missing key export.
 The current host recovery workflow supports Borg 1 `repokey` and
 `repokey-blake2`. A `keyfile` repository needs a separate persistent Borg key
 file and explicit key-location configuration before it can be used here.

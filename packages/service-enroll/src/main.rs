@@ -91,7 +91,7 @@ fn main() {
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     let action = args.next().ok_or(
-        "usage: service-enroll <list|status|enroll|identity|initialize|prepare|resume> [name] | recovery borg SSH_REPOSITORY_URL",
+        "usage: service-enroll <list|status|enroll|identity|initialize|prepare|resume> [name] | recovery borg",
     )?;
     let selected = args.next();
     let repository = args.next();
@@ -110,7 +110,7 @@ fn run() -> Result<(), String> {
         )
     {
         return Err(
-            "usage: service-enroll <list|status|enroll|identity|initialize|prepare|resume> [name] | recovery borg SSH_REPOSITORY_URL"
+            "usage: service-enroll <list|status|enroll|identity|initialize|prepare|resume> [name] | recovery borg"
                 .into(),
         );
     }
@@ -234,9 +234,16 @@ fn run() -> Result<(), String> {
             if !matches!(verify(credential)?, State::Ready) {
                 return Err("Borg recovery material is incomplete".into());
             }
-            let repository = repository
+            let saved_repository = fs::read_to_string(credential.state_dir.join("repository"))
+                .map_err(|e| e.to_string())?;
+            let saved_repository = saved_repository.trim_end();
+            if repository
                 .as_deref()
-                .ok_or("recovery requires an SSH repository URL")?;
+                .is_some_and(|url| url != saved_repository)
+            {
+                return Err("recovery URL does not match the enrolled repository".into());
+            }
+            let repository = saved_repository;
             let (id, mode, export, version) = borg_recovery(credential, repository)?;
             println!("Repository: {repository}\nRepository ID: {id}\nEncryption: {mode}\nBorg: {version}");
             println!("----- Borg key export -----\n{export}----- end Borg key export -----");
@@ -259,7 +266,9 @@ fn run() -> Result<(), String> {
             continue;
         }
         let mut state = verify(credential)?;
-        if action == "enroll" && matches!(state, State::Missing) {
+        if action == "enroll"
+            && (matches!(state, State::Missing) || matches!(credential.kind, Kind::Borg))
+        {
             if !terminal() {
                 return Err(
                     "enrollment needs an interactive terminal; never pass tokens in arguments"
@@ -450,8 +459,10 @@ fn validate_manifest(m: &Manifest) -> Result<(), String> {
                 if c.uid != 0
                     && c.gid != 0
                     && c.remote == "lab-test"
-                    && c.endpoint.starts_with("https://")
-                    && c.endpoint.ends_with(":443") => {}
+                    && ((c.endpoint.starts_with("https://") && c.endpoint.ends_with(":443"))
+                        || c.endpoint
+                            .strip_prefix("tailscale-peer:")
+                            .is_some_and(valid_name)) => {}
             Kind::Borg if host && c.uid == 0 && c.gid == 0 => {}
             _ => return Err(format!("invalid {} provider settings", c.name)),
         }
@@ -655,6 +666,45 @@ fn output(mut cmd: Command) -> Result<Output, String> {
     cmd.stdin(Stdio::null()).output().map_err(|e| e.to_string())
 }
 
+fn peer_endpoint(peer: &str, dns_name: &str) -> Result<String, String> {
+    if !valid_name(peer) {
+        return Err("invalid Tailscale peer service name".into());
+    }
+    let dns_name = dns_name.trim_end_matches('.');
+    let (_, tailnet) = dns_name
+        .split_once('.')
+        .ok_or("own Tailscale FQDN is unavailable")?;
+    if !tailnet.ends_with(".ts.net")
+        || tailnet.split('.').count() < 3
+        || !tailnet
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    {
+        return Err("own Tailscale FQDN is invalid".into());
+    }
+    Ok(format!("https://{peer}.{tailnet}:443"))
+}
+
+fn incus_endpoint(c: &Credential) -> Result<String, String> {
+    let Some(peer) = c.endpoint.strip_prefix("tailscale-peer:") else {
+        return Ok(c.endpoint.clone());
+    };
+    let mut cmd = Command::new("/run/current-system/sw/bin/tailscale");
+    cmd.args(["status", "--json", "--peers=false"])
+        .env_clear()
+        .env("HOME", "/root");
+    let result = output(cmd)?;
+    if !result.status.success() {
+        return Err("Tailscale status is unavailable; enroll Tailscale first".into());
+    }
+    let json: serde_json::Value =
+        serde_json::from_slice(&result.stdout).map_err(|e| e.to_string())?;
+    if json["BackendState"] != "Running" || json["Self"]["Online"] != true {
+        return Err("Tailscale is not online".into());
+    }
+    peer_endpoint(peer, json["Self"]["DNSName"].as_str().unwrap_or_default())
+}
+
 fn verify(c: &Credential) -> Result<State, String> {
     let mut cmd = command(c);
     match c.kind {
@@ -693,7 +743,7 @@ fn verify(c: &Credential) -> Result<State, String> {
         Kind::IncusTest => {
             cmd.args(["remote", "list", "--format", "csv"]);
             let result = output(cmd)?;
-            let expected = format!("{},{}", c.remote, c.endpoint);
+            let expected = format!("{},{}", c.remote, incus_endpoint(c)?);
             if !result.status.success()
                 || !String::from_utf8_lossy(&result.stdout).lines().any(|line| {
                     line.starts_with(&expected)
@@ -785,7 +835,8 @@ fn enroll(c: &Credential) -> Result<(), String> {
             ]);
         }
         Kind::IncusTest => {
-            cmd.args(["remote", "add", &c.remote, &c.endpoint, "--project", "test"]);
+            let endpoint = incus_endpoint(c)?;
+            cmd.args(["remote", "add", &c.remote, &endpoint, "--project", "test"]);
         }
         Kind::Borg => unreachable!(),
     }
@@ -807,17 +858,62 @@ fn terminal() -> bool {
     unsafe { libc::isatty(libc::STDIN_FILENO) == 1 && libc::isatty(libc::STDOUT_FILENO) == 1 }
 }
 
+fn borg_host(repository: &str) -> Result<&str, String> {
+    let address = repository
+        .strip_prefix("ssh://")
+        .ok_or("repository must be an ssh:// URL")?;
+    let (account, path) = address
+        .split_once("/./")
+        .ok_or("repository must include /./REPO")?;
+    let (user, host) = account
+        .split_once('@')
+        .ok_or("repository must include USER@HOST")?;
+    if user.is_empty()
+        || host.is_empty()
+        || path.is_empty()
+        || !user
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        || !path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        || host.split('.').any(|label| {
+            label.is_empty()
+                || !label.as_bytes()[0].is_ascii_alphanumeric()
+                || !label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+        })
+    {
+        return Err("repository URL contains unsupported characters".into());
+    }
+    Ok(host)
+}
+
+fn borg_output(c: &Credential, arguments: &[&str]) -> Result<String, String> {
+    let known_path = c.state_dir.join("known-hosts");
+    let result = Command::new("/run/current-system/sw/bin/borg")
+        .args(arguments)
+        .env_clear()
+        .env("HOME", "/root")
+        .env("BORG_PASSCOMMAND", format!("/run/current-system/sw/bin/cat {}", c.state_dir.join("passphrase").display()))
+        .env("BORG_RSH", format!("/run/current-system/sw/bin/ssh -i {} -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={} -o PasswordAuthentication=no", c.state_dir.join("append-only-key").display(), known_path.display()))
+        .stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+    if !result.status.success() {
+        return Err(format!(
+            "Borg command failed: {}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        ));
+    }
+    String::from_utf8(result.stdout).map_err(|e| e.to_string())
+}
+
 fn borg_recovery(
     c: &Credential,
     repository: &str,
 ) -> Result<(String, String, String, String), String> {
-    if !repository.starts_with("ssh://")
-        || repository
-            .bytes()
-            .any(|b| b.is_ascii_whitespace() || !(0x21..=0x7e).contains(&b))
-    {
-        return Err("repository must be a printable ssh:// URL".into());
-    }
+    borg_host(repository)?;
     let known_path = c.state_dir.join("known-hosts");
     let metadata = fs::symlink_metadata(&known_path)
         .map_err(|_| "pin the provider SSH host key before recovery export")?;
@@ -833,28 +929,13 @@ fn borg_recovery(
     if known_hosts.trim().is_empty() {
         return Err("empty pinned SSH host key file".into());
     }
-    let borg = |arguments: &[&str]| -> Result<String, String> {
-        let result = Command::new("/run/current-system/sw/bin/borg")
-            .args(arguments)
-            .env_clear()
-            .env("HOME", "/root")
-            .env("BORG_PASSCOMMAND", format!("/run/current-system/sw/bin/cat {}", c.state_dir.join("passphrase").display()))
-            .env("BORG_RSH", format!("/run/current-system/sw/bin/ssh -i {} -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={} -o PasswordAuthentication=no", c.state_dir.join("append-only-key").display(), known_path.display()))
-            .stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
-        if !result.status.success() {
-            return Err(format!(
-                "Borg recovery query failed: {}",
-                String::from_utf8_lossy(&result.stderr).trim()
-            ));
-        }
-        String::from_utf8(result.stdout).map_err(|e| e.to_string())
-    };
-    let version = borg(&["--version"])?.trim().to_owned();
+    let version = borg_output(c, &["--version"])?.trim().to_owned();
     if !version.starts_with("borg 1.") {
         return Err("recovery export requires Borg 1.x".into());
     }
     let info: serde_json::Value =
-        serde_json::from_str(&borg(&["info", "--json", repository])?).map_err(|e| e.to_string())?;
+        serde_json::from_str(&borg_output(c, &["info", "--json", repository])?)
+            .map_err(|e| e.to_string())?;
     let id = info["repository"]["id"]
         .as_str()
         .ok_or("Borg repository ID unavailable")?;
@@ -867,7 +948,7 @@ fn borg_recovery(
     {
         return Err("unexpected Borg repository ID or encryption mode".into());
     }
-    let export = borg(&["key", "export", repository, "-"])?;
+    let export = borg_output(c, &["key", "export", repository, "-"])?;
     if !export.starts_with("BORG_KEY ") {
         return Err("Borg key export was empty or invalid".into());
     }
@@ -891,7 +972,7 @@ fn private_file(path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-fn verify_borg(c: &Credential) -> Result<State, String> {
+fn verify_borg_material(c: &Credential) -> Result<State, String> {
     let paths = ["passphrase", "append-only-key"];
     let mut present = 0;
     for file in paths {
@@ -949,20 +1030,64 @@ fn verify_borg(c: &Credential) -> Result<State, String> {
     Ok(State::Ready)
 }
 
-fn enroll_borg(c: &Credential) -> Result<(), String> {
-    for file in ["passphrase", "append-only-key", "append-only-key.pub"] {
-        if fs::symlink_metadata(c.state_dir.join(file)).is_ok() {
-            return Err("Borg files already exist; inspect them before retrying".into());
+fn verify_borg(c: &Credential) -> Result<State, String> {
+    let material = verify_borg_material(c)?;
+    if !matches!(material, State::Ready) {
+        return Ok(material);
+    }
+    for file in ["known-hosts", "repository"] {
+        if !private_file(&c.state_dir.join(file))? {
+            return Ok(State::Invalid(format!(
+                "Borg enrollment is incomplete: {file}"
+            )));
         }
     }
-    print!("Borg repository: [n]ew or [e]xisting? ");
-    std::io::stdout().flush().map_err(|e| e.to_string())?;
-    let mut choice = String::new();
-    std::io::stdin()
-        .read_line(&mut choice)
-        .map_err(|e| e.to_string())?;
-    let secret = match choice.trim() {
-        "n" | "new" => {
+    let repository =
+        fs::read_to_string(c.state_dir.join("repository")).map_err(|e| e.to_string())?;
+    let host = match borg_host(repository.trim_end()) {
+        Ok(host) => host,
+        Err(error) => return Ok(State::Invalid(error)),
+    };
+    let known_hosts =
+        fs::read_to_string(c.state_dir.join("known-hosts")).map_err(|e| e.to_string())?;
+    if !known_hosts.starts_with(&format!("{host} ssh-rsa ")) || known_hosts.lines().count() != 1 {
+        return Ok(State::Invalid(
+            "Borg SSH host key does not match repository host".into(),
+        ));
+    }
+    Ok(State::Ready)
+}
+
+fn enroll_borg(c: &Credential) -> Result<(), String> {
+    if matches!(verify_borg(c)?, State::Ready) {
+        let repository =
+            fs::read_to_string(c.state_dir.join("repository")).map_err(|e| e.to_string())?;
+        borg_recovery(c, repository.trim_end())?;
+        println!("Borg repository is already enrolled and reachable.");
+        return Ok(());
+    }
+    let material = verify_borg_material(c)?;
+    if let State::Invalid(error) = &material {
+        return Err(error.clone());
+    }
+    let saved = c.state_dir.join("repository");
+    let repository = if private_file(&saved)? {
+        fs::read_to_string(&saved)
+            .map_err(|e| e.to_string())?
+            .trim_end()
+            .to_owned()
+    } else {
+        prompt("Borg repository URL (ssh://USER@HOST/./repo): ")?
+    };
+    let host = borg_host(&repository)?;
+    let choice = prompt("Borg repository: [n]ew or [e]xisting? ")?;
+    let new_repository = match choice.as_str() {
+        "n" | "new" => true,
+        "e" | "existing" => false,
+        _ => return Err("choose n or e; no Borg files were changed".into()),
+    };
+    if matches!(material, State::Missing) {
+        let secret = if new_repository {
             let mut random = [0u8; 48];
             File::open("/dev/urandom")
                 .and_then(|mut file| file.read_exact(&mut random))
@@ -971,14 +1096,141 @@ fn enroll_borg(c: &Credential) -> Result<(), String> {
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>()
-        }
-        "e" | "existing" => read_secret_tty("Existing Borg passphrase: ")?,
-        _ => return Err("choose n or e; no Borg files were written".into()),
-    };
-    if secret.is_empty() || secret.len() > 4096 || secret.contains(['\n', '\r']) {
-        return Err("invalid Borg passphrase length or line break".into());
+        } else {
+            read_secret_tty("Existing Borg passphrase: ")?
+        };
+        write_borg(c, &secret)?;
+    } else {
+        println!("Reusing the existing Borg passphrase and SSH key.");
     }
-    write_borg(c, &secret)
+    let public =
+        fs::read_to_string(c.state_dir.join("append-only-key.pub")).map_err(|e| e.to_string())?;
+    println!(
+        "Assign this public key to {repository} with append-only access in BorgBase:\n{}",
+        public.trim_end()
+    );
+    if prompt("Type ready after assigning the key and creating the BorgBase repository: ")?
+        != "ready"
+    {
+        return Err("BorgBase repository assignment was not confirmed".into());
+    }
+    pin_borg_host(c, host)?;
+    if !borg_output(c, &["--version"])?
+        .trim()
+        .starts_with("borg 1.")
+    {
+        return Err("Borg enrollment requires Borg 1.x".into());
+    }
+    if new_repository && borg_output(c, &["info", "--json", &repository]).is_err() {
+        borg_output(c, &["init", "--encryption=repokey-blake2", &repository])?;
+    }
+    borg_recovery(c, &repository)?;
+    if !private_file(&saved)? {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&saved)
+            .map_err(|e| e.to_string())?;
+        writeln!(file, "{repository}").map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        File::open(&c.state_dir)
+            .and_then(|file| file.sync_all())
+            .map_err(|e| e.to_string())?;
+    }
+    println!("Borg enrollment complete. Set services.incusBackup.repository = \"{repository}\" in the host configuration. Run service-enroll recovery borg later in a private terminal for the 1Password record.");
+    Ok(())
+}
+
+fn prompt(label: &str) -> Result<String, String> {
+    print!("{label}");
+    std::io::stdout().flush().map_err(|e| e.to_string())?;
+    let mut answer = String::new();
+    let count = std::io::stdin()
+        .read_line(&mut answer)
+        .map_err(|e| e.to_string())?;
+    if count == 0 {
+        return Err("terminal input closed during enrollment".into());
+    }
+    Ok(answer.trim().to_owned())
+}
+
+fn pin_borg_host(c: &Credential, host: &str) -> Result<(), String> {
+    let scanner = c.binary.with_file_name("ssh-keyscan");
+    let scan = Command::new(scanner)
+        .args(["-T", "10", "-t", "rsa", host])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !scan.status.success() {
+        return Err("BorgBase SSH host-key scan failed".into());
+    }
+    let scan = String::from_utf8(scan.stdout).map_err(|e| e.to_string())?;
+    let keys: std::collections::BTreeSet<_> = scan
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+        .collect();
+    if keys.len() != 1 {
+        return Err("BorgBase returned no unique RSA host key".into());
+    }
+    let key = *keys.iter().next().ok_or("missing BorgBase host key")?;
+    let fields: Vec<_> = key.split_whitespace().collect();
+    if fields.len() != 3 || fields[0] != host || fields[1] != "ssh-rsa" {
+        return Err("unexpected BorgBase SSH host-key response".into());
+    }
+    let mut fingerprint_command = Command::new(&c.binary);
+    fingerprint_command
+        .args(["-lf", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut fingerprint_process = fingerprint_command.spawn().map_err(|e| e.to_string())?;
+    fingerprint_process
+        .stdin
+        .take()
+        .ok_or("SSH fingerprint input unavailable")?
+        .write_all(format!("{key}\n").as_bytes())
+        .map_err(|e| e.to_string())?;
+    let fingerprint_result = fingerprint_process
+        .wait_with_output()
+        .map_err(|e| e.to_string())?;
+    if !fingerprint_result.status.success() {
+        return Err("could not compute BorgBase SSH host-key fingerprint".into());
+    }
+    let fingerprint_output =
+        String::from_utf8(fingerprint_result.stdout).map_err(|e| e.to_string())?;
+    let fingerprint = fingerprint_output
+        .split_whitespace()
+        .nth(1)
+        .ok_or("missing SSH fingerprint")?;
+    if !fingerprint.starts_with("SHA256:") {
+        return Err("expected a SHA256 SSH host-key fingerprint".into());
+    }
+    println!("Observed {host} RSA host-key fingerprint: {fingerprint}");
+    let expected = prompt("Type the fingerprint shown for this repository in BorgBase: ")?;
+    if expected != fingerprint {
+        return Err("BorgBase host-key fingerprint mismatch; nothing was pinned".into());
+    }
+    let path = c.state_dir.join("known-hosts");
+    if private_file(&path)? {
+        if fs::read_to_string(&path)
+            .map_err(|e| e.to_string())?
+            .trim_end()
+            != key
+        {
+            return Err("pinned BorgBase SSH host key differs; inspect before retrying".into());
+        }
+    } else {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        writeln!(file, "{key}").map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn write_borg(c: &Credential, secret: &str) -> Result<(), String> {
@@ -1078,6 +1330,34 @@ fn read_secret_tty(prompt: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_endpoint_uses_own_tailnet_name() {
+        assert_eq!(
+            peer_endpoint("incus-lab", "t3-disposable.example.ts.net.").unwrap(),
+            "https://incus-lab.example.ts.net:443"
+        );
+        assert!(peer_endpoint("-bad", "t3-disposable.example.ts.net.").is_err());
+        assert!(peer_endpoint("incus-lab", "t3-disposable.example.com.").is_err());
+    }
+
+    #[test]
+    fn borg_repository_url_is_restricted_and_extracts_host() {
+        assert_eq!(
+            borg_host("ssh://backup@backup.example.test/./repo").unwrap(),
+            "backup.example.test"
+        );
+        for url in [
+            "ssh://host/./repo",
+            "ssh://user@host:2222/./repo",
+            "ssh://user@host/./repo/other",
+            "ssh://user@host/./repo;touch",
+            "ssh://user@host/./",
+            "ssh://user@-host/./repo",
+        ] {
+            assert!(borg_host(url).is_err(), "accepted {url}");
+        }
+    }
 
     #[test]
     fn borg_generation_is_private_and_refuses_replacement() {
