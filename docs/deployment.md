@@ -53,7 +53,9 @@ The workflow verifies the exact source commit's CI result before building.
 `service-deploy import` confirms the run succeeded on `main`, identifies the
 service from its artifact, fetches the exact source commit, checks the artifact
 digest and embedded checksums and source revision, then imports it under the
-lifecycle lock. The full image fingerprint is printed when import completes.
+lifecycle lock. The image description includes the service and short source
+revision so it is identifiable in `incus image list`. The full image
+fingerprint is printed when import completes.
 Use it to create a uniquely named instance:
 
 1. Create an instance:

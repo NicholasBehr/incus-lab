@@ -454,10 +454,12 @@ fn import_artifact(
             require(old == value, "existing image has conflicting provenance")?;
         }
     }
+    let description = format!("incus-lab {kind} service ({})", &revision[..8]);
     execute(incus(project).args([
         "image",
         "set-property",
         fingerprint,
+        &format!("description={description}"),
         &format!("user.service.kind={kind}"),
         &format!("user.service.revision={revision}"),
         &format!("user.service.repository={}", config.repository),

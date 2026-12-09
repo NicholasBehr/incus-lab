@@ -156,6 +156,8 @@ else:
         result = run(executable, "import", project, "1")
         fingerprint = result.strip().splitlines()[-1]
         assert len(fingerprint) == 64, result
+        description = incus("image", "get-property", fingerprint, "description").strip()
+        assert description == f"incus-lab t3code service ({revision[:8]})", description
         assert before == sorted(p.name for p in Path("/var/tmp").glob("service-deploy-*"))
         print("PASS: main-only artifact validation, checksum verification, import and temporary cleanup", flush=True)
         run(executable, "create", project, "deploy-fixture", fingerprint)
