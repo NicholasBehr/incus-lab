@@ -173,18 +173,32 @@ else:
         assert images_before == {v["fingerprint"] for v in json.loads(incus("image", "list", "--format", "json"))}
         resolve()  # Failure was before any import and the inspected image set is unchanged.
         result = run(executable, "import", project, "1")
-        fingerprint = result.strip().splitlines()[-1]
-        assert len(fingerprint) == 64, result
+        alias = result.strip().splitlines()[-1]
+        assert re.fullmatch(rf"{re.escape(kind)}-\d{{8}}T\d{{6}}", alias), result
+        fingerprint = json.loads(run("incus", "--force-local", "query",
+                                     f"/1.0/images/aliases/{alias}?project={project}"))["target"]
+        assert re.fullmatch(r"[0-9a-f]{64}", fingerprint), fingerprint
+        # Unknown and remote-qualified aliases must fail before provisioning.
+        for invalid in ["missing-fixture-alias", f"local:{alias}"]:
+            run(executable, "create", project, "deploy-fixture", invalid, good=False)
+            assert not journal.exists()
+            assert not any(v["name"] == "deploy-fixture" for v in json.loads(incus("list", "--format", "json")))
         description = incus("image", "get-property", fingerprint, "description").strip()
         assert description == f"incus-lab {kind} service ({revision[:8]})", description
         assert before == sorted(p.name for p in Path("/var/tmp").glob("service-deploy-*"))
-        print("PASS: main-only artifact validation, checksum verification, import and temporary cleanup", flush=True)
-        run(executable, "create", project, "deploy-fixture", fingerprint)
+        print("PASS: main-only artifact validation, short Incus alias, invalid alias refusal and temporary cleanup", flush=True)
+        run(executable, "create", project, "deploy-fixture", alias)
         assert not journal.exists()
-        status = run("incus", "--force-local", "--project", project, "exec", "deploy-fixture", "--",
-                     "/run/current-system/sw/bin/service-enroll", "status", good=False)
-        assert "invalid state directory" not in status, status
-        assert status.count("not enrolled") == (4 if kind == "t3code" else 1), status
+        credentials = ["codex", "github", "tailscale"] if kind == "t3code" else ["tailscale"]
+        for credential in credentials:
+            status = run("incus", "--force-local", "--project", project, "exec", "deploy-fixture", "--",
+                         "/run/current-system/sw/bin/service-enroll", "status", credential, good=False)
+            assert "invalid state directory" not in status, status
+            assert f"{credential}: not enrolled" in status, status
+        if kind == "t3code":
+            status = run("incus", "--force-local", "--project", project, "exec", "deploy-fixture", "--",
+                         "/run/current-system/sw/bin/service-enroll", "status", "incus-test", good=False)
+            assert "Tailscale is not online" in status, status
         incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/touch", "/root/root-only", "/persist/retained")
         for role in roles:
             incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/touch", f"/{role}/retained")
@@ -214,7 +228,7 @@ else:
             (work / "fail-backup").unlink()
             assert not journal.exists()
             assert json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))["status"] == "Running"
-        run(executable, "rotate", project, "deploy-fixture", fingerprint)
+        run(executable, "rotate", project, "deploy-fixture", alias)
         paperless_smoke("verify")
         for role in roles:
             incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/test", "-f", f"/{role}/retained")

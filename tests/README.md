@@ -71,7 +71,9 @@ creates an unprivileged synthetic fetch account, a temporary Git repository and
 GitHub API responses; it does not use real GitHub credentials. It verifies
 main-only import, digest/checksums, temporary-file cleanup, locked provisioning,
 wrong-project rejection before shutdown, root replacement, retained data and
-paired recovery snapshot metadata. Set `SERVICE_DEPLOY_TEST_PROJECT=prod` **only
+paired recovery snapshot metadata. It checks the short timestamp alias stored in
+Incus, uses that alias for create and rotate, and rejects unknown or remote-qualified
+aliases before provisioning. Set `SERVICE_DEPLOY_TEST_PROJECT=prod` **only
 inside that marked disposable nested host** to additionally exercise real encrypted
 Borg upload/data verification, targeted backup isolation, failed-backup refusal and
 stale-success refusal. This mode installs a temporary template using the existing
