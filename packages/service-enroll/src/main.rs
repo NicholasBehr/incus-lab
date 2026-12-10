@@ -198,6 +198,17 @@ fn run() -> Result<(), String> {
         if !c.state_dir.join("tailscaled.state").is_file() {
             return Err("Tailscale is not enrolled".into());
         }
+        let mut status = command(c);
+        status.args(["status", "--json"]);
+        let status = output(status)?;
+        if !status.status.success() {
+            return Err("cannot inspect Tailscale before resuming".into());
+        }
+        let status: serde_json::Value =
+            serde_json::from_slice(&status.stdout).map_err(|error| error.to_string())?;
+        if !tailscale_can_resume(&status) {
+            return Err("Tailscale needs interactive enrollment or device approval; automatic resume left the login attempt unchanged".into());
+        }
         let mut cmd = command(c);
         tailscale_up(&mut cmd, c, "30s");
         if !cmd
@@ -803,6 +814,18 @@ fn verify(c: &Credential) -> Result<State, String> {
             Ok(State::Ready)
         }
     }
+}
+
+fn tailscale_can_resume(json: &serde_json::Value) -> bool {
+    // A machine key/state file exists before the first login. Background `up`
+    // calls in that state can initiate another interactive authentication flow.
+    // NoState is also seen at cold startup with a persisted node key; that
+    // identity can resume without initiating interactive authentication.
+    json["HaveNodeKey"] == true
+        && matches!(
+            json["BackendState"].as_str(),
+            Some("Running" | "Stopped" | "Starting" | "NoState")
+        )
 }
 
 fn tailscale_state(json: &serde_json::Value, c: &Credential) -> State {
@@ -1473,6 +1496,26 @@ mod tests {
         assert!(
             matches!(tailscale_state(&ready, &c), State::Invalid(reason) if reason.contains("required tag"))
         );
+    }
+
+    #[test]
+    fn background_resume_never_starts_an_interactive_login() {
+        for state in ["NeedsLogin", "NeedsMachineAuth", "unknown"] {
+            for key in [false, true] {
+                assert!(!tailscale_can_resume(
+                    &serde_json::json!({"BackendState":state,"HaveNodeKey":key})
+                ));
+            }
+        }
+        for state in ["Running", "Stopped", "Starting", "NoState"] {
+            assert!(tailscale_can_resume(
+                &serde_json::json!({"BackendState":state,"HaveNodeKey":true})
+            ));
+            assert!(!tailscale_can_resume(
+                &serde_json::json!({"BackendState":state,"HaveNodeKey":false})
+            ));
+        }
+        assert!(!tailscale_can_resume(&serde_json::json!({})));
     }
 
     #[test]

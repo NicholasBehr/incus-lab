@@ -95,6 +95,9 @@ device identity was revoked, rerun `service-enroll enroll tailscale` from the
 host-local guest console and type `replace` only after checking the reported
 mismatch. This logs out the old identity and requests a new interactive login;
 an ordinary offline period does not automatically erase the persisted identity.
+Automatic resume checks that a node key exists and login is not pending before
+calling `tailscale up`; a machine-key state file alone is insufficient. This keeps
+its retry loop from replacing an operator's pending enrollment flow.
 Tailscale reachability to the Incus host does not grant host or project authority.
 Use T3's installed CLI help for its current pairing procedure; keep its own
 session authentication enabled. Verify browser pairing and a Codex file edit

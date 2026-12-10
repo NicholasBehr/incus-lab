@@ -77,6 +77,31 @@ configured. Tika, Gotenberg, PostgreSQL and Redis have no external ingress.
 The signing secret is generated once in root-owned `/persist/secrets/paperless.env`, is shared by all app
 units, and never appears in Git, the image, or the Nix store.
 
+### Enrollment troubleshooting
+
+Automatic resume must only run `tailscale up` for an existing node identity. A
+machine-key state file can exist before enrollment completes; it is not evidence
+of an enrolled node. `service-enroll resume` checks `HaveNodeKey` and the backend
+state first and leaves pending interactive login/device approval unchanged.
+
+On an older image whose enrollment link is approved but the terminal keeps
+waiting, the resume retry loop may be replacing the pending login. In the
+operator's guest console, interrupt the waiting command, then run:
+
+```sh
+systemctl stop paperless-tailscale-resume
+service-enroll enroll tailscale
+# Open and approve the new link; wait for the command to finish successfully.
+systemctl restart paperless-tailscale-resume paperless-serve
+service-enroll status tailscale
+tailscale status --json | jq '{BackendState, Health, Self: (.Self | {Online, DNSName, Tags})}'
+```
+
+Stopping resume does not stop `tailscaled` or remove its persisted identity. If
+enrollment still waits with resume stopped, inspect `tailscaled` logs and the
+Tailscale admin console for device approval, tag authorization or connectivity
+errors. Do not repeatedly log out or delete the state file to diagnose this.
+
 ## Upgrade and recovery
 
 Update the exact version and source hash in `guests/paperless/package.nix`, copy the
