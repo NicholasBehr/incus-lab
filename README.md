@@ -18,6 +18,7 @@ agents receive Incus credentials restricted to `test`.
 - [T3 Code](docs/t3code.md): configuration, enrollment and current limitations.
 - [Paperless-ngx](docs/paperless.md): document processing, storage and upgrades.
 - [Service backups](docs/backup.md) and [restore](docs/restore.md).
+- [Nix garbage collection and disk usage](docs/nix-maintenance.md).
 - [Incus pools and projects](docs/incus.md), [network boundaries](docs/networking.md),
   [Tailscale policy](docs/tailscale.md) and [HDD standby](docs/hdd-spindown.md).
 

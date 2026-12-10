@@ -9,6 +9,7 @@ also runs it before exporting a guest. CI uses no production credentials.
 | Rust packages and Clippy | Backup journal/lock recovery, Borg archive integrity and retention; enrollment identity/mount validation; deployment provenance and device boundaries |
 | `incus-backup-plan`, `service-devices`, `backup-timer` | Discovery boundaries, canonical volume devices and configured timers |
 | `storage-layout`, host build | Disk inventory constraints and composed NixOS configuration |
+| `nix-maintenance`, `nix-gc` | Shared host/guest collection policy and isolated real GC preserving recovery roots and old profile generations |
 | `network-policy`, `incus-management` | Firewall/peer discovery boundaries and Incus client authentication |
 | `guest-persistence`, `exclusive-virtiofs` | Missing/wrong-volume refusal, synthetic host enrollment and exact-device mmap routing |
 | `reference-http`, `reference-guests`, `t3code-guest`, `paperless-guest` | Listener scope, guest composition, provider compatibility, persistence and service restrictions |

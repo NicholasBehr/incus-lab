@@ -72,6 +72,9 @@ in
     "nix-command"
     "flakes"
   ];
+  # Development builds need more scratch space than fixed application roots.
+  nix.settings.min-free = 2 * 1024 * 1024 * 1024;
+  nix.settings.max-free = 8 * 1024 * 1024 * 1024;
 
   # Codex launches login shells that reset the service unit's PATH.
   environment.systemPackages = [
