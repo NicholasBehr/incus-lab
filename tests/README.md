@@ -62,6 +62,7 @@ nested host (the marker `/etc/incus-backup-synthetic-host-lab` is required):
 
 ```sh
 python3 tests/service-deploy-live.py SERVICE_DEPLOY_PACKAGE ROOTFS_TAR_XZ METADATA_TAR DEPLOYMENT_NIX
+python3 tests/service-deploy-resources-live.py SERVICE_DEPLOY_PACKAGE SYNTHETIC_DEBIAN_CONTAINER_FINGERPRINT
 ```
 
 Use the actual T3 build outputs and `guests/t3code/deployment.nix`. The fixture
@@ -74,6 +75,15 @@ inside that marked disposable nested host** to additionally exercise real encryp
 Borg upload/data verification, targeted backup isolation, failed-backup refusal and
 stale-success refusal. This mode installs a temporary template using the existing
 synthetic Borg unit's credentials; it refuses any non-synthetic repository.
+
+The resource fixture requires the same marked host with its synthetic Borg setup.
+It repackages the supplied disposable Debian image with synthetic provenance, then
+tests real CPU/RAM and root/primary/secondary quota changes, terminal approval and
+decline, noninteractive refusal, approval drift, insufficient capacity (injected),
+failure after resizing, durable recovery evidence and growth-only recovery. It
+uses a minimal health command to exercise the lifecycle independently of T3 or
+Paperless. Failed guests/journals remain for inspection; discard the outer lab
+after exporting logs. Never pass a production image or run this on the real host.
 It removes successful fixtures; on failure,
 inspect retained resources and the exact journal before resolving/retrying.
 Do not run another lifecycle test concurrently. Allow enough memory or temporary
