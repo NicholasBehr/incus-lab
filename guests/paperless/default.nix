@@ -41,6 +41,7 @@ in
   time.timeZone = "Europe/Berlin";
   environment.systemPackages = [
     pkgs.curl
+    pkgs.jq
     pkgs.fontconfig
     app
   ];

@@ -14,6 +14,7 @@ let
   ];
 in
 assert c.boot.isContainer;
+assert builtins.elem guest.pkgs.jq c.environment.systemPackages;
 assert c.services.incusGuestPersistence.identityFromIncus;
 assert c.services.incusGuestPersistence.secondary;
 assert c.services.incusGuestPersistence.project == null;
