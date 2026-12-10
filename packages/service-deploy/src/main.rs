@@ -75,6 +75,25 @@ impl Drop for Temp {
 fn stamp() -> Result<u128> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())
 }
+fn utc_timestamp() -> Result<String> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
+    let seconds: libc::time_t = now.as_secs().try_into()?;
+    let mut value = std::mem::MaybeUninit::<libc::tm>::uninit();
+    if unsafe { libc::gmtime_r(&seconds, value.as_mut_ptr()) }.is_null() {
+        return Err("cannot format image creation time as UTC".into());
+    }
+    let value = unsafe { value.assume_init() };
+    Ok(format!(
+        "{:04}{:02}{:02}T{:02}{:02}{:02}-{:09}Z",
+        value.tm_year + 1900,
+        value.tm_mon + 1,
+        value.tm_mday,
+        value.tm_hour,
+        value.tm_min,
+        value.tm_sec,
+        now.subsec_nanos()
+    ))
+}
 fn require(ok: bool, message: &str) -> Result<()> {
     if ok {
         Ok(())
@@ -421,7 +440,7 @@ fn import_artifact(
         String::from_utf8(embedded)?.trim() == revision,
         "image metadata lacks the matching source pin",
     )?;
-    let alias = format!("service-import-{}", stamp()?);
+    let alias = format!("{kind}-{}-{}", utc_timestamp()?, &revision[..8]);
     progress(&format!(
         "importing verified {kind} image into Incus project {project}"
     ));
@@ -464,9 +483,9 @@ fn import_artifact(
         &format!("user.service.revision={revision}"),
         &format!("user.service.repository={}", config.repository),
     ]))?;
-    execute(incus(project).args(["image", "alias", "delete", &alias]))?;
+    progress(&format!("retaining image alias {alias}"));
     progress(&format!(
-        "import complete: {kind} revision {revision}; image fingerprint {fingerprint}"
+        "import complete: {kind} revision {revision}; image alias {alias}; fingerprint {fingerprint}"
     ));
     // Keep the fingerprint on its own final stdout line for easy copy/paste.
     println!("{fingerprint}");
@@ -494,6 +513,41 @@ fn image_spec(config: &Config, project: &str, fingerprint: &str) -> Result<(Spec
         .as_str()
         .ok_or("missing source revision")?;
     Ok((spec(config, kind, revision)?, kind.into(), revision.into()))
+}
+fn previous_image_spec(
+    config: &Config,
+    project: &str,
+    name: &str,
+    fingerprint: &str,
+) -> Result<(Spec, String, String)> {
+    image_spec(config, project, fingerprint).map_err(|error| {
+        std::io::Error::other(format!(
+            "cannot verify previous root image {fingerprint} for {project}/{name}: {error}\
+             \nInspect the instance and image with:\
+             \n  sudo incus info {name} --project {project}\
+             \n  sudo incus config get {name} volatile.base_image --project {project}\
+             \n  sudo incus image info {fingerprint} --project {project}\
+             \nRestore that exact image and confirm its fingerprint before retrying rotation."
+        ))
+        .into()
+    })
+}
+fn validate_previous_image(
+    config: &Config,
+    project: &str,
+    name: &str,
+    fingerprint: &str,
+    expected_kind: &str,
+    expected_revision: &str,
+) -> Result<()> {
+    let (_, kind, revision) = previous_image_spec(config, project, name, fingerprint)?;
+    if kind != expected_kind || revision != expected_revision {
+        return Err(std::io::Error::other(format!(
+            "previous root image {fingerprint} for {project}/{name} identifies {kind} revision {revision}, but the instance records {expected_kind} revision {expected_revision}. Rotation is blocked. Verify the instance and image with `sudo incus config show {name} --project {project}` and `sudo incus image info {fingerprint} --project {project}`, then restore the exact matching image before retrying."
+        ))
+        .into());
+    }
+    Ok(())
 }
 fn pool(project: &str) -> Result<()> {
     require(
@@ -795,11 +849,10 @@ fn rotate(
     let old_image = old["config"]["volatile.base_image"]
         .as_str()
         .ok_or("missing previous image fingerprint")?;
-    let (_, old_kind, old_revision) = image_spec(config, project, old_image)?;
-    require(
-        old_kind == kind && old["config"]["user.service.revision"] == old_revision,
-        "previous root image/revision is not retained or does not match",
-    )?;
+    let old_revision = old["config"]["user.service.revision"]
+        .as_str()
+        .ok_or("instance is missing its recorded service revision")?;
+    validate_previous_image(config, project, name, old_image, &kind, old_revision)?;
     if let Some(point) = &backup_point {
         progress(&format!("verified fresh backup {point}"));
         set(
@@ -927,13 +980,22 @@ fn run() -> Result<()> {
         if action == "rotate" && project == "prod" {
             // Validate before invoking the credential-bearing backup unit. The
             // existing unit owns its credentials and verifies uploaded Borg data.
-            let (spec, _, _) = image_spec(&config, project, &args[3])?;
+            let (spec, kind, _) = image_spec(&config, project, &args[3])?;
             let old = instance(project, &args[2], &spec)?;
             require(
                 old["status"] == "Running",
                 "rotation requires a running service",
             )?;
-            expected = Some(BackupSource::read(&old)?);
+            let source = BackupSource::read(&old)?;
+            validate_previous_image(
+                &config,
+                project,
+                &args[2],
+                &source.image,
+                &kind,
+                &source.revision,
+            )?;
+            expected = Some(source);
             let since = stamp()?.to_string();
             progress(&format!(
                 "requesting a fresh verified backup for {project}/{} before rotation",

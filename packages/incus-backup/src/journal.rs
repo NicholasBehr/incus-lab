@@ -130,14 +130,80 @@ pub struct JournalStore {
 
 impl JournalStore {
     pub fn require_no_lifecycle(&self) -> Result<(), String> {
-        match fs::symlink_metadata(self.root.join(".lifecycle")) {
+        let marker = self.root.join(".lifecycle");
+        match fs::symlink_metadata(&marker) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.to_string()),
-            Ok(_) => Err(
-                "interrupted lifecycle requires explicit resolve-lifecycle ID; inspect .lifecycle"
-                    .into(),
-            ),
+            Ok(metadata) if !metadata.file_type().is_file() => Err(format!(
+                "invalid lifecycle marker at {}; inspect it manually before continuing",
+                marker.display()
+            )),
+            Ok(_) => {
+                let record: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&marker).map_err(|error| error.to_string())?)
+                        .map_err(|error| {
+                            format!("cannot read lifecycle marker {}: {error}", marker.display())
+                        })?;
+                let id = record["id"]
+                    .as_str()
+                    .filter(|value| safe_name(value))
+                    .ok_or_else(|| format!("invalid lifecycle ID in {}", marker.display()))?;
+                Err(self.lifecycle_guidance(id))
+            }
         }
+    }
+
+    pub fn lifecycle_guidance(&self, id: &str) -> String {
+        let marker = self.root.join(".lifecycle");
+        let record = fs::read(&marker)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        let target = record.as_ref().and_then(|record| {
+            let command = record["command"].as_array()?;
+            let words = command
+                .iter()
+                .map(serde_json::Value::as_str)
+                .collect::<Option<Vec<_>>>()?;
+            if !words.first()?.contains("service-deploy") {
+                return None;
+            }
+            let action = words.iter().position(|word| *word == "rotate")?;
+            let project = *words.get(action + 1)?;
+            let instance = *words.get(action + 2)?;
+            if !matches!(project, "prod" | "test") || !safe_name(instance) {
+                return None;
+            }
+            Some((project.to_owned(), instance.to_owned()))
+        });
+        let mut message = format!(
+            "lifecycle {id} failed or was interrupted; backups and lifecycle operations are blocked.\n\
+Inspect the marker and reconcile the service before clearing it:\n"
+        );
+        message.push_str(&format!("  sudo cat {}\n", marker.display()));
+        if let Some((project, instance)) = target {
+            message.push_str(&format!(
+                "  sudo incus info {instance} --project {project}\n"
+            ));
+            message.push_str(&format!(
+                "  sudo incus config show {instance} --project {project}\n"
+            ));
+            message.push_str(&format!(
+                "  sudo incus storage volume show fast {instance}-persist --project {project}\n"
+            ));
+            message.push_str(&format!(
+                "  sudo incus storage volume snapshot list fast {instance}-persist --project {project}\n"
+            ));
+        } else {
+            message.push_str("Inspect the affected instances, persistent volumes, snapshots and backup journals.\n");
+            message.push_str("  sudo incus list --all-projects\n");
+            message.push_str("  sudo incus-backup plan\n");
+        }
+        message.push_str("After inspection and any needed repair, clear this marker with:\n");
+        message.push_str(&format!("  sudo incus-backup resolve-lifecycle {id}\n"));
+        message.push_str(
+            "This acknowledges reconciliation; it does not repair or roll back a service.",
+        );
+        message
     }
 
     pub fn begin_lifecycle(&self, id: &str, command: &[String]) -> Result<(), String> {

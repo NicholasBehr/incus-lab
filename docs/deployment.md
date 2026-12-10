@@ -190,7 +190,13 @@ and lock file. The build adds the source revision to the image metadata so even
 identical roots from different commits have distinct fingerprints.
 
 Incus holds imported images, fingerprint, source revision/repository/kind properties,
-instance configuration and devices. `user.service.revision` advances only after
+instance configuration and devices. Each imported image keeps a service alias
+containing its UTC creation timestamp and source revision prefix, making image age
+visible in `incus image list`. Age alone does not make an image safe to delete:
+retain the current and previous root images through the recovery window. Check
+instances' `volatile.base_image`, their recorded `user.service.previous-image`,
+and the paired backup/recovery snapshot before removing any image.
+`user.service.revision` advances only after
 health checks pass. `volatile.base_image` identifies the current root. The instance
 records the latest recovery point, verified off-host backup point and previous
 fingerprint; each recovery snapshot's description records its paired source
