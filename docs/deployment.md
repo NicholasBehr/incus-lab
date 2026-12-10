@@ -150,8 +150,11 @@ its exact ID. Repair the interrupted operation before starting another deploymen
 sudo incus-backup resolve-lifecycle OPERATION_ID
 ```
 
-The CLI currently supports guarded containers with one `/persist` volume. VM,
-secondary-volume and custom-device deployment are refused until their complete
+The CLI supports guarded containers with `/persist` and an optional exclusive
+`/persist-data` filesystem volume, both on `fast`. Declare `persist_data_size`
+in the deployment definition to provision the second volume. Both are validated
+and captured under the same stopped pre-upgrade recovery point. VM,
+bulk-secondary and custom-device deployment are refused until their complete
 lifecycle is implemented. Existing manually provisioned guests need an explicit
 migration to the CLI's provenance/device contract; it does not silently adopt them.
 

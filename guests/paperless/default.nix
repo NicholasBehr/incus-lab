@@ -1,0 +1,269 @@
+{ package }:
+{
+  config,
+  lib,
+  modulesPath,
+  pkgs,
+  ...
+}:
+let
+  enrollment = pkgs.callPackage ../../packages/service-enroll/package.nix { };
+  app = config.services.paperless.package;
+  appServices = [
+    "paperless-scheduler"
+    "paperless-task-queue"
+    "paperless-consumer"
+    "paperless-web"
+  ];
+  stateServices = appServices ++ [
+    "postgresql"
+    "redis-paperless"
+  ];
+in
+{
+  imports = [
+    (modulesPath + "/virtualisation/lxc-container.nix")
+    (modulesPath + "/virtualisation/lxc-image-metadata.nix")
+    ../../modules/nixos/guest-persistence.nix
+    ../../modules/nixos/service-enrollment.nix
+  ];
+  boot.isContainer = true;
+  # Service roots are promoted as pinned artifacts, rather than rebuilt from a
+  # mutable channel inside the guest.
+  system.installer.channel.enable = false;
+  system.build.tarball = lib.mkForce (
+    import ./image.nix {
+      inherit pkgs;
+      system = config.system.build.toplevel;
+    }
+  );
+  networking.hostName = "";
+  time.timeZone = "Europe/Berlin";
+  environment.systemPackages = [
+    pkgs.curl
+    pkgs.fontconfig
+    app
+  ];
+  fonts.packages = [ pkgs.dejavu_fonts ];
+  services.openssh.enable = false;
+  networking.firewall = {
+    enable = true;
+    interfaces.tailscale0.allowedTCPPorts = [ 443 ];
+  };
+  services.incusGuestPersistence = {
+    enable = true;
+    identityFromIncus = true;
+    project = null;
+    name = null;
+    instanceType = "container";
+    secondary = true;
+    guardedServices = stateServices ++ [
+      "paperless-state"
+      "tailscaled"
+      "paperless-tailscale-resume"
+      "paperless-serve"
+    ];
+  };
+  services.serviceEnrollment = {
+    enable = true;
+    project = null;
+    service = null;
+    instanceType = "container";
+    credentials.tailscale = {
+      kind = "tailscale";
+      binary = "${pkgs.tailscale}/bin/tailscale";
+      stateDir = "/persist/tailscale";
+      uid = 0;
+      gid = 0;
+      home = "/root";
+      tag = "tag:app";
+    };
+  };
+  services.tailscale = {
+    enable = true;
+    openFirewall = true;
+    useRoutingFeatures = "none";
+    disableTaildrop = true;
+    extraDaemonFlags = [ "--state=/persist/tailscale/tailscaled.state" ];
+    extraSetFlags = [
+      "--ssh=false"
+      "--accept-routes=false"
+    ];
+  };
+
+  services.paperless = {
+    enable = true;
+    inherit package;
+    address = "127.0.0.1";
+    port = 8000;
+    dataDir = "/persist/paperless";
+    mediaDir = "/persist-data/media";
+    consumptionDir = "/persist-data/consume";
+    consumptionDirIsPublic = false;
+    environmentFile = "/persist/secrets/paperless.env";
+    database.createLocally = true;
+    configureTika = true;
+    settings = {
+      PAPERLESS_OCR_LANGUAGE = "deu+eng";
+      PAPERLESS_OCR_MODE = "auto";
+      PAPERLESS_OCR_CLEAN = "clean";
+      PAPERLESS_OCR_OUTPUT_TYPE = "pdfa";
+      PAPERLESS_ARCHIVE_FILE_GENERATION = "auto";
+      PAPERLESS_SEARCH_LANGUAGE = "de";
+      PAPERLESS_DATE_PARSER_LANGUAGES = "de+en";
+      PAPERLESS_TASK_WORKERS = 1;
+      PAPERLESS_THREADS_PER_WORKER = 2;
+      PAPERLESS_EMAIL_TASK_CRON = "disable";
+      PAPERLESS_AI_ENABLED = false;
+      # v3 no longer uses NLTK. Avoid the older NixOS module's NLTK path.
+      PAPERLESS_ENABLE_NLTK = false;
+      PAPERLESS_PROXY_SSL_HEADER = [
+        "HTTP_X_FORWARDED_PROTO"
+        "https"
+      ];
+      PAPERLESS_CONSUMER_DELETE_DUPLICATES = false;
+      PAPERLESS_CONSUMER_IGNORE_PATTERNS = [
+        "^\\.DS_Store$"
+        "(?i)^desktop\\.ini$"
+        "(?i)\\.(part|tmp|eml|msg)$"
+      ];
+    };
+  };
+  services.postgresql = {
+    package = pkgs.postgresql_17;
+    dataDir = "/persist/postgresql/17";
+    enableTCPIP = false;
+    settings.listen_addresses = lib.mkForce "";
+  };
+  # Persist broker queues as well as document/database state. Redis still uses
+  # a Unix socket; its generated config on the root is declarative.
+  services.redis.servers.paperless.settings = {
+    dir = lib.mkForce "/persist/redis";
+    appendonly = true;
+    appendfsync = "everysec";
+  };
+  users.users.redis-paperless.uid = 33801;
+  users.groups.redis-paperless.gid = 33801;
+  services.tika = {
+    package = pkgs.callPackage ./tika.nix { };
+    listenAddress = "127.0.0.1";
+    enableOcr = lib.mkForce false;
+  };
+  services.gotenberg = {
+    bindIP = "127.0.0.1";
+    chromium.disableRoutes = true;
+    downloadFrom.disable = true;
+    libreoffice.maxQueueSize = 4;
+  };
+
+  systemd.services = lib.mkMerge [
+    (lib.genAttrs stateServices (_: {
+      requires = [ "paperless-state.service" ];
+      after = [ "paperless-state.service" ];
+    }))
+    (lib.genAttrs appServices (_: {
+      serviceConfig.EnvironmentFile = lib.mkAfter [ "-/run/paperless-url.env" ];
+    }))
+    {
+      tailscaled.preStart = "${pkgs.coreutils}/bin/install -d -m 0700 /persist/tailscale";
+      tika.environment.JAVA_TOOL_OPTIONS = "-Xmx512m";
+      paperless-state = {
+        description = "Prepare guarded Paperless state and signing secret";
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          UMask = "0077";
+        };
+        path = [
+          pkgs.coreutils
+          pkgs.openssl
+        ];
+        script = ''
+          install -d -m 0700 -o paperless -g paperless /persist/paperless /persist/paperless/index /persist-data/media /persist-data/consume
+          install -d -m 0700 -o postgres -g postgres /persist/postgresql /persist/postgresql/17
+          install -d -m 0700 -o redis-paperless -g redis-paperless /persist/redis
+          install -d -m 0750 -o root -g paperless /persist/secrets
+          if [ ! -e /persist/secrets/paperless.env ]; then
+            key=$(openssl rand -hex 32)
+            printf 'PAPERLESS_SECRET_KEY=%s\n' "$key" > /persist/secrets/paperless.env.new
+            chown root:paperless /persist/secrets/paperless.env.new
+            chmod 0640 /persist/secrets/paperless.env.new
+            mv /persist/secrets/paperless.env.new /persist/secrets/paperless.env
+          fi
+          test -s /persist/secrets/paperless.env
+        '';
+      };
+      redis-paperless.serviceConfig.ReadWritePaths = [ "/persist/redis" ];
+      # Use the v3 environment's native web server; the NixOS 26.05 module's
+      # Python package set belongs to v2. The shared secret comes from EnvironmentFile.
+      paperless-web = {
+        script = lib.mkForce ''
+          exec ${app}/bin/granian --interface asginl --ws paperless.asgi:application
+        '';
+        environment.PYTHONPATH = lib.mkForce "${app}/lib/paperless-ngx/src";
+      };
+      paperless-task-queue = {
+        wants = [
+          "tika.service"
+          "gotenberg.service"
+        ];
+        after = [
+          "tika.service"
+          "gotenberg.service"
+        ];
+      };
+      tika.serviceConfig = {
+        Restart = "on-failure";
+        RestartSec = "5s";
+      };
+      gotenberg.serviceConfig = {
+        Restart = "on-failure";
+        RestartSec = "5s";
+      };
+      paperless-tailscale-resume = {
+        wantedBy = [ "multi-user.target" ];
+        requires = [ "tailscaled.service" ];
+        after = [ "tailscaled.service" ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStartPre = "${pkgs.coreutils}/bin/test -s /persist/tailscale/tailscaled.state";
+          ExecStart = "${enrollment}/bin/service-enroll resume tailscale";
+          Restart = "on-failure";
+          RestartSec = "30s";
+        };
+      };
+      paperless-serve = {
+        wantedBy = [ "multi-user.target" ];
+        requires = [
+          "tailscaled.service"
+          "paperless-tailscale-resume.service"
+        ];
+        wants = [ "paperless-web.service" ];
+        after = [
+          "tailscaled.service"
+          "paperless-tailscale-resume.service"
+        ];
+        path = [
+          pkgs.tailscale
+          pkgs.jq
+          pkgs.coreutils
+        ];
+        script = ''
+          fqdn=$(tailscale status --json | jq -er '.Self.DNSName | rtrimstr(".") | select(length > 0)')
+          # Derive the canonical URL from this guest's enrolled identity.
+          printf 'PAPERLESS_URL=https://%s\nPAPERLESS_ALLOWED_HOSTS=%s,localhost,127.0.0.1\nPAPERLESS_CSRF_TRUSTED_ORIGINS=https://%s\n' "$fqdn" "$fqdn" "$fqdn" > /run/paperless-url.env
+          ${pkgs.systemd}/bin/systemctl restart paperless-web.service
+          tailscale serve --bg --https=443 http://127.0.0.1:8000
+        '';
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          Restart = "on-failure";
+          RestartSec = "30s";
+        };
+      };
+    }
+  ];
+  system.stateVersion = "26.05";
+}

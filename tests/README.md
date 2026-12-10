@@ -11,7 +11,7 @@ also runs it before exporting a guest. CI uses no production credentials.
 | `storage-layout`, host build | Disk inventory constraints and composed NixOS configuration |
 | `network-policy`, `incus-management` | Firewall/peer discovery boundaries and Incus client authentication |
 | `guest-persistence`, `exclusive-virtiofs` | Missing/wrong-volume refusal, synthetic host enrollment and exact-device mmap routing |
-| `reference-http`, `reference-guests`, `t3code-guest` | Listener scope, guest composition, provider compatibility, persistence and service restrictions |
+| `reference-http`, `reference-guests`, `t3code-guest`, `paperless-guest` | Listener scope, guest composition, provider compatibility, persistence and service restrictions |
 | Formatting, deadnix, Statix, ShellCheck, actionlint | Source and workflow errors |
 
 Package builds test installation compatibility; they do not test live provider

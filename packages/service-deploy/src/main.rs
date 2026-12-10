@@ -24,10 +24,21 @@ struct Spec {
     profile: String,
     root_size: String,
     persist_size: String,
+    #[serde(default)]
+    persist_data_size: Option<String>,
     nesting: bool,
     cpu: String,
     memory: String,
     health: Vec<Vec<String>>,
+}
+impl Spec {
+    fn volumes(&self) -> Vec<(&str, &str)> {
+        let mut volumes = vec![("persist", self.persist_size.as_str())];
+        if let Some(size) = &self.persist_data_size {
+            volumes.push(("persist-data", size.as_str()));
+        }
+        volumes
+    }
 }
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -222,7 +233,7 @@ fn spec(config: &Config, kind: &str, revision: &str) -> Result<Spec> {
             .arg(source),
     )?;
     let spec: Spec = serde_json::from_slice(&value)?;
-    // VM/secondary-volume support must implement its complete lifecycle before enabling it here.
+    // VM deployment still requires its complete lifecycle before enabling it here.
     require(
         spec.schema == 1 && spec.instance_type == "container" && name(&spec.profile),
         "unsupported deployment schema, instance type or profile",
@@ -540,13 +551,17 @@ fn validate_previous_image(
     expected_kind: &str,
     expected_revision: &str,
 ) -> Result<()> {
-    let (_, kind, revision) = previous_image_spec(config, project, name, fingerprint)?;
+    let (previous_spec, kind, revision) = previous_image_spec(config, project, name, fingerprint)?;
     if kind != expected_kind || revision != expected_revision {
         return Err(std::io::Error::other(format!(
             "previous root image {fingerprint} for {project}/{name} identifies {kind} revision {revision}, but the instance records {expected_kind} revision {expected_revision}. Rotation is blocked. Verify the instance and image with `sudo incus config show {name} --project {project}` and `sudo incus image info {fingerprint} --project {project}`, then restore the exact matching image before retrying."
         ))
         .into());
     }
+    // The deployed devices must also match the retained root's declaration.
+    // Otherwise a manually attached second volume could be silently adopted
+    // by a new image that happens to declare that topology.
+    instance(project, name, &previous_spec)?;
     Ok(())
 }
 fn pool(project: &str) -> Result<()> {
@@ -590,8 +605,8 @@ fn validate_instance(
         .as_object()
         .ok_or("missing expanded devices")?;
     require(
-        devices.len() == 3,
-        "expected only root, persistence and one network device",
+        devices.len() == 2 + spec.volumes().len(),
+        "expected only root, declared persistence and one network device",
     )?;
     let mut nic = 0;
     for (key, d) in devices {
@@ -609,11 +624,12 @@ fn validate_instance(
                     && keys.is_subset(&BTreeSet::from(["type", "path", "pool", "size"])),
                 "invalid root device",
             )?,
-            "persist" => require(
+            "persist" | "persist-data" => require(
                 d["type"] == "disk"
-                    && d["path"] == "/persist"
+                    && spec.volumes().iter().any(|(role, _)| role == key)
+                    && d["path"] == format!("/{key}")
                     && d["pool"] == "fast"
-                    && d["source"] == format!("{instance_name}-persist")
+                    && d["source"] == format!("{instance_name}-{key}")
                     && keys == BTreeSet::from(["type", "path", "pool", "source"]),
                 "invalid persistence device",
             )?,
@@ -635,26 +651,33 @@ fn validate_instance(
         }
     }
     require(
-        nic == 1 && devices.contains_key("root") && devices.contains_key("persist"),
+        nic == 1
+            && devices.contains_key("root")
+            && spec
+                .volumes()
+                .iter()
+                .all(|(role, _)| devices.contains_key(*role)),
         "missing canonical devices",
     )
 }
 fn instance(project: &str, name: &str, spec: &Spec) -> Result<Value> {
     let value = query(project, &format!("instances/{name}"))?;
     validate_instance(&value, project, name, spec)?;
-    let volume = query(
-        project,
-        &format!("storage-pools/fast/volumes/custom/{name}-persist"),
-    )?;
-    require(
-        volume["content_type"] == "filesystem"
-            && volume["config"]["zfs.block_mode"]
-                .as_str()
-                .unwrap_or("false")
-                == "false"
-            && volume["used_by"] == json!([format!("/1.0/instances/{name}?project={project}")]),
-        "persistence must be an exclusive filesystem volume",
-    )?;
+    for (role, _) in spec.volumes() {
+        let volume = query(
+            project,
+            &format!("storage-pools/fast/volumes/custom/{name}-{role}"),
+        )?;
+        require(
+            volume["content_type"] == "filesystem"
+                && volume["config"]["zfs.block_mode"]
+                    .as_str()
+                    .unwrap_or("false")
+                    == "false"
+                && volume["used_by"] == json!([format!("/1.0/instances/{name}?project={project}")]),
+            "persistence must be an exclusive filesystem volume",
+        )?;
+    }
     Ok(value)
 }
 fn healthy(project: &str, name: &str, spec: &Spec) -> Result<()> {
@@ -707,20 +730,26 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
             .as_array()
             .ok_or("invalid volume list")?
             .iter()
-            .any(|v| v["name"] == format!("{name}-persist")),
+            .any(|v| {
+                spec.volumes()
+                    .iter()
+                    .any(|(role, _)| v["name"] == format!("{name}-{role}"))
+            }),
         "persistence volume already exists",
     )?;
-    execute(incus(project).args([
-        "storage",
-        "volume",
-        "create",
-        "fast",
-        &format!("{name}-persist"),
-        "--type",
-        "filesystem",
-        "zfs.block_mode=false",
-        &format!("size={}", spec.persist_size),
-    ]))?;
+    for (role, size) in spec.volumes() {
+        execute(incus(project).args([
+            "storage",
+            "volume",
+            "create",
+            "fast",
+            &format!("{name}-{role}"),
+            "--type",
+            "filesystem",
+            "zfs.block_mode=false",
+            &format!("size={size}"),
+        ]))?;
+    }
     progress(&format!("created persistence volume for {project}/{name}"));
     execute(incus(project).args([
         "init",
@@ -749,17 +778,19 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
         "-c",
         &format!("user.service.kind={kind}"),
     ]))?;
-    execute(incus(project).args([
-        "config",
-        "device",
-        "add",
-        name,
-        "persist",
-        "disk",
-        "pool=fast",
-        &format!("source={name}-persist"),
-        "path=/persist",
-    ]))?;
+    for (role, _) in spec.volumes() {
+        execute(incus(project).args([
+            "config",
+            "device",
+            "add",
+            name,
+            role,
+            "disk",
+            "pool=fast",
+            &format!("source={name}-{role}"),
+            &format!("path=/{role}"),
+        ]))?;
+    }
     instance(project, name, &spec)?;
     execute(incus(project).args(["start", name]))?;
     progress(&format!(
@@ -876,35 +907,38 @@ fn rotate(
         query(project, &format!("instances/{name}"))?["status"] == "Stopped",
         "guest did not stop cleanly",
     )?;
-    execute(incus(project).args([
-        "storage",
-        "volume",
-        "snapshot",
-        "create",
-        "--no-expiry",
-        "fast",
-        &format!("{name}-persist"),
-        &point,
-        "--description",
-        &format!("service={kind} revision={old_revision} image={old_image}"),
-    ]))?;
-    let snapshot_path =
-        format!("storage-pools/fast/volumes/custom/{name}-persist/snapshots/{point}");
-    let snapshot = query(project, &snapshot_path)?;
-    let description = format!(
-        "service={kind} revision={old_revision} image={old_image} backup={}",
-        backup_point.as_deref().unwrap_or("test-only")
-    );
-    // Persist and read back the pairing explicitly; do not assume the snapshot
-    // create CLI retained its optional description on every Incus version.
-    execute(cmd("incus").args(["--force-local", "query", "--request", "PUT", "--wait",
+    for (role, _) in spec.volumes() {
+        execute(incus(project).args([
+            "storage",
+            "volume",
+            "snapshot",
+            "create",
+            "--no-expiry",
+            "fast",
+            &format!("{name}-{role}"),
+            &point,
+            "--description",
+            &format!("service={kind} revision={old_revision} image={old_image}"),
+        ]))?;
+        let snapshot_path =
+            format!("storage-pools/fast/volumes/custom/{name}-{role}/snapshots/{point}");
+        let snapshot = query(project, &snapshot_path)?;
+        let description = format!(
+            "service={kind} revision={old_revision} image={old_image} backup={}",
+            backup_point.as_deref().unwrap_or("test-only")
+        );
+        // Persist and read back the pairing explicitly; do not assume the snapshot
+        // create CLI retained its optional description on every Incus version.
+        execute(cmd("incus").args(["--force-local", "query", "--request", "PUT", "--wait",
         &format!("/1.0/{snapshot_path}?project={project}"), "--data",
         &json!({"description": description, "expires_at": "0001-01-01T00:00:00Z", "config": snapshot["config"]}).to_string()]))?;
-    let snapshot = query(project, &snapshot_path)?;
-    require(
-        snapshot["description"] == description && snapshot["expires_at"] == "0001-01-01T00:00:00Z",
-        "recovery snapshot pairing or retention could not be verified",
-    )?;
+        let snapshot = query(project, &snapshot_path)?;
+        require(
+            snapshot["description"] == description
+                && snapshot["expires_at"] == "0001-01-01T00:00:00Z",
+            "recovery snapshot pairing or retention could not be verified",
+        )?;
+    }
     execute(incus(project).args(["rebuild", fingerprint, name]))?;
     progress(&format!(
         "rebuilt {project}/{name}; starting and checking service health"
@@ -1092,6 +1126,27 @@ mod tests {
         assert!(validate_instance(&instance, "test", "demo", &spec).is_err());
         instance["expanded_devices"]["persist"]["source"] = json!("demo-persist");
         instance["expanded_config"]["security.privileged"] = json!("true");
+        assert!(validate_instance(&instance, "test", "demo", &spec).is_err());
+    }
+    #[test]
+    fn secondary_volume_is_required_exclusive_and_canonical() {
+        let spec: Spec = serde_json::from_value(json!({"schema":1,"instance_type":"container","profile":"default","root_size":"1GiB","persist_size":"1GiB","persist_data_size":"2GiB","nesting":false,"cpu":"1","memory":"1GiB","health":[["/bin/true"]]})).unwrap();
+        let mut instance = json!({"name":"demo","type":"container","ephemeral":false,"expanded_config":{"user.service.project":"test","security.privileged":"false","security.nesting":"false","security.guestapi":"true"},"expanded_devices":{"root":{"type":"disk","path":"/","pool":"fast"},"persist":{"type":"disk","path":"/persist","pool":"fast","source":"demo-persist"},"persist-data":{"type":"disk","path":"/persist-data","pool":"fast","source":"demo-persist-data"},"eth0":{"type":"nic","name":"eth0","network":"incusbr0"}}});
+        assert!(validate_instance(&instance, "test", "demo", &spec).is_ok());
+        for (key, value) in [
+            ("source", "other-persist-data"),
+            ("pool", "bulk"),
+            ("path", "/data"),
+            ("dependent", "true"),
+        ] {
+            let mut bad = instance.clone();
+            bad["expanded_devices"]["persist-data"][key] = json!(value);
+            assert!(validate_instance(&bad, "test", "demo", &spec).is_err());
+        }
+        instance["expanded_devices"]
+            .as_object_mut()
+            .unwrap()
+            .remove("persist-data");
         assert!(validate_instance(&instance, "test", "demo", &spec).is_err());
     }
 }

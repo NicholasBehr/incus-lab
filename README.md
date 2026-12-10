@@ -16,6 +16,7 @@ agents receive Incus credentials restricted to `test`.
   [host updates](docs/updates.md) and [host recovery](docs/recovery.md).
 - [Build, deploy and rotate a guest](docs/deployment.md).
 - [T3 Code](docs/t3code.md): configuration, enrollment and current limitations.
+- [Paperless-ngx](docs/paperless.md): document processing, storage and upgrades.
 - [Service backups](docs/backup.md) and [restore](docs/restore.md).
 - [Incus pools and projects](docs/incus.md), [network boundaries](docs/networking.md),
   [Tailscale policy](docs/tailscale.md) and [HDD standby](docs/hdd-spindown.md).

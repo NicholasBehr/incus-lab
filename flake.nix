@@ -3,6 +3,21 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    pyproject-nix = {
+      url = "github:pyproject-nix/pyproject.nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    uv2nix = {
+      url = "github:pyproject-nix/uv2nix";
+      inputs.pyproject-nix.follows = "pyproject-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    pyproject-build-systems = {
+      url = "github:pyproject-nix/build-system-pkgs";
+      inputs.pyproject-nix.follows = "pyproject-nix";
+      inputs.uv2nix.follows = "uv2nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     lanzaboote = {
       url = "github:nix-community/lanzaboote/v1.2.0";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -24,6 +39,9 @@
       lanzaboote,
       disko,
       impermanence,
+      pyproject-nix,
+      uv2nix,
+      pyproject-build-systems,
     }:
     let
       system = "x86_64-linux";
@@ -31,6 +49,9 @@
       backupPackage = pkgs.callPackage ./packages/incus-backup/package.nix { };
       serviceDeployPackage = pkgs.callPackage ./packages/service-deploy/package.nix { };
       serviceEnrollPackage = pkgs.callPackage ./packages/service-enroll/package.nix { };
+      paperlessPackage = pkgs.callPackage ./guests/paperless/package.nix {
+        inherit pyproject-nix uv2nix pyproject-build-systems;
+      };
       t3codeServer = pkgs.callPackage ./guests/t3code/package.nix { };
       t3codeCodex = pkgs.callPackage ./guests/t3code/codex.nix { };
       t3codeSkills = {
@@ -43,6 +64,10 @@
           impermanence.nixosModules.impermanence
           (import ./guests/t3code { skills = t3codeSkills; })
         ];
+      };
+      paperless = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [ (import ./guests/paperless { package = paperlessPackage; }) ];
       };
       storageTest = nixpkgs.lib.nixosSystem {
         inherit system;
@@ -85,7 +110,7 @@
     {
       nixosConfigurations = hosts // {
         backup-lab = backupLab;
-        inherit t3code;
+        inherit t3code paperless;
       };
 
       lib.mkServiceDevices = import ./lib/service-devices.nix { inherit (nixpkgs) lib; };
@@ -103,6 +128,9 @@
         incus-backup = backupPackage;
         service-enroll = serviceEnrollPackage;
         service-deploy = serviceDeployPackage;
+        paperless-ngx = paperlessPackage;
+        paperless-container-image = paperless.config.system.build.tarball;
+        paperless-container-metadata = paperless.config.system.build.metadata;
         t3code-server = t3codeServer;
         t3code-codex = t3codeCodex;
         t3code-container-image = t3code.config.system.build.tarball;
@@ -146,6 +174,13 @@
       };
 
       checks.${system} = {
+        paperless = paperless.config.system.build.toplevel;
+        paperless-guest =
+          assert import ./tests/paperless-guest.nix {
+            inherit (nixpkgs) lib;
+            guest = paperless;
+          };
+          pkgs.runCommand "paperless-guest" { } "touch $out";
         incus-backup = backupPackage;
         service-enroll = serviceEnrollPackage;
         service-deploy = serviceDeployPackage;
