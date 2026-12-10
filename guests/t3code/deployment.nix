@@ -3,7 +3,7 @@
   schema = 1;
   instance_type = "container";
   profile = "default";
-  root_size = "12GiB";
+  root_size = "64GiB";
   persist_size = "32GiB";
   nesting = true;
   cpu = "2";

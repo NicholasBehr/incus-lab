@@ -73,7 +73,11 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
     (work / "home").mkdir()
     guest_dir = repo / "guests" / kind
     guest_dir.mkdir(parents=True)
-    (guest_dir / "deployment.nix").write_text(definition.read_text().replace('"100GiB"', '"1GiB"').replace('"32GiB"', '"1GiB"').replace('"16GiB"', '"8GiB"').replace('"12GiB"', '"8GiB"').replace('"4GiB"', '"2GiB"'))
+    guest_spec = definition.read_text()
+    for field, size in {"root_size": "8GiB", "persist_size": "1GiB",
+                        "persist_data_size": "1GiB", "memory": "2GiB"}.items():
+        guest_spec = re.sub(rf'\b{field}\s*=\s*"[^"]+";', f'{field} = "{size}";', guest_spec)
+    (guest_dir / "deployment.nix").write_text(guest_spec)
     run("git", "init", repo)
     run("git", "-C", repo, "add", ".")
     run("git", "-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=Synthetic fixture",

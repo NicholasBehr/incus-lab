@@ -20,6 +20,13 @@ regression and disposable UI checks described in [tests](../tests/README.md).
 
 ## State and access
 
+New deployments allocate a 64 GiB replaceable root for the Nix store and build
+scratch space, plus a 32 GiB independent persistence volume for workspaces and
+service state. These are storage limits, not space preallocated to files. Updating
+the deployment default does not resize existing instances or volumes, including
+during root rotation; an operator must increase an existing quota explicitly
+under the lifecycle lock. Check the `fast` pool's available capacity first.
+
 The `t3code` account has stable UID/GID 33773. Its home is `/var/lib/t3code`.
 Each exclusive `fast/NAME-persist` volume backs these paths:
 
