@@ -363,14 +363,13 @@ fn utc_timestamp() -> Result<String> {
     }
     let value = unsafe { value.assume_init() };
     Ok(format!(
-        "{:04}{:02}{:02}T{:02}{:02}{:02}-{:09}Z",
+        "{:04}{:02}{:02}T{:02}{:02}{:02}",
         value.tm_year + 1900,
         value.tm_mon + 1,
         value.tm_mday,
         value.tm_hour,
         value.tm_min,
-        value.tm_sec,
-        now.subsec_nanos()
+        value.tm_sec
     ))
 }
 fn require(ok: bool, message: &str) -> Result<()> {
@@ -395,6 +394,38 @@ fn hex(s: &str, lengths: &[usize]) -> bool {
     lengths.contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn image_alias(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 255
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+fn resolve_image(project: &str, reference: &str) -> Result<String> {
+    if hex(reference, &[64]) {
+        return Ok(reference.into());
+    }
+    require(
+        image_alias(reference),
+        "use a local image alias or full immutable fingerprint",
+    )?;
+    let alias = query(project, &format!("images/aliases/{reference}"))?;
+    require(
+        alias["name"] == reference,
+        "image alias response does not match the requested alias",
+    )?;
+    let fingerprint = alias["target"]
+        .as_str()
+        .ok_or("image alias has no fingerprint")?;
+    require(
+        hex(fingerprint, &[64]),
+        "image alias has an invalid target fingerprint",
+    )?;
+    progress(&format!(
+        "resolved image {reference} to {fingerprint}; this operation is pinned to that fingerprint"
+    ));
+    Ok(fingerprint.into())
 }
 fn cmd(program: &str) -> Command {
     let mut c = Command::new(program);
@@ -719,7 +750,12 @@ fn import_artifact(
         String::from_utf8(embedded)?.trim() == revision,
         "image metadata lacks the matching source pin",
     )?;
-    let alias = format!("{kind}-{}-{}", utc_timestamp()?, &revision[..8]);
+    let alias = format!("{kind}-{}", utc_timestamp()?);
+    let aliases = query(project, "images/aliases?recursion=1")?;
+    require(
+        !aliases.as_array().ok_or("invalid image alias list")?.iter().any(|entry| entry["name"] == alias),
+        "image alias already exists for this second; retry import later (existing aliases are never overwritten)",
+    )?;
     progress(&format!(
         "importing verified {kind} image into Incus project {project}"
     ));
@@ -766,8 +802,8 @@ fn import_artifact(
     progress(&format!(
         "import complete: {kind} revision {revision}; image alias {alias}; fingerprint {fingerprint}"
     ));
-    // Keep the fingerprint on its own final stdout line for easy copy/paste.
-    println!("{fingerprint}");
+    // The operator-facing reference is also directly accepted by create/rotate.
+    println!("{alias}");
     Ok(()) // RAII removes downloads; Incus owns the retained image.
 }
 fn image_spec(config: &Config, project: &str, fingerprint: &str) -> Result<(Spec, String, String)> {
@@ -1267,7 +1303,7 @@ fn run() -> Result<()> {
             && args.first().is_some_and(|action| {
                 matches!(action.as_str(), "import" | "create" | "rotate")
             }),
-        "usage: service-deploy import PROJECT RUN_ID | create PROJECT NAME FINGERPRINT | rotate PROJECT NAME FINGERPRINT [--yes-resources]\nRUN_ID is the number after /runs/ in the GitHub Actions URL (not the job ID).",
+        "usage: service-deploy import PROJECT RUN_ID | create PROJECT NAME IMAGE | rotate PROJECT NAME IMAGE [--yes-resources]\nIMAGE is a local alias or full fingerprint. RUN_ID is the number after /runs/ in the GitHub Actions URL (not the job ID).",
     )?;
     let action = &args[0];
     let project = &args[1];
@@ -1287,6 +1323,13 @@ fn run() -> Result<()> {
         "create" | "rotate" => require(name(&args[2]), "invalid instance name")?,
         _ => unreachable!(),
     }
+    // Resolve exactly once, before resource approval, backup or locking. Pass
+    // only the fingerprint to the worker so alias changes cannot retarget it.
+    if !locked && action != "import" {
+        args[3] = resolve_image(project, &args[3])?;
+    }
+    let action = &args[0];
+    let project = &args[1];
     let config: Config = serde_json::from_slice(&fs::read("/etc/service-deployment.json")?)?;
     require(
         config.repository.split('/').count() == 2

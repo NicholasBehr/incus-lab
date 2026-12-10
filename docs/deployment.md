@@ -54,13 +54,25 @@ The workflow verifies the exact source commit's CI result before building.
 service from its artifact, fetches the exact source commit, checks the artifact
 digest and embedded checksums and source revision, then imports it under the
 lifecycle lock. The image description includes the service and short source
-revision so it is identifiable in `incus image list`. The full image
-fingerprint is printed when import completes.
-Use it to create a uniquely named instance:
+revision so it is identifiable in `incus image list`. Import prints a readable
+alias such as `paperless-20261210T212231` on its final output line. The timestamp
+is UTC, without a source hash suffix. This is the actual Incus image alias shown
+in the UI's Alias column. Existing imported aliases are not renamed. Full
+fingerprints remain in the diagnostic output and Incus metadata.
+
+`create` and `rotate` accept a local alias or full fingerprint. An alias is
+resolved once in the selected project before approval, backup or mutation. The
+locked worker receives only that fingerprint and validates the same provenance
+and retention rules as before. Moving an alias later cannot retarget an operation
+already in progress. Remote-qualified references and partial fingerprints are
+not resolved. If an import would reuse a service alias created in the same UTC
+second, it refuses rather than overwriting it; retry after that second.
+
+Use the alias to create a uniquely named instance:
 
 1. Create an instance:
    ```sh
-   sudo service-deploy create prod t3-work IMAGE_FINGERPRINT
+   sudo service-deploy create prod t3-work t3code-20261210T212231
    ```
 2. Open its root console:
    ```sh
@@ -116,9 +128,9 @@ Missing backup configuration, backup failure, stale success, pending recovery or
 a changed root identity prevents rotation. Other production services are not
 captured by this targeted job. Disposable `test` services remain outside backups.
 
-1. Rotate to the selected full fingerprint:
+1. Rotate to the selected image alias (a full fingerprint is also accepted):
    ```sh
-   sudo service-deploy rotate prod t3-work NEW_IMAGE_FINGERPRINT
+   sudo service-deploy rotate prod t3-work t3code-20261211T083000
    ```
 2. Verify persisted credentials:
    ```sh
@@ -142,7 +154,7 @@ quota against the target image revision's `deployment.nix`. A mismatch prints
 current and requested values and asks `Apply these changes and rotate? [y/N]`.
 Only `y` or `yes` approves; declining aborts before backup or shutdown. Without a
 terminal, a mismatch fails unless the operator explicitly supplies
-`--yes-resources` after the fingerprint. This flag approves resource changes only;
+`--yes-resources` after the image reference. This flag approves resource changes only;
 it never bypasses backup, identity, topology or storage checks.
 
 CPU counts and RAM limits can increase or decrease while the guest is stopped.
@@ -217,7 +229,7 @@ identical roots from different commits have distinct fingerprints.
 
 Incus holds imported images, fingerprint, source revision/repository/kind properties,
 instance configuration and devices. Each imported image keeps a service alias
-containing its UTC creation timestamp and source revision prefix, making image age
+containing its UTC creation timestamp, making image age
 visible in `incus image list`. Age alone does not make an image safe to delete:
 retain the current and previous root images through the recovery window. Check
 instances' `volatile.base_image`, their recorded `user.service.previous-image`,

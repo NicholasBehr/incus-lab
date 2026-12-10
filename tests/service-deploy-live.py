@@ -173,13 +173,14 @@ else:
         assert images_before == {v["fingerprint"] for v in json.loads(incus("image", "list", "--format", "json"))}
         resolve()  # Failure was before any import and the inspected image set is unchanged.
         result = run(executable, "import", project, "1")
-        fingerprint = result.strip().splitlines()[-1]
-        assert len(fingerprint) == 64, result
+        alias = result.strip().splitlines()[-1]
+        fingerprint = json.loads(run("incus", "--force-local", "query",
+                                     f"/1.0/images/aliases/{alias}?project={project}"))["target"]
         description = incus("image", "get-property", fingerprint, "description").strip()
         assert description == f"incus-lab {kind} service ({revision[:8]})", description
         assert before == sorted(p.name for p in Path("/var/tmp").glob("service-deploy-*"))
         print("PASS: main-only artifact validation, checksum verification, import and temporary cleanup", flush=True)
-        run(executable, "create", project, "deploy-fixture", fingerprint)
+        run(executable, "create", project, "deploy-fixture", alias)
         assert not journal.exists()
         status = run("incus", "--force-local", "--project", project, "exec", "deploy-fixture", "--",
                      "/run/current-system/sw/bin/service-enroll", "status", good=False)
@@ -214,7 +215,7 @@ else:
             (work / "fail-backup").unlink()
             assert not journal.exists()
             assert json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))["status"] == "Running"
-        run(executable, "rotate", project, "deploy-fixture", fingerprint)
+        run(executable, "rotate", project, "deploy-fixture", alias)
         paperless_smoke("verify")
         for role in roles:
             incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/test", "-f", f"/{role}/retained")
