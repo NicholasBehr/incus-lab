@@ -1441,6 +1441,33 @@ fn main() {
 mod tests {
     use super::*;
     #[test]
+    fn image_aliases_are_local_and_allow_timestamp_names() {
+        for alias in [
+            "paperless-20261210T212231",
+            "t3code-20261210T212231-901825349Z-af3c94c4",
+            "release_1.0",
+        ] {
+            assert!(image_alias(alias), "{alias}");
+        }
+        for alias in [
+            "",
+            "remote:image",
+            "../image",
+            "/image",
+            "a?project=prod",
+            "a#b",
+            "a b",
+            "-image",
+            "ä",
+        ] {
+            assert!(!image_alias(alias), "{alias}");
+        }
+        assert!(!image_alias(&"a".repeat(256)));
+        // Full fingerprints remain usable without any alias lookup.
+        let fingerprint = "a".repeat(64);
+        assert_eq!(resolve_image("test", &fingerprint).unwrap(), fingerprint);
+    }
+    #[test]
     fn resource_sizes_are_compared_without_allowing_shrinkage() {
         assert_eq!(bytes("1GiB").unwrap(), 1_073_741_824);
         assert_eq!(bytes("1GB").unwrap(), 1_000_000_000);
