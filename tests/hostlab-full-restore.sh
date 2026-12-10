@@ -6,7 +6,7 @@ kind=$1 image=$2 probe=$3
 [[ $kind == container || $kind == virtual-machine ]]
 name="hostlab-restore-${kind}"
 # The VM's exact persistence device paths are opted into exclusive mmap in
-# hosts/backup-lab. Refuse to adopt or delete an existing fixture.
+# tests/backup-lab-host.nix. Refuse to adopt or delete an existing fixture.
 if incus info "$name" --project prod >/dev/null 2>&1; then exit 1; fi
 for pool in fast bulk; do
   for role in persist persist-data external; do

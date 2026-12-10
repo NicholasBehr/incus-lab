@@ -51,9 +51,7 @@
           ./tests/vm-storage.nix
         ];
       };
-      vmHost = hosts.incus-lab.extendModules {
-        modules = [ ./tests/vm-host.nix ];
-      };
+      vmHost = hosts.incus-lab-vm;
       referenceContainer = nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [ ./examples/reference-container.nix ];
@@ -66,7 +64,7 @@
         inherit system;
         modules = [
           impermanence.nixosModules.impermanence
-          ./hosts/backup-lab
+          ./tests/backup-lab-host.nix
         ];
       };
       hosts.incus-lab = nixpkgs.lib.nixosSystem {
@@ -78,6 +76,10 @@
           lanzaboote.nixosModules.lanzaboote
           ./hosts/incus-lab
         ];
+      };
+      # Keep the workshop implementation beside the bare-metal host it extends.
+      hosts.incus-lab-vm = hosts.incus-lab.extendModules {
+        modules = [ ./hosts/incus-lab/vm.nix ];
       };
     in
     {
@@ -111,6 +113,8 @@
         reference-vm-metadata = referenceVm.config.system.build.metadata;
         backup-lab-image = backupLab.config.system.build.qemuImage;
         backup-lab-metadata = backupLab.config.system.build.metadata;
+        incus-lab-vm-system = vmHost.config.system.build.toplevel;
+        incus-lab-vm-uki = vmHost.config.system.build.uki;
         vm-disko = storageTest.config.system.build.diskoScript;
         vm-system = vmHost.config.system.build.toplevel;
         vm-uki = vmHost.config.system.build.uki;

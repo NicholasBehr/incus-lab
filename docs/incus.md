@@ -1,7 +1,9 @@
 # Incus workload defaults
 
-`hosts/incus-lab/incus.nix` owns storage pools, restricted projects and their
-default profiles. `modules/nixos/networking/incus.nix` owns the shared bridge.
+`hosts/incus-lab/core.nix` collects host policy shared by the bare-metal
+configuration and the VM workshop build. `hosts/incus-lab/incus.nix` owns
+storage pools, restricted projects and their default profiles.
+`modules/nixos/networking/incus.nix` owns the shared bridge.
 The project names are `prod` and `test`; reserve `default` for administration.
 Snapshots and backup exports are explicitly allowed in both restricted projects;
 storage access is limited to `fast` and `bulk`. Automation should use credentials

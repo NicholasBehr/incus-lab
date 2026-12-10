@@ -1,7 +1,7 @@
 # Disposable NixOS backup host lab
 
 The outer Incus `test` project runs a disposable NixOS VM containing this
-repository's `hosts/backup-lab` configuration. Its inner `prod` workloads and
+repository's `tests/backup-lab-host.nix` configuration. Its inner `prod` workloads and
 Borg credentials are entirely synthetic. Loop-backed ZFS pools (`fast` 8 GiB,
 `bulk` 4 GiB) sit on the VM's ext4 disk. The nested bridge uses `10.78.0.0/24`,
 separate from the outer `10.77.0.0/24` network. No production access is needed.

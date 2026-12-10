@@ -9,10 +9,10 @@
 {
   imports = [
     (modulesPath + "/virtualisation/incus-virtual-machine.nix")
-    ../../modules/nixos/incus.nix
-    ../../modules/nixos/incus-backup.nix
-    ../../modules/nixos/networking/incus.nix
-    ../incus-lab/incus.nix
+    ../modules/nixos/incus.nix
+    ../modules/nixos/incus-backup.nix
+    ../modules/nixos/networking/incus.nix
+    ../hosts/incus-lab/incus.nix
   ];
 
   networking = {
@@ -93,7 +93,7 @@
   services = {
     incusBackup = {
       enable = true;
-      package = pkgs.callPackage ../../packages/incus-backup/package.nix { };
+      package = pkgs.callPackage ../packages/incus-backup/package.nix { };
       repository = "ssh://borg@10.78.0.3/./repo";
       passphraseFile = "/root/borg-passphrase";
       sshKeyFile = "/root/borg-backup-key";
