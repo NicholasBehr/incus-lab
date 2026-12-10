@@ -1,5 +1,11 @@
 # incus-lab
 
+The flake exposes `incus-lab` for bare metal and `incus-lab-vm` for its VM
+workshop implementation. Both share host policy from
+`hosts/incus-lab/core.nix`; the VM target applies virtual disk and boot-device
+overrides from `hosts/incus-lab/vm.nix` and disables off-host backups. Use it to
+workshop host changes without changing the established bare-metal target.
+
 NixOS Incus host with ZFS storage, replaceable guest roots, Tailscale access and
 service persistence backups. Production operations are performed by the operator;
 agents receive Incus credentials restricted to `test`.

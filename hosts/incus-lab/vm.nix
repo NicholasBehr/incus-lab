@@ -1,4 +1,4 @@
-# Override disk paths, identity, and drivers to boot the physical host configuration in a VM.
+# VM hardware and identity overrides for the shared host configuration.
 { lib, ... }:
 let
   disk = n: "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_disk${toString n}";
@@ -25,9 +25,12 @@ in
 {
   disko.devices.disk = fast // bulk;
   networking = {
-    hostName = lib.mkForce "incus-lab-test";
+    hostName = lib.mkForce "incus-lab-vm";
     hostId = lib.mkForce "a16c5290";
   };
+  # A workshop VM has synthetic persistence and must never contact the
+  # operator's off-host backup repository.
+  services.incusBackup.enable = lib.mkForce false;
   boot = {
     initrd.availableKernelModules = [
       "virtio_pci"
