@@ -131,11 +131,34 @@ The retained old image and verified backup form the recovery pair automatically;
 there is no separate recovery-approval flag. Rotation validates the instance,
 exclusive volume, old image/revision and absence of instance snapshots. It stops gracefully, creates and verifies a non-expiring
 persistence snapshot, rebuilds the root, starts the guest and checks application
-health. It preserves existing resource limits and devices. No forced shutdown or
+health. It preserves canonical devices. No forced shutdown or
 automatic data rollback occurs. A failed command leaves the shared durable lifecycle
 marker; backups and further lifecycle work remain blocked. A backup failure before
 the lifecycle starts leaves the root unchanged; any pending backup journal must
 be reconciled before retrying.
+
+Before backup, rotation compares CPU, RAM, root quota and each persistent-volume
+quota against the target image revision's `deployment.nix`. A mismatch prints
+current and requested values and asks `Apply these changes and rotate? [y/N]`.
+Only `y` or `yes` approves; declining aborts before backup or shutdown. Without a
+terminal, a mismatch fails unless the operator explicitly supplies
+`--yes-resources` after the fingerprint. This flag approves resource changes only;
+it never bypasses backup, identity, topology or storage checks.
+
+CPU counts and RAM limits can increase or decrease while the guest is stopped.
+Disk quotas can only grow; shrinking, missing/unlimited disk quotas, CPU pinning,
+pool/source changes and mount-topology changes require separate operator work.
+The `fast` pool must have free bytes covering the sum of requested quota growth;
+this is a point-in-time capacity check, not a reservation of future usage. Keep
+headroom for snapshots, rebuilds and other services.
+
+The approved plan and root identity are checked again under the lifecycle lock.
+After verified backup, graceful shutdown and paired recovery snapshots, resource
+changes are applied and read back before rebuilding. The lifecycle marker records
+the approved plan and each update's intent/completion. Partial failure retains
+that marker; inspect the actual limits before resolving it. Increased quotas are
+never automatically shrunk during recovery. Successful operations clear the marker
+through the normal lifecycle supervisor.
 
 The backup contract resumes the service before upload. The off-host recovery point
 is therefore its recorded capture time; writes between that capture and the final
@@ -150,8 +173,11 @@ its exact ID. Repair the interrupted operation before starting another deploymen
 sudo incus-backup resolve-lifecycle OPERATION_ID
 ```
 
-The CLI currently supports guarded containers with one `/persist` volume. VM,
-secondary-volume and custom-device deployment are refused until their complete
+The CLI supports guarded containers with `/persist` and an optional exclusive
+`/persist-data` filesystem volume, both on `fast`. Declare `persist_data_size`
+in the deployment definition to provision the second volume. Both are validated
+and captured under the same stopped pre-upgrade recovery point. VM,
+bulk-secondary and custom-device deployment are refused until their complete
 lifecycle is implemented. Existing manually provisioned guests need an explicit
 migration to the CLI's provenance/device contract; it does not silently adopt them.
 

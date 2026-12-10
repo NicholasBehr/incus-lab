@@ -9,9 +9,10 @@ also runs it before exporting a guest. CI uses no production credentials.
 | Rust packages and Clippy | Backup journal/lock recovery, Borg archive integrity and retention; enrollment identity/mount validation; deployment provenance and device boundaries |
 | `incus-backup-plan`, `service-devices`, `backup-timer` | Discovery boundaries, canonical volume devices and configured timers |
 | `storage-layout`, host build | Disk inventory constraints and composed NixOS configuration |
+| `nix-maintenance`, `nix-gc` | Shared host/guest collection policy and isolated real GC preserving recovery roots and old profile generations |
 | `network-policy`, `incus-management` | Firewall/peer discovery boundaries and Incus client authentication |
 | `guest-persistence`, `exclusive-virtiofs` | Missing/wrong-volume refusal, synthetic host enrollment and exact-device mmap routing |
-| `reference-http`, `reference-guests`, `t3code-guest` | Listener scope, guest composition, provider compatibility, persistence and service restrictions |
+| `reference-http`, `reference-guests`, `t3code-guest`, `paperless-guest` | Listener scope, guest composition, provider compatibility, persistence and service restrictions |
 | Formatting, deadnix, Statix, ShellCheck, actionlint | Source and workflow errors |
 
 Package builds test installation compatibility; they do not test live provider
@@ -62,6 +63,7 @@ nested host (the marker `/etc/incus-backup-synthetic-host-lab` is required):
 
 ```sh
 python3 tests/service-deploy-live.py SERVICE_DEPLOY_PACKAGE ROOTFS_TAR_XZ METADATA_TAR DEPLOYMENT_NIX
+python3 tests/service-deploy-resources-live.py SERVICE_DEPLOY_PACKAGE SYNTHETIC_DEBIAN_CONTAINER_FINGERPRINT
 ```
 
 Use the actual T3 build outputs and `guests/t3code/deployment.nix`. The fixture
@@ -74,6 +76,15 @@ inside that marked disposable nested host** to additionally exercise real encryp
 Borg upload/data verification, targeted backup isolation, failed-backup refusal and
 stale-success refusal. This mode installs a temporary template using the existing
 synthetic Borg unit's credentials; it refuses any non-synthetic repository.
+
+The resource fixture requires the same marked host with its synthetic Borg setup.
+It repackages the supplied disposable Debian image with synthetic provenance, then
+tests real CPU/RAM and root/primary/secondary quota changes, terminal approval and
+decline, noninteractive refusal, approval drift, insufficient capacity (injected),
+failure after resizing, durable recovery evidence and growth-only recovery. It
+uses a minimal health command to exercise the lifecycle independently of T3 or
+Paperless. Failed guests/journals remain for inspection; discard the outer lab
+after exporting logs. Never pass a production image or run this on the real host.
 It removes successful fixtures; on failure,
 inspect retained resources and the exact journal before resolving/retrying.
 Do not run another lifecycle test concurrently. Allow enough memory or temporary

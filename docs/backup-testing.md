@@ -43,8 +43,8 @@ Inside the VM, import Debian fixtures, record their immutable fingerprints,
 and provision the synthetic SSH repository and base workloads:
 
 ```sh
-incus image copy images:debian/13 local: --project prod --alias hostlab-container
-incus image copy images:debian/13 local: --project prod --alias hostlab-vm --vm
+incus image copy images:debian/13 local: --target-project prod --alias hostlab-container
+incus image copy images:debian/13 local: --target-project prod --alias hostlab-vm --vm
 cimage=$(incus image list --project prod --format json | jq -r '.[] | select(any(.aliases[]; .name == "hostlab-container")) | .fingerprint')
 vimage=$(incus image list --project prod --format json | jq -r '.[] | select(any(.aliases[]; .name == "hostlab-vm")) | .fingerprint')
 cd /root/incus-lab

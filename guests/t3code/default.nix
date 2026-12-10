@@ -72,9 +72,13 @@ in
     "nix-command"
     "flakes"
   ];
+  # Development builds need more scratch space than fixed application roots.
+  nix.settings.min-free = 2 * 1024 * 1024 * 1024;
+  nix.settings.max-free = 8 * 1024 * 1024 * 1024;
 
   # Codex launches login shells that reset the service unit's PATH.
   environment.systemPackages = [
+    pkgs.gh
     pkgs.cargo
     pkgs.rustc
     pkgs.rustfmt
@@ -82,6 +86,24 @@ in
     pkgs.incus
     pkgs.tailscale
   ];
+
+  # gh authentication and Git HTTPS authentication are separate. Keep the
+  # helper declarative so enrollment need not write a disposable ~/.gitconfig.
+  programs.git = {
+    enable = true;
+    config.credential =
+      lib.genAttrs
+        [
+          "https://github.com"
+          "https://gist.github.com"
+        ]
+        (_: {
+          helper = [
+            ""
+            "!/run/current-system/sw/bin/gh auth git-credential"
+          ];
+        });
+  };
 
   networking.hostName = "";
   networking.firewall = {

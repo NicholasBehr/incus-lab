@@ -9,6 +9,7 @@ on:
         type: choice
         options:
           - t3code
+          - paperless
           - reference-container
           - reference-vm
           - backup-lab
@@ -54,6 +55,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
           case "$GUEST" in
             t3code) output=t3code-container; project="runtime"; payload=rootfs.tar.xz ;;
+            paperless) output=paperless-container; project="runtime"; payload=rootfs.tar.xz ;;
             reference-container) output=reference-container; project="test"; payload=rootfs.tar.xz ;;
             reference-vm) output=reference-vm; project="test"; payload=rootfs.qcow2 ;;
             backup-lab) output=backup-lab; project="test"; payload=rootfs.qcow2 ;;

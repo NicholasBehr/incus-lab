@@ -1,0 +1,38 @@
+{ lib, guest }:
+let
+  c = guest.config;
+  guard = "incus-guest-persistence.service";
+  services = [
+    "paperless-state"
+    "paperless-web"
+    "paperless-consumer"
+    "paperless-task-queue"
+    "paperless-scheduler"
+    "postgresql"
+    "redis-paperless"
+    "tailscaled"
+  ];
+in
+assert c.boot.isContainer;
+assert c.services.incusGuestPersistence.identityFromIncus;
+assert c.services.incusGuestPersistence.secondary;
+assert c.services.incusGuestPersistence.project == null;
+assert builtins.all (name: builtins.elem guard c.systemd.services.${name}.requires) services;
+assert lib.hasPrefix "3." c.services.paperless.package.version;
+assert c.services.paperless.address == "127.0.0.1";
+assert c.services.gotenberg.bindIP == "127.0.0.1";
+assert c.services.tika.listenAddress == "127.0.0.1";
+assert c.services.gotenberg.chromium.disableRoutes;
+assert c.services.gotenberg.downloadFrom.disable;
+assert c.services.postgresql.enableTCPIP == false;
+assert c.services.postgresql.settings.listen_addresses == "";
+assert lib.hasPrefix "/persist/" c.services.postgresql.dataDir;
+assert c.services.paperless.mediaDir == "/persist-data/media";
+assert c.services.paperless.consumptionDir == "/persist-data/consume";
+assert !c.services.paperless.consumptionDirIsPublic;
+assert c.services.paperless.settings.PAPERLESS_AI_ENABLED == false;
+assert c.services.paperless.settings.PAPERLESS_EMAIL_TASK_CRON == "disable";
+assert c.networking.firewall.allowedTCPPorts == [ ];
+assert c.networking.firewall.interfaces.tailscale0.allowedTCPPorts == [ 443 ];
+assert !c.services.openssh.enable;
+true

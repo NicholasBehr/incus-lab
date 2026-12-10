@@ -20,6 +20,13 @@ regression and disposable UI checks described in [tests](../tests/README.md).
 
 ## State and access
 
+New deployments allocate a 64 GiB replaceable root for the Nix store and build
+scratch space, plus a 32 GiB independent persistence volume for workspaces and
+service state. These are storage limits, not space preallocated to files. Existing
+instances receive the target revision's allocations through `service-deploy rotate`
+after explicit confirmation of any mismatch, a verified backup and capacity checks.
+Storage only grows; see [resource reconciliation](deployment.md#rotate-the-root).
+
 The `t3code` account has stable UID/GID 33773. Its home is `/var/lib/t3code`.
 Each exclusive `fast/NAME-persist` volume backs these paths:
 
@@ -33,6 +40,17 @@ Caches and the rest of the home are disposable. Skills live in
 flake, and appear at `~/.agents/skills/<name>` through root-managed links. Root
 rotation replaces modified skills and removes retired ones. Never copy skills
 into persistence.
+
+Git HTTPS authentication uses the declarative `/etc/gitconfig` helper for
+GitHub and Gist. It invokes `/run/current-system/sw/bin/gh auth git-credential`,
+which reads the enrolled account from the persisted `.config/gh` directory.
+Git and `gh` are on the system PATH for agent login shells as well as the T3
+unit. No token is embedded in Git configuration and no mutable `~/.gitconfig`
+is needed. GitHub enrollment deliberately leaves `gitCredentialHelper` off:
+the service supplies the helper instead of asking enrollment to write one.
+After root replacement, check both `gh auth status --hostname github.com` and
+`git config --show-origin --get-all credential.https://github.com.helper` as
+the `t3code` account; a successful GitHub login alone does not verify Git pushes.
 
 T3 listens on `127.0.0.1:3773`. The root-owned `t3code-serve` unit configures
 Tailscale HTTPS on port 443, with retries after network startup. The guest uses

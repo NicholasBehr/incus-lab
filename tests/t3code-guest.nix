@@ -38,6 +38,21 @@ let
     && builtins.elem guest.pkgs.gh guest.config.systemd.services.t3code.path
     && builtins.elem guest.pkgs.incus guest.config.systemd.services.t3code.path
     && builtins.elem guest.pkgs.incus guest.config.environment.systemPackages
+    && builtins.elem guest.pkgs.gh guest.config.environment.systemPackages
+    && guest.config.programs.git.enable
+    &&
+      builtins.all
+        (
+          host:
+          (builtins.head guest.config.programs.git.config).credential.${host}.helper == [
+            ""
+            "!/run/current-system/sw/bin/gh auth git-credential"
+          ]
+        )
+        [
+          "https://github.com"
+          "https://gist.github.com"
+        ]
     &&
       guest.config.systemd.services.t3code.serviceConfig.BindReadOnlyPaths
       == [ "/sys/fs/cgroup/system.slice/t3code.service/io.pressure:/proc/pressure/io" ]
