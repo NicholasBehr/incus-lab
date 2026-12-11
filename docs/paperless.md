@@ -1,9 +1,10 @@
 # Paperless-ngx
 
-`paperless` is a native NixOS Incus container using Paperless-ngx **3.5.1**,
-PostgreSQL **17**, Redis over a Unix socket, Apache Tika **3.3.1** and Gotenberg
-from the pinned Nixpkgs revision. There is no Docker/OCI runtime. The Python
-runtime uses the upstream release's `pyproject.toml` and `uv.lock`, including its
+`paperless` is a native NixOS Incus container using Paperless-ngx **3.6.0**,
+PostgreSQL **17.12**, Redis **8.8.4** over a Unix socket, Apache Tika **3.4.0**
+and Gotenberg **8.40.0**. System dependencies come from the pinned Nixpkgs revision.
+There is no Docker/OCI runtime. The Python runtime uses the upstream release's
+`pyproject.toml` and `uv.lock`, including its
 CPU wheels; uv2nix and the build tools are pinned in `flake.lock`. All dependencies
 and the frontend are installed in the root artifact, with no runtime pip/npm
 installation. AI libraries are upstream dependencies but AI is disabled and no
@@ -104,6 +105,17 @@ errors. Do not repeatedly log out or delete the state file to diagnose this.
 
 ## Upgrade and recovery
 
+Version 3.6.0 updates Tantivy to 0.27 and rebuilds the search index at startup;
+the scheduler runs upstream's conditional reindex after database migrations and
+before application services start. Allow extra startup time for existing
+collections. Its database migrations and new index must be treated as
+incompatible with the previous root. Keep the
+previous root paired with both volumes from the verified pre-upgrade recovery
+point; restoring that pair loses subsequent writes as described below. Tika stays
+on the supported 3.x maintenance line: 3.4.0 requires Java 17 or newer and caps
+multipart attachments at 50 MB by default. Tika 4 and a PostgreSQL major upgrade
+require separate migration work.
+
 Update the exact version and source hash in `guests/paperless/package.nix`, copy the
 matching release's `pyproject.toml` and `uv.lock` into `guests/paperless/python/`, and
 refresh the frontend pnpm hash. The package build compares both Python metadata
@@ -135,8 +147,37 @@ only after inspection.
 
 Build `paperless-container-image` and `paperless-container-metadata`; run the
 `paperless-guest`, service-deploy checks and source/workflow checks. Use only the
-restricted `lab-test` remote for agent deployments. For real lifecycle and backup
-validation, use [the synthetic backup lab](backup-testing.md), with enough `fast`
+restricted `lab-test` remote for agent deployments. For application and dependency
+upgrades, rehearse directly in the Incus host's `test` project through `lab-test:`;
+no nested host is needed. Use a task-specific non-ephemeral container with bounded
+CPU, memory and root storage, `user.service.project=test`, and two independent
+test-owned volumes on `fast`. Attach them at `/persist` and `/persist-data`, then
+run `service-enroll initialize` in the guest to initialize the volume markers.
+Do not enroll a production Tailscale identity. Seed synthetic documents on the
+previous release, stop the test guest normally, rebuild its root with the new
+image while retaining both volumes, and run `verify` below. Inspect and remove
+only that rehearsal's guest, volumes and imported images when finished.
+
+On a 4 GiB T3 development guest, build release images sequentially with
+`--max-jobs 1 --cores 1`. The frontend limits Angular to one worker and a
+1536 MiB Node heap. To release Nix evaluation memory before compilation, first
+save the derivation paths, then realize them in a separate process:
+
+```sh
+nix path-info --derivation \
+  "path:$PWD#paperless-container-image" \
+  "path:$PWD#paperless-container-metadata" > /tmp/paperless-derivations
+xargs -r nix-store --realise --option max-jobs 1 --option cores 1 \
+  < /tmp/paperless-derivations
+```
+
+Do not compile old/new frontends or run full flake checks concurrently on that
+guest: memory exhaustion can also kill the running T3 service. Stop the build
+if the guest's cgroup `memory.events` reports new OOM kills; the operator can
+increase the development guest's memory if needed.
+
+For real host lifecycle and backup validation, use
+[the synthetic backup lab](backup-testing.md), with enough `fast`
 pool space for the larger Paperless root. The generic `service-deploy-live.py`
 fixture accepts `guests/paperless/deployment.nix` and checks both volume snapshots
 and retained files, targeted Borg backup, and failed/stale backup refusal.
@@ -147,7 +188,11 @@ with `seed`. It checks authentication/revocation, digital PDF text, image OCR,
 LibreOffice ODT conversion, German search and consume removal. After rebuilding
 that same guest root with the same volumes, recreate the runtime marker and script
 and run `verify` to check database IDs, document hashes and removal of root-only
-state. The script accepts test identities; the marked nested host fixture can
+state. Then run `extend` on the upgraded root to import another synthetic PDF,
+scan and ODT using the same consume filenames, check search across old and new
+documents, and verify that the original files remain intact. This exercises the
+upgraded OCR, Tika and Gotenberg stack as well as migration of existing state.
+The script accepts test identities; the marked nested host fixture can
 explicitly authorize its synthetic `prod/deploy-fixture` identity. Ordinary
 production identities are refused. Synthetic credentials must not
 be reused for deployment. Run the lab's container and VirtioFS VM restore tests

@@ -203,6 +203,11 @@ in
         '';
         environment.PYTHONPATH = lib.mkForce "${app}/lib/paperless-ngx/src";
       };
+      # Match upstream's init-search-index step after database migrations and
+      # before the web server, consumer or workers can open an outdated index.
+      paperless-scheduler.preStart = lib.mkAfter ''
+        ${app}/bin/paperless-ngx document_index reindex --if-needed --no-progress-bar
+      '';
       paperless-task-queue = {
         wants = [
           "tika.service"

@@ -20,6 +20,8 @@ assert c.services.incusGuestPersistence.secondary;
 assert c.services.incusGuestPersistence.project == null;
 assert builtins.all (name: builtins.elem guard c.systemd.services.${name}.requires) services;
 assert lib.hasPrefix "3." c.services.paperless.package.version;
+assert lib.hasInfix "document_index reindex --if-needed --no-progress-bar"
+  c.systemd.services.paperless-scheduler.preStart;
 assert c.services.paperless.address == "127.0.0.1";
 assert c.services.gotenberg.bindIP == "127.0.0.1";
 assert c.services.tika.listenAddress == "127.0.0.1";

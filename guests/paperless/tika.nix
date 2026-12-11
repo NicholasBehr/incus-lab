@@ -12,10 +12,10 @@
 assert !enableGui && !enableOcr;
 stdenvNoCC.mkDerivation {
   pname = "tika-server";
-  version = "3.3.1";
+  version = "3.4.0";
   src = fetchurl {
-    url = "https://repo.maven.apache.org/maven2/org/apache/tika/tika-server-standard/3.3.1/tika-server-standard-3.3.1.jar";
-    hash = "sha256-dV0lLeQ6GZUVHbOiXIJTMtLyc3EnLEFFm7W3jiGwKL0=";
+    url = "https://repo.maven.apache.org/maven2/org/apache/tika/tika-server-standard/3.4.0/tika-server-standard-3.4.0.jar";
+    hash = "sha256-3oKpLdAdswGeY3XZliHPCO6qoHNKUTC4uvG3dGpJvj0=";
   };
   dontUnpack = true;
   nativeBuildInputs = [ makeWrapper ];

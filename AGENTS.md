@@ -3,6 +3,13 @@
 These rules apply to every present and future Incus service in this repository.
 See `docs/service-contract.md` for procedures and examples.
 
+## Development guest memory
+
+- The T3 development guest has 4 GiB RAM and no swap. Memory exhaustion during builds has killed T3 and interrupted agent sessions. Keep builds and validation within that budget; see `docs/paperless.md` for the low-memory build procedure.
+- Run large builds sequentially with `--max-jobs 1 --cores 1` (or `nix-store --realise --option max-jobs 1 --option cores 1`). Do not compile old/new release frontends or run full repository checks concurrently. Keep the Paperless frontend's one Angular worker and 1536 MiB Node heap limits.
+- For large service images, evaluate derivation paths with `nix path-info --derivation` first, let that process exit, then realize the saved paths separately. Do not retain a large flake evaluator in memory during compilation. On this guest, evaluate and run flake checks individually and sequentially instead of evaluating the whole check graph in one process; report exactly which checks ran.
+- Record `/sys/fs/cgroup/memory.events` and T3's restart count before heavy work. If OOM kills or T3 restarts increase, stop the build and reduce resource use before retrying. Do not repeatedly restart the same unconstrained build. Increasing the running guest's RAM or swap is an operator action, subject to the production boundary below.
+
 ## Boundaries
 
 - Production services MUST run in `prod`, MUST be non-ephemeral, and MUST use a replaceable root. `test` resources MUST NOT use production volumes, Tailscale identities, backup credentials, repositories, or recovery journals. `default` is administrative only. Unknown project classification MUST fail closed.
