@@ -1,3 +1,4 @@
+mod restore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,7 +18,7 @@ struct Config {
     checkout: PathBuf,
     fetch_user: String,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Spec {
     schema: u32,
@@ -515,6 +516,14 @@ fn gh(config: &Config, endpoint: &str) -> Result<Command> {
     Ok(c)
 }
 fn spec(config: &Config, kind: &str, revision: &str) -> Result<Spec> {
+    let spec = recovery_spec(config, kind, revision)?;
+    require(
+        spec.instance_type == "container",
+        "create/rotate currently support containers only",
+    )?;
+    Ok(spec)
+}
+fn recovery_spec(config: &Config, kind: &str, revision: &str) -> Result<Spec> {
     require(
         name(kind) && hex(revision, &[40, 64]),
         "invalid service kind or source revision",
@@ -532,9 +541,10 @@ fn spec(config: &Config, kind: &str, revision: &str) -> Result<Spec> {
             .arg(source),
     )?;
     let spec: Spec = serde_json::from_slice(&value)?;
-    // VM deployment still requires its complete lifecycle before enabling it here.
     require(
-        spec.schema == 1 && spec.instance_type == "container" && name(&spec.profile),
+        spec.schema == 1
+            && matches!(spec.instance_type.as_str(), "container" | "virtual-machine")
+            && name(&spec.profile),
         "unsupported deployment schema, instance type or profile",
     )?;
     require(
@@ -1303,7 +1313,7 @@ fn run() -> Result<()> {
             && args.first().is_some_and(|action| {
                 matches!(action.as_str(), "import" | "create" | "rotate")
             }),
-        "usage: service-deploy import PROJECT RUN_ID | create PROJECT NAME IMAGE | rotate PROJECT NAME IMAGE [--yes-resources]\nIMAGE is a local alias or full fingerprint. RUN_ID is the number after /runs/ in the GitHub Actions URL (not the job ID).",
+        "usage: service-deploy restore prod [NAME [ARCHIVE]] [--plan] [--replacement-image FINGERPRINT] | import PROJECT RUN_ID | create PROJECT NAME IMAGE | rotate PROJECT NAME IMAGE [--yes-resources]\nIMAGE is a local alias or full fingerprint. RUN_ID is the number after /runs/ in the GitHub Actions URL (not the job ID).",
     )?;
     let action = &args[0];
     let project = &args[1];
@@ -1431,7 +1441,16 @@ fn run() -> Result<()> {
     }
 }
 fn main() {
-    if let Err(e) = run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = if args
+        .first()
+        .is_some_and(|s| s == "restore" || s == "--restore-worker")
+    {
+        restore::run(&args)
+    } else {
+        run()
+    };
+    if let Err(e) = result {
         eprintln!("service-deploy: {e}");
         std::process::exit(1);
     }

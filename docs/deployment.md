@@ -248,7 +248,11 @@ inspection. There is no separate deployment manifest or persistent artifact cach
 The existing lifecycle/recovery journals remain necessary for interrupted work;
 the backup archive's recovery manifest remains necessary for restoration.
 
-Incus image retention protects routine root rotation, not total host/storage loss.
-Keep a recoverable copy of required root images outside the host, or retain their
-published artifacts beyond GitHub's 30-day expiry. A source commit alone does not
-guarantee that all upstream build inputs will remain downloadable indefinitely.
+New verified service backups retain their exact immutable build image in a
+separate encrypted image archive, allowing recovery after total host/storage loss.
+Keep local current/previous images throughout the recovery window as well.
+This revision requires a fresh Borg repository; earlier archive formats are
+unsupported. Keep source revisions independently: a source commit alone does
+not guarantee that all upstream build inputs remain available.
+Use `service-deploy restore prod` for reviewed paired root-and-data recovery;
+see [restore](restore.md) for credentials, confirmation and recovery procedures.

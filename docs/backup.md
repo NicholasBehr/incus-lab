@@ -99,7 +99,7 @@ still complete, but the overall run reports failure.
 service. The credential-bearing `incus-backup-service@NAME.service` template calls
 it for `service-deploy rotate`; scheduled backups still call `run` for all services.
 
-Each archive is a complete recovery point for one service. Scheduled runs capture
+Each data archive and its referenced image archive form a complete recovery set for one service. Scheduled runs capture
 services sequentially, not at one shared instant. A targeted run adds a new archive
 for that service and leaves other services' archives unchanged; it does not fill
 an archive with older data from other services. Restore each service from its
@@ -121,6 +121,7 @@ One archive contains both volumes from one quiesced point:
 ```
 manifest.json
 config/instance.yaml
+config/instance.json       # structured restore input
 config/expanded.yaml
 config/volumes.json
 volumes/persist/
@@ -129,12 +130,14 @@ volumes/persist-data/       # only if declared
 
 Archive names are `HOST--prod--SERVICE--incus-backup-UNIXNANOSECONDS-PID`.
 The manifest records logical paths, source pools and datasets, snapshot GUIDs,
-original state and clean-shutdown consistency. New manifests also contain the
+original state and clean-shutdown consistency. Schema 2 manifests require the
 UTC capture time as Unix seconds, `user.service.revision` when available,
 `volatile.base_image`, image properties, ownership/idmap settings, device
-mappings, volume properties and excluded dependency references. Keep release
-artifacts and declarative source revisions independently; exported volatile
-configuration is evidence, not replayable desired state.
+mappings, volume properties and excluded dependency references. Retain declarative
+source revisions independently. This revision requires a fresh Borg repository;
+previous archive formats are unsupported. Finish or reconcile pending captures
+with the previous runner before switching. Restore selectively applies reviewed
+declarative settings and volume ownership metadata; it never blindly replays volatile instance identity.
 
 The runner verifies committed archive paths and manifest. Before deleting local
 snapshots it performs Borg data verification, confirms the live instance and
@@ -144,6 +147,37 @@ retained as an audit record. There is at most one active capture per service;
 upload failures preserve the complete set and retry that point before creating
 another. Successful local snapshots are therefore bounded by upload/verification
 completion, not an arbitrary expiry that could destroy the only pending copy.
+
+## Retained root images
+
+Before committing each new service data archive, the runner ensures the exact
+`volatile.base_image` is retained in the same encrypted Borg repository as
+`incus-image--sha256-FINGERPRINT`. This is an export of the immutable build image,
+not a snapshot or backup of the running root. Data archives continue to contain
+only owned persistence and recovery metadata. The manifest's
+`recovery_metadata.image_archive` references the separate image archive.
+
+The image archive contains `image.json`, the exported metadata/unified tarball,
+and an optional split root filesystem. The runner hashes the exported byte stream
+in Incus order and requires the original fingerprint. Borg data verification and
+file-set validation must succeed before the data capture can advance to archived
+or cleaned. An existing image archive is verified and reused, so many services and
+recovery points can reference one image. The service has already resumed before
+image export/upload; private export staging is on disk under `/var/tmp`, rather
+than in the memory-backed runtime directory. A missing exact local image blocks
+completion if no verified image archive already exists.
+
+Per-service pruning never selects the image namespace. Image archives are retained
+conservatively even after their last data reference expires; there is no automatic
+image garbage collection. Do not delete an image archive while any retained data
+archive references it. Interrupted image uploads can be retried without publishing
+a successful data recovery point; a committed image without a data reference is
+safe to keep.
+
+`incus-backup catalog` discovers production services and historical recovery points
+from Borg without requiring a surviving instance. It includes image-retention
+status, but does not run full data verification. See the interactive
+[restore command](restore.md).
 
 ## Interruption and lifecycle recovery
 

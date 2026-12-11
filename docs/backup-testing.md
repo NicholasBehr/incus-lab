@@ -142,3 +142,39 @@ workload migrations need separate disposable acceptance.
 
 Failed journals remain for inspection. Export needed logs, then delete only
 the task-owned outer test VM to discard the lab and its synthetic credentials.
+
+## Interactive restore CLI acceptance
+
+Build `service-deploy` from the same checkout and copy its closure into the
+marked disposable host. Use that package's `incus-backup` for the backup unit and
+`incus-backup-service@` template as well, so new captures include image escrow and
+structured configuration. After `hostlab-setup.sh`, run:
+
+```sh
+python3 tests/service-restore-live.py SERVICE_DEPLOY_PACKAGE "$cimage" "$vimage" tests/guest-storage-probe.py
+```
+
+This uses a private synthetic Git repository and recovery credentials from the
+existing synthetic lab. It initializes a fresh encrypted `restore-cli-*` repository
+and points only its two fixture backup units at that repository. It creates
+separate immutable fixture images and pinned container/VM deployment definitions. It checks catalog discovery, interactive
+selection, plan-only inspection, refusal without terminal approval, cancellation,
+configuration drift after approval, a verified pre-restore backup, rollback into
+fresh volumes, import of the exact missing image from Borg, and reconstruction
+after losing the instance, its canonical volumes and its local image.
+
+The container uses an isolated idmap; its fresh instance must receive a different
+host mapping. The test verifies SQLite integrity and records, ACLs (including a
+named user), xattrs, ownership, hard links, sparse files, mmap contents and identity.
+The VM must use the host's exact named exclusive VirtioFS devices. Both retain
+their stopped, network-fenced originals and complete a new post-restore backup.
+Finally, a copy failure leaves a stopped destination and a durable lifecycle
+marker that blocks new captures. The failed fixture is deliberately retained for
+inspection; export the log and discard this task's outer lab VM. Do not resolve
+that marker simply to run another test.
+
+The schema 2 CLI suite passed on 2026-12-11 using the packaged binaries in a
+fresh encrypted synthetic repository: container and VirtioFS VM rollback,
+recreation after instance/volume/image loss, and failed-copy blocking. Container
+recovery used different isolated idmaps. This is historical evidence; rerun the
+suite after changing recovery behavior.

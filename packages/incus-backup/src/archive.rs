@@ -22,7 +22,8 @@ pub struct RecoveryMetadata {
     /// Unix seconds are UTC; use the first snapshot's ZFS creation time.
     pub capture_timestamp_unix: u64,
     pub configuration_revision: Option<String>,
-    pub root_image: Option<String>,
+    pub root_image: String,
+    pub image_archive: String,
     pub image_properties: BTreeMap<String, String>,
     pub ownership_mapping: BTreeMap<String, String>,
     pub persistence_devices: BTreeMap<String, BTreeMap<String, String>>,
@@ -42,13 +43,12 @@ pub struct Manifest {
     pub consistency: String,
     pub root_included: bool,
     pub volumes: Vec<ManifestVolume>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recovery_metadata: Option<RecoveryMetadata>,
+    pub recovery_metadata: RecoveryMetadata,
 }
 
 impl Manifest {
     pub fn validate(&self, journal: &Journal, host: &str) -> Result<(), String> {
-        if self.schema_version != 1
+        if self.schema_version != 2
             || self.host != host
             || self.project != journal.project
             || self.instance != journal.instance
@@ -60,6 +60,11 @@ impl Manifest {
             || self.volumes.len() != journal.snapshots.len()
         {
             return Err("archive manifest does not match recovery point".into());
+        }
+        if self.recovery_metadata.image_archive
+            != crate::recovery::image_archive(&self.recovery_metadata.root_image)?
+        {
+            return Err("image archive reference mismatch".into());
         }
         let mut seen = BTreeSet::new();
         for volume in &self.volumes {
@@ -108,10 +113,12 @@ struct Item {
     path: String,
     #[serde(rename = "type")]
     kind: String,
+    #[serde(default)]
+    source: Option<String>,
 }
 
 pub struct BorgClient {
-    repository: String,
+    pub(crate) repository: String,
     environment: BTreeMap<String, String>,
 }
 
@@ -161,7 +168,11 @@ impl BorgClient {
         self
     }
 
-    fn run(&self, arguments: &[&str], directory: Option<&Path>) -> Result<Vec<u8>, String> {
+    pub(crate) fn run(
+        &self,
+        arguments: &[&str],
+        directory: Option<&Path>,
+    ) -> Result<Vec<u8>, String> {
         let mut command = Command::new("borg");
         command.args(arguments).envs(&self.environment);
         if let Some(directory) = directory {
@@ -183,7 +194,7 @@ impl BorgClient {
         Ok(result.stdout)
     }
 
-    fn repository_archives(&self) -> Result<Vec<String>, String> {
+    pub(crate) fn repository_archives(&self) -> Result<Vec<String>, String> {
         let version =
             String::from_utf8(self.run(&["--version"], None)?).map_err(|e| e.to_string())?;
         if !version.starts_with("borg 1.") {
@@ -231,7 +242,7 @@ impl BorgClient {
                 &self.run(&["extract", "--stdout", &target, "manifest.json"], None)?,
             )
             .map_err(|error| format!("retention manifest: {error}"))?;
-            if manifest.schema_version != 1
+            if manifest.schema_version != 2
                 || manifest.host != host
                 || manifest.project != "prod"
                 || !safe_name(&manifest.instance)
@@ -315,10 +326,11 @@ impl BorgClient {
         .map_err(|e| format!("read committed manifest: {e}"))?;
         manifest.validate(journal, host)?;
         self.run(&["check", "--verify-data", &target], None)?;
+        self.verify_recovery_image(&manifest)?;
         Ok(manifest)
     }
 
-    fn verify_archive(
+    pub(crate) fn verify_archive(
         &self,
         archive: &str,
         manifest: &Manifest,
@@ -333,9 +345,13 @@ impl BorgClient {
         {
             let item: Item =
                 serde_json::from_slice(line).map_err(|e| format!("parse Borg item: {e}"))?;
-            if Path::new(&item.path)
-                .components()
-                .any(|part| !matches!(part, Component::Normal(_)))
+            if item
+                .path
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..")
+                || Path::new(&item.path)
+                    .components()
+                    .any(|part| !matches!(part, Component::Normal(_)))
             {
                 return Err(format!("invalid archive path: {}", item.path));
             }
@@ -349,8 +365,44 @@ impl BorgClient {
             {
                 return Err(format!("unexpected archive path: {}", item.path));
             }
+            if item.path.starts_with("config/")
+                && (![
+                    "config/instance.yaml",
+                    "config/expanded.yaml",
+                    "config/volumes.json",
+                    "config/instance.json",
+                ]
+                .contains(&item.path.as_str())
+                    || item.kind != "-"
+                    || item.source.as_ref().is_some_and(|s| !s.is_empty()))
+            {
+                return Err("unsafe recovery configuration item".into());
+            }
+            if item.kind == "-" {
+                if let Some(source) = item.source.as_ref().filter(|s| !s.is_empty()) {
+                    let role = item.path.split('/').take(2).collect::<Vec<_>>().join("/");
+                    if !source.starts_with(&format!("{role}/"))
+                        || source
+                            .split('/')
+                            .any(|p| p.is_empty() || p == "." || p == "..")
+                    {
+                        return Err("hard link crosses archive boundary".into());
+                    }
+                }
+            }
             if paths.insert(item.path, item.kind).is_some() {
                 return Err("duplicate archive path".into());
+            }
+        }
+        for path in paths.keys() {
+            let mut parent = Path::new(path).parent();
+            while let Some(value) = parent.filter(|v| !v.as_os_str().is_empty()) {
+                let text = value.to_str().ok_or("invalid archive parent")?;
+                // Borg omits the common `volumes` parent when selected roots are explicit.
+                if text != "volumes" && paths.get(text).map(String::as_str) != Some("d") {
+                    return Err(format!("archive parent is not a directory: {text}"));
+                }
+                parent = value.parent();
             }
         }
         for required in [
@@ -358,6 +410,7 @@ impl BorgClient {
             "config/instance.yaml",
             "config/expanded.yaml",
             "config/volumes.json",
+            "config/instance.json",
             "volumes/persist",
         ] {
             if paths.get(required).map(String::as_str)
@@ -428,10 +481,12 @@ impl BorgClient {
         )
         .map_err(|e| format!("parse staging manifest: {e}"))?;
         manifest.validate(journal, host)?;
+        self.retain_local_image(&journal.project, &manifest.recovery_metadata.root_image)?;
         for file in [
             "config/instance.yaml",
             "config/expanded.yaml",
             "config/volumes.json",
+            "config/instance.json",
         ] {
             plain_file(&stage.join(file))?;
         }
@@ -461,6 +516,14 @@ impl BorgClient {
             self.run(&arguments, Some(stage))?;
         }
         self.verify_archive(&archive, &manifest, stage)?;
+        self.run(
+            &[
+                "check",
+                "--verify-data",
+                &format!("{}::{archive}", self.repository),
+            ],
+            None,
+        )?;
         let mut archived = journal.clone();
         archived.phase = Phase::Archived;
         store.advance(&archived)?;
