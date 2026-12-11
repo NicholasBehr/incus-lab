@@ -32,12 +32,12 @@
   ...
 }:
 let
-  version = "3.5.1";
+  version = "3.6.0";
   src = fetchFromGitHub {
     owner = "paperless-ngx";
     repo = "paperless-ngx";
     tag = "v${version}";
-    hash = "sha256-sb3gg7Jla5OErT5iz6DP45IqfithmRMPTjqTiMwvHYw=";
+    hash = "sha256-ik7ZOmIJqUtYzCqt6P6IlkGeeRZFXUm/Lirsf7whXYI=";
   };
   # Keep unrelated repository edits out of the package and its dependencies.
   pythonMetadata = builtins.path {
@@ -88,7 +88,7 @@ let
       pnpm = pnpm_10_latest;
       inherit (finalAttrs) pname version src;
       fetcherVersion = 3;
-      hash = "sha256-Of1s07XC4EKfMpKCOe05rpACEJd86JD7YIfuDUEUFFk=";
+      hash = "sha256-U/3HtnjL/hEFFaX7961HVKrgIRO1XOanixziPvmMfEA=";
     };
     nativeBuildInputs = [
       nodejs
@@ -96,6 +96,9 @@ let
       pnpmConfigHook
     ];
     NG_CLI_ANALYTICS = "false";
+    # Keep Angular builds within the 4 GiB development guest's memory budget.
+    NG_BUILD_MAX_WORKERS = "1";
+    NODE_OPTIONS = "--max-old-space-size=1536";
     preBuild = ''
       # The npm bundled ELF interpreter is unavailable in the Nix sandbox.
       substituteInPlace node_modules/.pnpm/sass-embedded@*/node_modules/sass-embedded/dist/lib/src/compiler-path.js \

@@ -8,7 +8,7 @@ use the instance name; every instance advertises `tag:t3`. Missing metadata,
 invalid names/projects and mismatched volume markers prevent service startup.
 
 The pinned packages are in `guests/t3code/`: T3 CLI
-0.1.15 and Codex 0.159.1. Both use complete upstream release archives; there is no
+0.1.15 and Codex 0.177.1. Both use complete upstream release archives; there is no
 Electron removal patch. Git, GitHub CLI and Incus CLI are included. Cargo,
 rustc, rustfmt and Clippy are installed directly in the guest. The repository's
 `nix develop` shell remains available when you want the repo-pinned toolchain and
