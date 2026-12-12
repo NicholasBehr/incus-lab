@@ -14,7 +14,13 @@ stdenvNoCC.mkDerivation {
   pname = "tika-server";
   version = "3.4.0";
   src = fetchurl {
-    url = "https://repo.maven.apache.org/maven2/org/apache/tika/tika-server-standard/3.4.0/tika-server-standard-3.4.0.jar";
+    # Maven Central occasionally rate limits CI runners; fetchurl tries each
+    # URL in order and verifies the same fixed hash for every mirror.
+    urls = [
+      "https://maven-central.storage-download.googleapis.com/maven2/org/apache/tika/tika-server-standard/3.4.0/tika-server-standard-3.4.0.jar"
+      "https://archive.apache.org/dist/tika/3.4.0/tika-server-standard-3.4.0.jar"
+      "https://repo.maven.apache.org/maven2/org/apache/tika/tika-server-standard/3.4.0/tika-server-standard-3.4.0.jar"
+    ];
     hash = "sha256-3oKpLdAdswGeY3XZliHPCO6qoHNKUTC4uvG3dGpJvj0=";
   };
   dontUnpack = true;
