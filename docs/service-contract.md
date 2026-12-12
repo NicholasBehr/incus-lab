@@ -106,6 +106,10 @@ backup, then checks its existing journal under that lock. The old image and back
 are the recovery pair; no manual recovery-approval flag is needed. Git is
 authoritative for desired service definitions;
 Incus is authoritative for deployed resources and source/image associations.
+Backups escrow the exact immutable build image separately in encrypted Borg
+storage; referenced images survive service-data retention. Stopped, network-fenced
+roots retained during restore are recovery artifacts and are reported separately
+from service discovery.
 No independent deployment inventory is written. Recovery journals and archive
 metadata serve different purposes and remain required.
 

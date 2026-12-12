@@ -252,7 +252,7 @@
         });
         service-deploy-clippy = serviceDeployPackage.overrideAttrs (old: {
           nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.clippy ];
-          preBuild = "cargo clippy --all-targets --locked --offline -- -D warnings";
+          preBuild = "cargo clippy --manifest-path service-deploy/Cargo.toml --all-targets --locked --offline -- -D warnings";
         });
         network-policy = import ./tests/network-policy.nix { inherit pkgs; };
         incus-management = import ./tests/incus-management.nix { inherit pkgs; };

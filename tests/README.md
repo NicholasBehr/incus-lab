@@ -79,6 +79,8 @@ Borg upload/data verification, targeted backup isolation, failed-backup refusal 
 stale-success refusal. This mode installs a temporary template using the existing
 synthetic Borg unit's credentials; it refuses any non-synthetic repository.
 
+Run `service-restore-live.py` as described in [backup testing](../docs/backup-testing.md#interactive-restore-cli-acceptance) for real container/VM restore selection, image recovery, changed idmaps, retained originals and interrupted-copy blocking. It deliberately ends with a failed fixture for inspection; discard that outer lab after collecting evidence.
+
 The resource fixture requires the same marked host with its synthetic Borg setup.
 It repackages the supplied disposable Debian image with synthetic provenance, then
 tests real CPU/RAM and root/primary/secondary quota changes, terminal approval and

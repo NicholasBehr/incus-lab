@@ -29,3 +29,9 @@ Production root rotation uses `run-service NAME` through the credential-bearing
 `with-lock --require-backup NAME UNIX_NANOSECONDS -- COMMAND`. The latter checks
 the existing cleaned journal against the current instance UUID and volume set
 before starting a lifecycle command. Scheduled `run` still covers all services.
+
+`catalog` lists historical production recovery points as JSON. New captures escrow
+the exact immutable Incus image in a separate encrypted archive before data backup
+completion. `service-deploy restore prod` provides selection, planning, confirmation
+and locked recovery using this package’s verified archive APIs. Image archives are
+not selected by per-service pruning.

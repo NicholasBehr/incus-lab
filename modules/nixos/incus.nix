@@ -68,6 +68,7 @@ in
   };
 
   config = {
+    environment.etc."incus-exclusive-virtiofs.json".text = builtins.toJSON cfg.services;
     virtualisation.incus = {
       enable = true;
       # Standalone live certificate replacement requires a recent Incus CLI/server.

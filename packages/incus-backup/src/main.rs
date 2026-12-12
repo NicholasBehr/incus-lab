@@ -78,6 +78,8 @@ struct Instance {
     status: String,
     ephemeral: bool,
     expanded_devices: Option<BTreeMap<String, BTreeMap<String, String>>>,
+    #[serde(default)]
+    expanded_config: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -128,6 +130,7 @@ struct Plan {
     schema_version: u32,
     project: &'static str,
     instances: Vec<PlannedInstance>,
+    retained_instances: Vec<String>,
 }
 
 fn metadata<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
@@ -342,10 +345,40 @@ fn validate_volume_metadata(
     Ok(())
 }
 
+fn retained_restore(instance: &Instance) -> Result<bool, String> {
+    let config = &instance.expanded_config;
+    if !config.contains_key("user.service.restore-retained") {
+        return Ok(false);
+    }
+    // A retained root is recovery evidence, never a running service. A marker
+    // alone cannot exempt an application from the production backup boundary.
+    if instance.project.as_deref() != Some(PROJECT)
+        || instance.ephemeral
+        || instance.status != "Stopped"
+        || config.get("boot.autostart").map(String::as_str) != Some("false")
+        || !instance.expanded_devices.as_ref().is_some_and(|devices| {
+            !devices.is_empty()
+                && devices
+                    .values()
+                    .all(|d| matches!(d.get("type").map(String::as_str), Some("disk" | "none")))
+        })
+    {
+        return Err(format!(
+            "{}: retained restore artifact is not stopped and network-fenced",
+            instance.name
+        ));
+    }
+    Ok(true)
+}
 fn run_plan() -> Result<Plan, String> {
     let instances: Vec<Instance> = metadata(&query("/1.0/instances?recursion=1&project=prod")?)?;
     let mut plans = Vec::new();
+    let mut retained_instances = Vec::new();
     for instance in &instances {
+        if retained_restore(instance)? {
+            retained_instances.push(instance.name.clone());
+            continue;
+        }
         let mut plan = plan_instance(instance);
         if plan.violations.is_empty() {
             for volume in &plan.volumes {
@@ -360,6 +393,7 @@ fn run_plan() -> Result<Plan, String> {
         schema_version: 1,
         project: PROJECT,
         instances: plans,
+        retained_instances,
     })
 }
 
@@ -641,6 +675,22 @@ fn fresh_backup(
 
 fn main() {
     let args: Vec<_> = std::env::args().collect();
+    if args.len() == 2 && args[1] == "catalog" {
+        let result = (|| -> Result<(), String> {
+            let client = BorgClient::new(&borg_repository()?)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&client.recovery_catalog()?)
+                    .map_err(|e| e.to_string())?
+            );
+            Ok(())
+        })();
+        if let Err(error) = result {
+            eprintln!("incus-backup: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.get(1).is_some_and(|s| s == "with-lock") {
         let result = (|| -> Result<i32, String> {
             let (command_index, requirement) = if args.len() >= 4 && args[2] == "--" {
@@ -749,7 +799,7 @@ fn main() {
             "plan" | "run" | "verify" | "prune" | "prune-dry-run" | "compact"
         )
     {
-        eprintln!("usage: incus-backup <plan|run|verify|prune|prune-dry-run|compact|abandon-capture POINT|resolve-lifecycle ID|run-service INSTANCE|with-lock [--require-backup INSTANCE UNIX_NANOSECONDS] -- COMMAND [ARGS...]>");
+        eprintln!("usage: incus-backup <catalog|plan|run|verify|prune|prune-dry-run|compact|abandon-capture POINT|resolve-lifecycle ID|run-service INSTANCE|with-lock [--require-backup INSTANCE UNIX_NANOSECONDS] -- COMMAND [ARGS...]>");
         std::process::exit(2);
     }
     if matches!(args[1].as_str(), "prune" | "prune-dry-run" | "compact") {
@@ -797,6 +847,30 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_roots_are_excluded_only_while_stopped_and_fenced() {
+        let mut instance = fixture_instance(CONTAINER);
+        instance.status = "Stopped".into();
+        instance
+            .expanded_config
+            .insert("boot.autostart".into(), "false".into());
+        instance
+            .expanded_config
+            .insert("user.service.restore-retained".into(), "archive".into());
+        assert!(retained_restore(&instance).unwrap());
+        instance.status = "Running".into();
+        assert!(retained_restore(&instance).is_err());
+        instance.status = "Stopped".into();
+        instance.expanded_devices.as_mut().unwrap().insert(
+            "eth0".into(),
+            BTreeMap::from([("type".into(), "nic".into())]),
+        );
+        assert!(retained_restore(&instance).is_err());
+        instance.expanded_devices.as_mut().unwrap().remove("eth0");
+        instance.project = None;
+        assert!(retained_restore(&instance).is_err());
+    }
 
     #[test]
     fn repository_credential_is_single_line_ssh_url() {

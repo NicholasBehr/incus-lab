@@ -57,7 +57,12 @@ fn remove_stage_tree(root: &Path) -> Result<(), String> {
         }
     }
     let config = root.join("config");
-    for file in ["instance.yaml", "expanded.yaml", "volumes.json"] {
+    for file in [
+        "instance.yaml",
+        "expanded.yaml",
+        "volumes.json",
+        "instance.json",
+    ] {
         remove_file_if_present(&config.join(file))?;
     }
     if config.exists() {
@@ -369,6 +374,12 @@ impl Stage {
             ],
         )?;
         let details: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        fs::write(
+            root.join("config/instance.json"),
+            serde_json::to_vec_pretty(details.get("metadata").unwrap_or(&details))
+                .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
         let instance: RecoveryInstance =
             serde_json::from_value(details.get("metadata").unwrap_or(&details).clone())
                 .map_err(|e| e.to_string())?;
@@ -389,8 +400,13 @@ impl Stage {
             }
         }
         let config = instance.expanded_config;
+        let root_image = config
+            .get("volatile.base_image")
+            .ok_or("missing root image fingerprint")?
+            .clone();
+        let image_archive = crate::recovery::image_archive(&root_image)?;
         let manifest = Manifest {
-            schema_version: 1,
+            schema_version: 2,
             host: host.into(),
             project: journal.project.clone(),
             instance: journal.instance.clone(),
@@ -400,10 +416,11 @@ impl Stage {
             consistency: "clean-shutdown".into(),
             root_included: false,
             volumes,
-            recovery_metadata: Some(RecoveryMetadata {
+            recovery_metadata: RecoveryMetadata {
                 capture_timestamp_unix,
                 configuration_revision: config.get("user.service.revision").cloned(),
-                root_image: config.get("volatile.base_image").cloned(),
+                root_image,
+                image_archive,
                 image_properties: config
                     .iter()
                     .filter(|(key, _)| key.starts_with("image."))
@@ -419,7 +436,7 @@ impl Stage {
                 persistence_devices,
                 external_dependencies,
                 volume_properties,
-            }),
+            },
         };
         manifest.validate(journal, host)?;
         let instance = &journal.instance;

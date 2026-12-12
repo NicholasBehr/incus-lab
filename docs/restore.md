@@ -1,10 +1,110 @@
 # Restore a service
 
-Reconstruct the host from Git when needed. Service archives contain persistence
-and recovery metadata, not the host or guest root. Recover repository access,
-passphrase/key material, the pinned old root image and its declarative source
-revision from their independent recovery locations. Do not place real
-production credentials or identities in a test project.
+## Interactive CLI
+
+Run `service-deploy restore prod` as the operator on the Incus host. The picker
+lists services from authenticated Borg metadata, including deleted services and
+backups from another host, then lists their recovery points newest first. Select
+the source host carefully when the same service name occurs more than once.
+The CLI restores the original service name; it does not clone a production
+identity into `test` or run two copies of a Tailscale identity.
+
+Supply **separate recovery access** in a private terminal. The CLI does not read
+the unattended runner's append-only credentials. Configure Borg's normal
+`BORG_REPO` (or a single-line SSH URL file in `BORG_REPO_FILE`),
+`BORG_PASSCOMMAND`, and `BORG_RSH` using your recovery key and pinned host key.
+Keep passphrases and private keys out of command arguments, shell history and
+recorded terminals. Preserve these environment variables when invoking sudo;
+credential file paths must be readable by root. Borg and SSH are bundled with
+`service-deploy`.
+
+```sh
+sudo --preserve-env=BORG_REPO,BORG_PASSCOMMAND,BORG_RSH service-deploy restore prod
+```
+
+For a repeatable selection or inspection without mutation:
+
+```sh
+sudo --preserve-env=BORG_REPO,BORG_PASSCOMMAND,BORG_RSH \
+  service-deploy restore prod SERVICE ARCHIVE --plan
+```
+
+`incus-backup catalog` prints the same recovery catalog as JSON. Catalog discovery
+checks manifests and image references; it is not a full data verification. Apply
+runs Borg data checks on the selected data archive and any downloaded image
+archive before changing an existing instance. An independently validated local
+image can also be used when the off-host image copy is missing. The plan shows
+the capture time, revision, image source,
+volume destinations, retained resource names and data-loss warning. Apply always
+requires the exact terminal confirmation phrase; piped input is refused. That
+confirmation acknowledges fencing the original identity on **all other hosts**.
+The CLI can stop the local original, but cannot fence a lost or disconnected host.
+
+The matching root comes from the local Incus image store or its separately
+retained encrypted image archive. Downloads are checked against the original
+Incus SHA-256 fingerprint before import. Image properties assigned after building
+are retained separately and reapplied, then repository, kind, revision and instance
+type are validated. The exact Git source must already be available in the configured
+checkout so the CLI can read the pinned deployment definition and health checks;
+it never evaluates the current branch as a substitute.
+
+When neither image copy exists, the CLI reports the required fingerprint and Git
+revision. Recover the original artifact, or rebuild that exact source and import
+it. Reproducibility and upstream availability are not guaranteed. If the reviewed
+rebuild has a different fingerprint, explicitly select it with
+`--replacement-image FULL_FINGERPRINT`. It must still match the original repository,
+kind, revision and instance type, and the confirmation plan flags the substitution.
+The CLI does not silently rebuild, download arbitrary images or use a newer root.
+
+After confirmation, an existing service first receives a fresh verified backup
+through its host-local systemd unit. The lifecycle lock checks that backup against
+the current UUID and volumes. The worker rechecks the approved configuration,
+profile, pools, volumes and image before mutation. It verifies and extracts the
+selected recovery set into private disk staging and validates volume identity
+markers. No application starts on empty or partially restored volumes.
+
+The old service is gracefully stopped and retained with `boot.autostart=false`
+and every NIC masked by a `none` device. Its volumes are renamed and reattached;
+unattached volumes with the original canonical names are also retained. Fresh
+canonical volumes and an instance from the selected image receive the restored
+data. Container volume idmaps are passed to Incus for UID/GID and ACL translation
+on first start. VMs require explicit VirtioFS and the exact host mmap opt-in.
+All copying occurs while the destination guest is stopped. The pinned health
+checks must pass before the operation completes, followed by an automatic fresh
+backup through the normal host unit.
+
+Retained instances carry `user.service.restore-retained`. Backup discovery reports
+them separately and excludes them only while they are stopped, non-ephemeral,
+not configured to autostart and have no network device. A broken fence fails
+backup discovery. Do not start a retained instance or remove its fence without
+reviewing its volume markers and identity. Retained volumes, images and roots are
+never automatically deleted. Review and remove them only after accepting the
+recovery and its data-loss window. A failed post-restore backup reports that the
+restore itself completed; it does not undo it.
+
+A failure leaves the ordinary durable lifecycle marker plus a credential-free
+`/var/lib/incus-backup/restores/restore-RETAINED_NAME.json` record. Failed copies
+may leave their destination dataset mounted for inspection; never start that
+guest before reconciling the mount and partial contents. Inspect all affected
+resources, then explicitly resolve the lifecycle operation ID. Never retry blindly
+or automatically replace post-restore writes.
+
+Automatic restore currently requires one declared managed-network profile,
+canonical persistence devices, a pinned deployment definition and complete recovery
+metadata with structured configuration.
+Containers and VirtioFS VMs use the same storage/recovery flow. External mounts,
+unsupported devices, changed network profiles and missing ownership mappings fail
+closed and need the reviewed manual procedure below. `create` and `rotate` remain
+container-only; VM support here is limited to recovery of an existing declaration.
+
+## Manual recovery
+
+Reconstruct the host from Git when needed. Schema 2 service data archives contain
+persistence and structured recovery metadata, and reference a separate verified
+image archive. This revision requires a fresh Borg repository and does not read
+previous archive formats. Recover repository access, passphrase/key material and
+the declarative source revision from their independent recovery locations. Do not
+place real production credentials or identities in a test project.
 
 1. Select one complete recovery point for the service and run a full Borg data
    check. Inspect `manifest.json`, configured/expanded instance configuration
@@ -46,4 +146,5 @@ production credentials or identities in a test project.
 It destroys the original guest and volumes, restores into fresh volumes, moves
 secondary storage from `bulk` to `fast`, and checks database and filesystem
 semantics. Its hardcoded synthetic repository, credentials, and fixture names
-are test infrastructure, not a production restore CLI.
+are test infrastructure. `tests/service-restore-live.py` exercises the production
+CLI on a disposable synthetic host.

@@ -12,6 +12,10 @@
   systemd,
   gzip,
   xz,
+  borgbackup,
+  openssh,
+  zfs,
+  util-linux,
   callPackage,
 }:
 let
@@ -21,13 +25,17 @@ rustPlatform.buildRustPackage {
   pname = "service-deploy";
   version = "0.1.0";
   src = lib.fileset.toSource {
-    root = ./.;
+    root = ../.;
     fileset = lib.fileset.unions [
       ./Cargo.toml
       ./Cargo.lock
       ./src
+      ../incus-backup/Cargo.toml
+      ../incus-backup/src
     ];
   };
+  buildAndTestSubdir = "service-deploy";
+  cargoRoot = "service-deploy";
   cargoLock.lockFile = ./Cargo.lock;
   nativeBuildInputs = [ makeWrapper ];
   postInstall = ''
@@ -44,6 +52,10 @@ rustPlatform.buildRustPackage {
         gzip
         xz
         backup
+        borgbackup
+        openssh
+        zfs
+        util-linux
       ]
     }
   '';
