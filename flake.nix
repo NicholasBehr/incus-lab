@@ -173,9 +173,9 @@
         t3code-container-metadata = t3code.config.system.build.metadata;
         reference-container-image = referenceContainer.config.system.build.tarball;
         reference-container-metadata = referenceContainer.config.system.build.metadata;
-        reference-vm-image = referenceVm.config.system.build.qemuImage;
+        reference-vm-image = referenceVm.config.system.build.repartImage;
         reference-vm-metadata = referenceVm.config.system.build.metadata;
-        backup-lab-image = backupLab.config.system.build.qemuImage;
+        backup-lab-image = backupLab.config.system.build.repartImage;
         backup-lab-metadata = backupLab.config.system.build.metadata;
         incus-lab-vm-system = vmHost.config.system.build.toplevel;
         incus-lab-vm-uki = vmHost.config.system.build.uki;
