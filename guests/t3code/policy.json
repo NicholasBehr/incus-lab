@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "organization": "incus-lab",
+  "settings": {
+    "defaultRuntimeMode": {
+      "value": "auto",
+      "locked": false
+    }
+  }
+}

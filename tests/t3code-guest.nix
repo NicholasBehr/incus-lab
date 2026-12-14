@@ -3,11 +3,20 @@
   guest,
 }:
 let
+  policy = builtins.fromJSON (
+    builtins.readFile guest.config.environment.etc."t3code/policy.json".source
+  );
   check =
     guest.config.services.incusGuestPersistence.identityFromIncus
     && guest.config.services.incusGuestPersistence.project == null
     && guest.config.services.incusGuestPersistence.name == null
     && guest.config.networking.hostName == ""
+    && policy.schemaVersion == 1
+    &&
+      policy.settings.defaultRuntimeMode == {
+        value = "auto";
+        locked = false;
+      }
     && builtins.all (feature: builtins.elem feature guest.config.nix.settings.experimental-features) [
       "nix-command"
       "flakes"

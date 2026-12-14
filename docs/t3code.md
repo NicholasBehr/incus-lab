@@ -23,6 +23,10 @@ the replacement image, and have the operator redeploy through the backup-gated
 root rotation workflow. Do not install replacement CLIs in persistent state or
 override the provider's Binary path to bypass the image's pinned version.
 
+The image installs `/etc/t3code/policy.json` with `auto` as the default execution
+level for new threads. Users can override that default; existing threads retain
+their selected mode. Policy changes take effect when the replacement image boots.
+
 ## State and access
 
 New deployments allocate a 64 GiB replaceable root for the Nix store and build

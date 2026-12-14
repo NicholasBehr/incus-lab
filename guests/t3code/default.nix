@@ -188,10 +188,14 @@ in
   };
 
   environment.persistence."/persist".directories = persistentDirectories;
-  environment.etc = lib.mapAttrs' (skillName: skillPath: {
-    name = "t3code-skills/${skillName}";
-    value.source = skillPath;
-  }) skills;
+  environment.etc =
+    lib.mapAttrs' (skillName: skillPath: {
+      name = "t3code-skills/${skillName}";
+      value.source = skillPath;
+    }) skills
+    // {
+      "t3code/policy.json".source = ./policy.json;
+    };
   systemd.tmpfiles.rules = [
     "d ${home} 0700 t3code t3code -"
     "d ${home}/.t3 0700 t3code t3code -"
