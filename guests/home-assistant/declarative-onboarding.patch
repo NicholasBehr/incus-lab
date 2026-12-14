@@ -1,0 +1,19 @@
+diff --git a/homeassistant/components/onboarding/views.py b/homeassistant/components/onboarding/views.py
+--- a/homeassistant/components/onboarding/views.py
++++ b/homeassistant/components/onboarding/views.py
+@@ -242,12 +242,8 @@ class CoreConfigOnboardingView(_BaseOnboardingStepView):
+             await self._async_mark_done(hass)
+ 
+-            # Integrations to set up when finishing onboarding
+-            onboard_integrations = [
+-                "google_translate",
+-                "met",
+-                "radio_browser",
+-                "shopping_list",
+-            ]
++            # Integrations are selected in the immutable Nix configuration.
++            # Owner/device enrollment must not add unrelated cloud services.
++            onboard_integrations: list[str] = []
+ 
+             for domain in onboard_integrations:
+                 # Create tasks so onboarding isn't affected

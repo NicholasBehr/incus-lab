@@ -78,6 +78,10 @@
         inherit system;
         modules = [ (import ./guests/paperless { package = paperlessPackage; }) ];
       };
+      homeAssistant = mkSystem {
+        inherit system;
+        modules = [ ./guests/home-assistant ];
+      };
       storageTest = mkSystem {
         inherit system;
         modules = [
@@ -120,6 +124,7 @@
       nixosConfigurations = hosts // {
         backup-lab = backupLab;
         inherit t3code paperless;
+        home-assistant = homeAssistant;
       };
       nixosModules.nix-maintenance = ./modules/nixos/nix-maintenance.nix;
 
@@ -141,6 +146,8 @@
         paperless-ngx = paperlessPackage;
         paperless-container-image = paperless.config.system.build.tarball;
         paperless-container-metadata = paperless.config.system.build.metadata;
+        home-assistant-container-image = homeAssistant.config.system.build.tarball;
+        home-assistant-container-metadata = homeAssistant.config.system.build.metadata;
         t3code-server = t3codeServer;
         t3code-codex = t3codeCodex;
         t3code-container-image = t3code.config.system.build.tarball;
@@ -196,6 +203,7 @@
               vmHost
               t3code
               paperless
+              homeAssistant
               referenceContainer
               referenceVm
               backupLab
@@ -210,6 +218,14 @@
             guest = paperless;
           };
           pkgs.runCommand "paperless-guest" { } "touch $out";
+        home-assistant = homeAssistant.config.system.build.toplevel;
+        home-assistant-guest =
+          assert import ./tests/home-assistant-guest.nix {
+            inherit (nixpkgs) lib;
+            guest = homeAssistant;
+            host = hosts.incus-lab;
+          };
+          pkgs.runCommand "home-assistant-guest" { } "touch $out";
         incus-backup = backupPackage;
         service-enroll = serviceEnrollPackage;
         service-deploy = serviceDeployPackage;

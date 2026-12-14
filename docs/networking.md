@@ -10,7 +10,8 @@ application egress without needing extra inventory entries.
 
 Ordinary host and guest applications may reach the public Internet and receive
 replies. New application connections to the host, LAN or other guests must use
-Tailscale. Each guest enrolls independently; the host neither advertises routes
+Tailscale, except for the dedicated Home Assistant radio connection described
+below. Each guest enrolls independently; the host neither advertises routes
 nor forwards decrypted tailnet traffic. Public DNS resolvers are configured rather
 than trusting DHCP-supplied LAN resolvers. DNS/DHCP for guests is available on the
 Incus bridge; neighbor discovery and essential ICMP remain available. mDNS and
@@ -34,15 +35,20 @@ to tailscaled requires guest policy, which is outside this host-only scope.
 
 ## Incus controls
 
-`incusbr0` provides NAT for `10.77.0.0/24` and `fd77:1ab0::/64`. IPv6 guest
+`incusbr0` provides NAT for `10.77.0.0/24` and `fd77:1ab0::/64`. Home Assistant's
+exclusive production bridge `incusha0` provides `10.78.0.0/24` and
+`fd78:1ab0::/64` under the same isolation rules. Only that bridge has an exact
+IPv4/TCP exception to the SLZB radio, initially `192.168.1.2:7638`; the host and
+ordinary guests remain denied. Configure it in `guests/home-assistant/network.nix`
+and reserve this bridge for Home Assistant. IPv6 guest
 addresses exist even without upstream IPv6, but that does not provide IPv6 WAN
 connectivity. The host inet firewall controls routing; a separate bridge-family
 filter blocks direct application traffic between ports, even when bridged traffic
 does not traverse the IP forwarding hook. Incus retains its own NAT and anti-spoof
 rules. Firewall reloads replace only our tables, never flush Incus tables.
 
-The `prod` and `test` projects are restricted to managed NICs on `incusbr0`
-and managed disks. Privileged containers and low-level configuration are
+The `prod` project permits managed NICs on `incusbr0` and `incusha0`; `test`
+permits only `incusbr0`. Both require managed disks. Privileged containers and low-level configuration are
 restricted by project policy. Default profiles enable MAC/IP anti-spoof filtering.
 Use project-restricted client credentials; an unrestricted Incus administrator
 can change host networking and is effectively a host administrator. Do not attach

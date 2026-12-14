@@ -17,6 +17,7 @@ agents receive Incus credentials restricted to `test`.
 - [Build, deploy and rotate a guest](docs/deployment.md).
 - [T3 Code](docs/t3code.md): configuration, enrollment and current limitations.
 - [Paperless-ngx](docs/paperless.md): document processing, storage and upgrades.
+- [Home Assistant](docs/home-assistant.md): ZHA, mobile app, radio access and recovery.
 - [Service backups](docs/backup.md) and [restore](docs/restore.md).
 - [Nix garbage collection and disk usage](docs/nix-maintenance.md).
 - [Incus pools and projects](docs/incus.md), [network boundaries](docs/networking.md),

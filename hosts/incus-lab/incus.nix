@@ -1,3 +1,4 @@
+{ config, lib, ... }:
 let
   # Admission budgets, not reservations of physical resources.
   budgets = {
@@ -11,6 +12,32 @@ let
       "limits.cpu" = "8";
       "limits.disk.pool.fast" = "512GiB";
       "limits.disk.pool.bulk" = "1TiB";
+    };
+  };
+  homeAssistant = import ../../guests/home-assistant/network.nix;
+  profile = project: name: network: {
+    inherit project name;
+    config = {
+      "security.secureboot" = if project == "prod" then "true" else "false";
+      "security.nesting" = "false";
+      "limits.cpu" = "2";
+      "limits.memory" = "2GiB";
+      "snapshots.schedule" = "";
+    };
+    devices = {
+      eth0 = {
+        type = "nic";
+        name = "eth0";
+        inherit network;
+        "security.ipv4_filtering" = "true";
+        "security.ipv6_filtering" = "true";
+      };
+      root = {
+        type = "disk";
+        path = "/";
+        pool = "fast";
+        size = "32GiB";
+      };
     };
   };
 in
@@ -41,7 +68,11 @@ in
             "restricted.snapshots" = "allow";
             "restricted.backups" = "allow";
             "restricted.storage-pools.access" = "fast,bulk";
-            "restricted.networks.access" = "incusbr0";
+            "restricted.networks.access" =
+              if name == "prod" && builtins.hasAttr homeAssistant.bridge config.lab.network.guestBridges then
+                "incusbr0,${homeAssistant.bridge}"
+              else
+                "incusbr0";
             "restricted.devices.nic" = "managed";
             "restricted.devices.disk" = "managed";
             "restricted.containers.privilege" = "unprivileged";
@@ -53,40 +84,14 @@ in
           "prod"
           "test"
         ];
-    profiles =
-      map
-        (project: {
-          inherit project;
-          name = "default";
-          config = {
-            "security.secureboot" = if project == "prod" then "true" else "false";
-            "security.nesting" = "false";
-            "limits.cpu" = "2";
-            "limits.memory" = "2GiB";
-            # Service roots are rebuildable; only owned persistent volumes form
-            # consistent service recovery points.
-            "snapshots.schedule" = "";
-          };
-          devices = {
-            eth0 = {
-              type = "nic";
-              name = "eth0";
-              network = "incusbr0";
-              "security.ipv4_filtering" = "true";
-              "security.ipv6_filtering" = "true";
-            };
-            root = {
-              type = "disk";
-              path = "/";
-              pool = "fast";
-              size = "32GiB";
-            };
-          };
-        })
-        [
-          "prod"
-          "test"
-        ];
+    profiles = [
+      (profile "prod" "default" "incusbr0")
+      (profile "test" "default" "incusbr0")
+      (profile "test" "home-assistant" "incusbr0")
+    ]
+    ++ lib.optional (builtins.hasAttr homeAssistant.bridge config.lab.network.guestBridges) (
+      profile "prod" "home-assistant" homeAssistant.bridge
+    );
   };
 
   # fast is imported in initrd; bulk must be imported before pool creation.

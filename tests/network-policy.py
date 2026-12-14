@@ -144,7 +144,7 @@ except OSError as error:
     print(f"PASS IPv{family} multicast mDNS denied {sender} -> {receiver}", flush=True)
 
 
-names = ["host", "lan", "guest1", "guest2", "tailnet"]
+names = ["host", "lan", "guest1", "guest2", "ha", "ha-peer", "tailnet"]
 try:
     for ns in names:
         run("ip", "netns", "add", PREFIX + ns)
@@ -153,6 +153,7 @@ try:
     address("host", "uplink", "192.168.10.1/24", "2001:db8:1::1/64")
     address("lan", "router", "192.168.10.10/24", "2001:db8:1::10/64")
     address("lan", "lo", "198.51.100.10/32", "2001:db8:ffff::10/128")
+    ip("lan", "addr", "add", "192.168.10.11/32", "dev", "lo")
     ip("host", "route", "add", "default", "via", "192.168.10.10")
     ip("host", "-6", "route", "add", "default", "via", "2001:db8:1::10")
     ip("host", "link", "add", "incusbr0", "type", "bridge")
@@ -167,6 +168,18 @@ try:
         ip(ns, "-6", "route", "add", "default", "via", "fd77:1ab0::1")
     ip("lan", "route", "add", "10.77.0.0/24", "via", "192.168.10.1")
     ip("lan", "-6", "route", "add", "fd77:1ab0::/64", "via", "2001:db8:1::1")
+    ip("host", "link", "add", "incusha0", "type", "bridge")
+    ip("host", "link", "set", "incusha0", "up")
+    address("host", "incusha0", "10.78.0.1/24", "fd78:1ab0::1/64")
+    for index, ns in enumerate(["ha", "ha-peer"], 2):
+        port = "ha-port" + str(index)
+        link("host", port, ns, "eth0")
+        ip("host", "link", "set", port, "master", "incusha0")
+        address(ns, "eth0", f"10.78.0.{index}/24", f"fd78:1ab0::{index}/64")
+        ip(ns, "route", "add", "default", "via", "10.78.0.1")
+        ip(ns, "-6", "route", "add", "default", "via", "fd78:1ab0::1")
+    ip("lan", "route", "add", "10.78.0.0/24", "via", "192.168.10.1")
+    ip("lan", "-6", "route", "add", "fd78:1ab0::/64", "via", "2001:db8:1::1")
     link("host", "tailscale0", "tailnet", "tspeer")
     address("host", "tailscale0", "100.64.0.1/24", "fd7a:115c:a1e0::1/64")
     address("tailnet", "tspeer", "100.64.0.2/24", "fd7a:115c:a1e0::2/64")
@@ -180,6 +193,8 @@ try:
     for ns, addresses in {
         "lan": ["192.168.10.10", "2001:db8:1::10", "198.51.100.10", "2001:db8:ffff::10"],
         "guest2": ["10.77.0.3", "fd77:1ab0::3"],
+        "ha": ["10.78.0.2", "fd78:1ab0::2"],
+        "ha-peer": ["10.78.0.3", "fd78:1ab0::3"],
         "tailnet": ["100.64.0.2", "fd7a:115c:a1e0::2"],
     }.items():
         for addr in addresses:
@@ -209,6 +224,29 @@ try:
         check(family+" tailnet host SSH", "tailnet", tshost, True, 22)
     check("LAN host SSH denied", "lan", "192.168.10.1", False, 22)
     check("IPv6 LAN host SSH denied", "lan", "2001:db8:1::1", False, 22)
+    # The production-only bridge has exactly one additional IPv4/TCP route.
+    for addr in ["192.168.10.10", "2001:db8:1::10", "198.51.100.10"]:
+        serve("lan", addr, 7638)
+    serve("lan", "192.168.10.11", 7638)
+    serve("lan", "192.168.10.10", 6638)
+    serve("lan", "192.168.10.10", 7638, udp=True)
+    check("HA radio socket", "ha", "192.168.10.10", True, 7638)
+    check("ordinary guest radio denied", "guest1", "192.168.10.10", False, 7638)
+    check("host radio denied", "host", "192.168.10.10", False, 7638)
+    check("HA other radio port denied", "ha", "192.168.10.10", False, 6638)
+    check("HA other LAN address denied", "ha", "192.168.10.11", False, 7638)
+    check("HA radio UDP denied", "ha", "192.168.10.10", False, 7638, udp=True)
+    check("HA radio IPv6 denied", "ha", "2001:db8:1::10", False, 7638)
+    for family, lan, wan, peer, ordinary in [
+        ("IPv4", "192.168.10.10", "198.51.100.10", "10.78.0.3", "10.77.0.3"),
+        ("IPv6", "2001:db8:1::10", "2001:db8:ffff::10", "fd78:1ab0::3", "fd77:1ab0::3"),
+    ]:
+        check(family+" HA WAN", "ha", wan, True)
+        check(family+" HA other LAN port denied", "ha", lan, False)
+        check(family+" HA same bridge denied", "ha", peer, False)
+        check(family+" HA cross bridge denied", "ha", ordinary, False)
+    check("ordinary guest to HA denied", "guest1", "10.78.0.2", False)
+    check("LAN to HA denied", "lan", "10.78.0.2", False)
     ip("host", "-6", "route", "del", "default")
     check("IPv4 works without IPv6 uplink", "guest1", "198.51.100.10", True)
     ip("host", "-6", "route", "add", "default", "via", "2001:db8:1::10")
@@ -218,10 +256,12 @@ try:
     for ipv6 in [False, True]:
         multicast_denied("host", "uplink", "lan", "router", ipv6)
         multicast_denied("guest1", "eth1", "guest2", "eth2", ipv6)
+        multicast_denied("ha", "eth0", "ha-peer", "eth0", ipv6)
     # The policy must survive a reload without relying on old conntrack state.
     execute("host", "nft", "flush", "ruleset")
     execute("host", "nft", "-f", str(Path(sys.argv[1]).resolve()))
     check("reload preserves LAN denial", "host", "192.168.10.10", False)
+    check("reload preserves HA radio", "ha", "192.168.10.10", True, 7638)
 finally:
     for proc in processes:
         proc.terminate()
