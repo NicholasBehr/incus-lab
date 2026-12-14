@@ -8,7 +8,7 @@ use the instance name; every instance advertises `tag:t3`. Missing metadata,
 invalid names/projects and mismatched volume markers prevent service startup.
 
 The pinned packages are in `guests/t3code/`: T3 CLI
-0.1.15 and Codex 0.177.1. Both use complete upstream release archives; there is no
+0.1.15 and Codex 0.177.4. Both use complete upstream release archives; there is no
 Electron removal patch. Git, GitHub CLI and Incus CLI are included. Cargo,
 rustc, rustfmt and Clippy are installed directly in the guest. The repository's
 `nix develop` shell remains available when you want the repo-pinned toolchain and
@@ -17,6 +17,11 @@ Nix formatters/linters; the guest has `nix-command` and `flakes` enabled. The
 tooling setup; `incus-test` covers disposable Incus operations. Upgrade the
 T3/Codex pins together after checking provider compatibility and running the
 regression and disposable UI checks described in [tests](../tests/README.md).
+
+T3 and Codex upgrades are immutable image changes. Update their Nix pins, build
+the replacement image, and have the operator redeploy through the backup-gated
+root rotation workflow. Do not install replacement CLIs in persistent state or
+override the provider's Binary path to bypass the image's pinned version.
 
 ## State and access
 
