@@ -35,7 +35,8 @@ and `packages/` contains the Rust backup, enrollment and deployment tools.
 There are two GitHub workflows: **CI** runs on pull requests and pushes to `main`;
 **Build guest** is manually dispatched on `main` and exports an importable,
 checksummed guest image. Neither workflow deploys. Dependency updates are
-reviewed changes to `flake.lock`; there is no scheduled update bot.
+reviewed changes to `flake.lock` and the [shared dependency pins](docs/dependencies.md);
+there is no scheduled update bot.
 
 ```sh
 nix develop

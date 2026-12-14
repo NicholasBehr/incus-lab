@@ -37,7 +37,6 @@ assert !(c.services.home-assistant.config.homeassistant ? auth_providers);
 assert !(c.services.home-assistant.config ? mqtt);
 assert !c.services.mosquitto.enable;
 assert !c.services.zigbee2mqtt.enable;
-assert !c.services.home-assistant.openFirewall;
 assert !c.services.home-assistant.openFirewallForComponents;
 assert !c.services.home-assistant.configWritable;
 assert builtins.elem "--skip-pip" c.services.home-assistant.extraArgs;

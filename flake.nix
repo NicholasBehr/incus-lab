@@ -2,7 +2,13 @@
   description = "incus-lab host configuration and validation";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+    # Released applications that have not reached the stable OS package set yet.
+    nixpkgs-apps.url = "github:NixOS/nixpkgs";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     pyproject-nix = {
       url = "github:pyproject-nix/pyproject.nix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -21,6 +27,7 @@
     lanzaboote = {
       url = "github:nix-community/lanzaboote/v1.2.0";
       inputs.nixpkgs.follows = "nixpkgs";
+      inputs.rust-overlay.follows = "rust-overlay";
     };
     disko = {
       url = "github:nix-community/disko";
@@ -36,6 +43,8 @@
     {
       self,
       nixpkgs,
+      nixpkgs-apps,
+      rust-overlay,
       lanzaboote,
       disko,
       impermanence,
@@ -45,16 +54,26 @@
     }:
     let
       system = "x86_64-linux";
+      overlays = [
+        rust-overlay.overlays.default
+        (import ./lib/package-updates.nix {
+          appPkgs = import nixpkgs-apps { inherit system; };
+        })
+      ];
       # Apply store maintenance consistently to hosts, service roots and labs.
       mkSystem =
         args:
         nixpkgs.lib.nixosSystem (
           args
           // {
-            modules = [ ./modules/nixos/nix-maintenance.nix ] ++ args.modules;
+            modules = [
+              ./modules/nixos/nix-maintenance.nix
+              { nixpkgs.overlays = overlays; }
+            ]
+            ++ args.modules;
           }
         );
-      pkgs = nixpkgs.legacyPackages.${system};
+      pkgs = import nixpkgs { inherit system overlays; };
       backupPackage = pkgs.callPackage ./packages/incus-backup/package.nix { };
       serviceDeployPackage = pkgs.callPackage ./packages/service-deploy/package.nix { };
       serviceEnrollPackage = pkgs.callPackage ./packages/service-enroll/package.nix { };
@@ -183,10 +202,7 @@
           deadnix
           statix
           shellcheck
-          cargo
-          rustc
-          rustfmt
-          clippy
+          rustToolchain
         ];
       };
 
@@ -245,8 +261,7 @@
           pkgs.runCommand "rust-formatting"
             {
               nativeBuildInputs = [
-                pkgs.cargo
-                pkgs.rustfmt
+                pkgs.rustToolchain
               ];
             }
             ''
@@ -259,15 +274,15 @@
               touch "$out"
             '';
         rust-clippy = backupPackage.overrideAttrs (old: {
-          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.clippy ];
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rustToolchain ];
           preBuild = "cargo clippy --all-targets --locked --offline -- -D warnings";
         });
         service-enroll-clippy = serviceEnrollPackage.overrideAttrs (old: {
-          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.clippy ];
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rustToolchain ];
           preBuild = "cargo clippy --all-targets --locked --offline -- -D warnings";
         });
         service-deploy-clippy = serviceDeployPackage.overrideAttrs (old: {
-          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.clippy ];
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rustToolchain ];
           preBuild = "cargo clippy --manifest-path service-deploy/Cargo.toml --all-targets --locked --offline -- -D warnings";
         });
         network-policy = import ./tests/network-policy.nix { inherit pkgs; };

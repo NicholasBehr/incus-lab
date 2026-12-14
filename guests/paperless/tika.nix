@@ -1,4 +1,4 @@
-# Use Apache's versioned server jar; this is a native Java service, with no OCI
+# Use Apache's complete server distribution; this is a native Java service, with no OCI
 # runtime or Maven dependency downloads at guest startup.
 {
   lib,
@@ -6,30 +6,32 @@
   fetchurl,
   makeWrapper,
   jre_headless,
+  unzip,
   enableGui ? false,
   enableOcr ? false,
 }:
 assert !enableGui && !enableOcr;
-stdenvNoCC.mkDerivation {
+stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "tika-server";
-  version = "3.4.0";
+  version = "4.3.0";
   src = fetchurl {
-    # Maven Central occasionally rate limits CI runners; fetchurl tries each
-    # URL in order and verifies the same fixed hash for every mirror.
     urls = [
-      "https://maven-central.storage-download.googleapis.com/maven2/org/apache/tika/tika-server-standard/3.4.0/tika-server-standard-3.4.0.jar"
-      "https://archive.apache.org/dist/tika/3.4.0/tika-server-standard-3.4.0.jar"
-      "https://repo.maven.apache.org/maven2/org/apache/tika/tika-server-standard/3.4.0/tika-server-standard-3.4.0.jar"
+      "https://downloads.apache.org/tika/${finalAttrs.version}/tika-server-standard-${finalAttrs.version}.zip"
+      "https://archive.apache.org/dist/tika/${finalAttrs.version}/tika-server-standard-${finalAttrs.version}.zip"
     ];
-    hash = "sha256-3oKpLdAdswGeY3XZliHPCO6qoHNKUTC4uvG3dGpJvj0=";
+    hash = "sha256-OltVmf9XDMtc/9E6jSvaFcTo9spG8J9D3NVfwu2lxnQ=";
   };
   dontUnpack = true;
-  nativeBuildInputs = [ makeWrapper ];
+  nativeBuildInputs = [
+    makeWrapper
+    unzip
+  ];
   installPhase = ''
-    install -Dm644 $src $out/share/tika/tika-server.jar
+    mkdir -p $out/share/tika
+    unzip -q $src -d $out/share/tika
     makeWrapper ${jre_headless}/bin/java $out/bin/tika-server \
       --prefix PATH : ${lib.makeBinPath [ jre_headless ]} \
-      --add-flags "-jar $out/share/tika/tika-server.jar"
+      --add-flags "-jar $out/share/tika/tika-server-standard-${finalAttrs.version}.jar"
   '';
   meta = {
     description = "Apache Tika document text extraction server";
@@ -39,4 +41,4 @@ stdenvNoCC.mkDerivation {
     mainProgram = "tika-server";
     platforms = lib.platforms.linux;
   };
-}
+})

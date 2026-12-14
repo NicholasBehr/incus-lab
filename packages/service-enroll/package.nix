@@ -1,9 +1,10 @@
 {
   lib,
   rustPlatform,
+  serviceRustPlatform ? rustPlatform,
   openssh,
 }:
-rustPlatform.buildRustPackage {
+serviceRustPlatform.buildRustPackage {
   pname = "service-enroll";
   version = "0.1.0";
   src = lib.fileset.toSource {

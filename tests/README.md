@@ -46,7 +46,10 @@ Run:
   enters the real unit mount namespace to check allowed writes and denied paths.
 - `bash t3code-auth-smoke.sh SESSION_JSON NODE_BINARY active`, then the same
   command with `revoked` after revoking the synthetic session. While active,
-  run `NODE_BINARY t3code-ws-smoke.mjs SESSION_JSON`. Session files must be private,
+  run `NODE_BINARY t3code-ws-smoke.mjs SESSION_JSON SYNTHETIC_PROJECT_PATH`.
+  This opens an authenticated terminal, executes a command, checks that its shell
+  stays alive and reconnects to the same PTY, then closes it. `T3_TEST_URL` can
+  select an isolated loopback server instead of the default port 3773. Session files must be private,
   synthetic and kept outside logs and Git; obtain them through T3's current CLI.
 - `service-enroll status` and interactive first-time enrollment with disposable
   identities; verify root rotation retains those identities and workspace data.

@@ -2,6 +2,7 @@
   skills ? { },
 }:
 {
+  config,
   lib,
   modulesPath,
   pkgs,
@@ -67,6 +68,13 @@ in
   ];
 
   boot.isContainer = true;
+  system.build.tarball = lib.mkForce (
+    import ../../lib/container-image.nix {
+      inherit pkgs;
+      system = config.system.build.toplevel;
+      name = "t3code-container-image";
+    }
+  );
 
   nix.settings.experimental-features = [
     "nix-command"
@@ -79,10 +87,7 @@ in
   # Codex launches login shells that reset the service unit's PATH.
   environment.systemPackages = [
     pkgs.gh
-    pkgs.cargo
-    pkgs.rustc
-    pkgs.rustfmt
-    pkgs.clippy
+    pkgs.rustToolchain
     pkgs.incus
     pkgs.tailscale
   ];
@@ -185,6 +190,7 @@ in
     inherit home;
     createHome = true;
     homeMode = "0700";
+    shell = pkgs.bashInteractive;
   };
 
   environment.persistence."/persist".directories = persistentDirectories;
@@ -262,6 +268,7 @@ in
       WorkingDirectory = "${home}/projects";
       Environment = [
         "HOME=${home}"
+        "SHELL=${lib.getExe pkgs.bashInteractive}"
         "XDG_CONFIG_HOME=${home}/.config"
         "XDG_DATA_HOME=${home}/.local/share"
         "XDG_CACHE_HOME=${home}/.cache"
@@ -354,5 +361,5 @@ in
     };
   };
 
-  system.stateVersion = "26.05";
+  system.stateVersion = "26.11";
 }

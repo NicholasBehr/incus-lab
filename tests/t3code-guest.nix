@@ -11,6 +11,8 @@ let
     && guest.config.services.incusGuestPersistence.project == null
     && guest.config.services.incusGuestPersistence.name == null
     && guest.config.networking.hostName == ""
+    && guest.config.users.users.t3code.shell == guest.pkgs.bashInteractive
+    && builtins.elem "SHELL=${lib.getExe guest.pkgs.bashInteractive}" guest.config.systemd.services.t3code.serviceConfig.Environment
     && policy.schemaVersion == 1
     &&
       policy.settings.defaultRuntimeMode == {
@@ -86,10 +88,7 @@ let
       guest.config.environment.etc."t3code-skills/project-bootstrap".source
       == ../guests/t3code/skills/project-bootstrap
     && builtins.all (package: builtins.elem package guest.config.environment.systemPackages) [
-      guest.pkgs.cargo
-      guest.pkgs.rustc
-      guest.pkgs.rustfmt
-      guest.pkgs.clippy
+      guest.pkgs.rustToolchain
     ];
 in
 assert check;

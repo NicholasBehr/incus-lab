@@ -1,6 +1,7 @@
 {
   lib,
   rustPlatform,
+  serviceRustPlatform ? rustPlatform,
   makeWrapper,
   incus,
   gh,
@@ -21,7 +22,7 @@
 let
   backup = callPackage ../incus-backup/package.nix { };
 in
-rustPlatform.buildRustPackage {
+serviceRustPlatform.buildRustPackage {
   pname = "service-deploy";
   version = "0.1.0";
   src = lib.fileset.toSource {

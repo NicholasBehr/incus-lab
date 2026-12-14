@@ -32,9 +32,10 @@ in
   # mutable channel inside the guest.
   system.installer.channel.enable = false;
   system.build.tarball = lib.mkForce (
-    import ./image.nix {
+    import ../../lib/container-image.nix {
       inherit pkgs;
       system = config.system.build.toplevel;
+      name = "paperless-container-image";
     }
   );
   networking.hostName = "";
@@ -131,8 +132,8 @@ in
     };
   };
   services.postgresql = {
-    package = pkgs.postgresql_17;
-    dataDir = "/persist/postgresql/17";
+    package = pkgs.postgresql_19;
+    dataDir = "/persist/postgresql/19";
     enableTCPIP = false;
     settings.listen_addresses = lib.mkForce "";
   };
@@ -149,6 +150,18 @@ in
     package = pkgs.callPackage ./tika.nix { };
     listenAddress = "127.0.0.1";
     enableOcr = lib.mkForce false;
+    configFile = pkgs.writeText "paperless-tika.json" (
+      builtins.toJSON {
+        pipes = {
+          numClients = 1;
+          forkedJvmArgs = [ "-Xmx512m" ];
+        };
+        "parse-context"."timeout-limits" = {
+          totalTaskTimeoutMillis = 300000;
+          progressTimeoutMillis = 30000;
+        };
+      }
+    );
   };
   services.gotenberg = {
     bindIP = "127.0.0.1";
@@ -181,7 +194,7 @@ in
         ];
         script = ''
           install -d -m 0700 -o paperless -g paperless /persist/paperless /persist/paperless/index /persist-data/media /persist-data/consume
-          install -d -m 0700 -o postgres -g postgres /persist/postgresql /persist/postgresql/17
+          install -d -m 0700 -o postgres -g postgres /persist/postgresql /persist/postgresql/19
           install -d -m 0700 -o redis-paperless -g redis-paperless /persist/redis
           install -d -m 0750 -o root -g paperless /persist/secrets
           if [ ! -e /persist/secrets/paperless.env ]; then
@@ -195,12 +208,10 @@ in
         '';
       };
       redis-paperless.serviceConfig.ReadWritePaths = [ "/persist/redis" ];
-      # Use the v3 environment's native web server; the NixOS 26.05 module's
-      # Python package set belongs to v2. The shared secret comes from EnvironmentFile.
+      # Use Granian from the release's locked Python environment. The wrappers
+      # provide its dependencies; the shared secret comes from EnvironmentFile.
       paperless-web = {
-        script = lib.mkForce ''
-          exec ${app}/bin/granian --interface asginl --ws paperless.asgi:application
-        '';
+        serviceConfig.ExecStart = lib.mkForce "${app}/bin/granian --interface asginl --ws paperless.asgi:application";
         environment.PYTHONPATH = lib.mkForce "${app}/lib/paperless-ngx/src";
       };
       # Match upstream's init-search-index step after database migrations and
@@ -271,5 +282,5 @@ in
       };
     }
   ];
-  system.stateVersion = "26.05";
+  system.stateVersion = "26.11";
 }

@@ -19,5 +19,5 @@
   ];
   networking.hostId = "a16c5290";
   boot.supportedFilesystems = [ "zfs" ];
-  system.stateVersion = "26.05";
+  system.stateVersion = "26.11";
 }

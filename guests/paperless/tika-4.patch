@@ -1,0 +1,82 @@
+--- a/src/paperless/parsers/tika.py
++++ b/src/paperless/parsers/tika.py
+@@ -22,7 +22,7 @@
+ from django.utils import timezone
+ from gotenberg_client import GotenbergClient
+ from gotenberg_client.options import PdfAFormat
+-from tika_client import TikaClient
++from tika_client.data_models import TikaResponse
+ 
+ from documents.parsers import ParseError
+ from documents.parsers import make_thumbnail_from_pdf
+@@ -174,13 +174,13 @@
+         self._date: datetime.datetime | None = None
+         self._archive_path: Path | None = None
+         self._exit_stack = ExitStack()
+-        self._tika_client: TikaClient | None = None
++        self._tika_client: httpx.Client | None = None
+         self._gotenberg_client: GotenbergClient | None = None
+ 
+     def __enter__(self) -> Self:
+         self._tika_client = self._exit_stack.enter_context(
+-            TikaClient(
+-                tika_url=settings.TIKA_ENDPOINT,
++            httpx.Client(
++                base_url=settings.TIKA_ENDPOINT,
+                 timeout=settings.CELERY_TASK_TIME_LIMIT,
+             ),
+         )
+@@ -244,21 +244,21 @@
+         logger.info("Sending %s to Tika server", document_path)
+ 
+         try:
+-            try:
+-                parsed = self._tika_client.tika.as_text.from_file(
+-                    document_path,
+-                    mime_type,
++            with document_path.open("rb") as document:
++                response = self._tika_client.put(
++                    "/rmeta/text",
++                    content=document,
++                    headers={"Content-Type": mime_type},
+                 )
+-            except httpx.HTTPStatusError as err:
+-                # Workaround https://issues.apache.org/jira/browse/TIKA-4110
+-                # Tika fails with some files as multi-part form data
+-                if err.response.status_code == httpx.codes.INTERNAL_SERVER_ERROR:
+-                    parsed = self._tika_client.tika.as_text.from_buffer(
+-                        document_path.read_bytes(),
+-                        mime_type,
+-                    )
+-                else:  # pragma: no cover
+-                    raise
++            response.raise_for_status()
++            root = response.json()[0]
++            parsed = TikaResponse(
++                {
++                    **root,
++                    "X-TIKA:content": root.get("tk:content", ""),
++                    "X-TIKA:Parsed-By": root.get("tk:parsed-by", []),
++                },
++            )
+         except Exception as err:
+             raise ParseError(
+                 f"Could not parse {document_path} with tika server at "
+@@ -373,9 +373,15 @@
+             assert self._tika_client is not None
+ 
+         try:
+-            parsed = self._tika_client.metadata.from_file(document_path, mime_type)
++            with document_path.open("rb") as document:
++                response = self._tika_client.put(
++                    "/meta",
++                    content=document,
++                    headers={"Content-Type": mime_type},
++                )
++            response.raise_for_status()
+             metadata: list[MetadataEntry] = []
+-            for key, value in parsed.data.items():
++            for key, value in response.json().items():
+                 if isinstance(value, list):
+                     value = " ".join(str(item) for item in value)
+                 metadata.append(
