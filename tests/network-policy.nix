@@ -9,6 +9,17 @@ pkgs.testers.runNixOSTest {
       ../modules/nixos/networking/incus.nix
     ];
     lab.network.localIPv6 = [ "2001:db8:1::/64" ];
+    lab.network.guestBridges.incusha0 = {
+      ipv4 = "10.78.0.1/24";
+      ipv6 = "fd78:1ab0::1/64";
+    };
+    lab.network.guestIPv4TCPExceptions = [
+      {
+        bridge = "incusha0";
+        address = "192.168.10.10";
+        port = 7638;
+      }
+    ];
     networking.firewall = {
       interfaces.tailscale0.allowedTCPPorts = [
         22
