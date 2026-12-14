@@ -108,7 +108,9 @@ errors. Do not repeatedly log out or delete the state file to diagnose this.
 
 The fresh-setup stack uses PostgreSQL 19 and Tika 4. Paperless's parser is patched
 to stream document bytes to Tika's `/rmeta/text` and `/meta` endpoints and normalize
-Tika 4's content metadata for the application. The complete Tika distribution,
+Tika 4's content metadata for the application. Office conversion uses Gotenberg
+9's `nativePdfa` field and preserves authored document fields with
+`updateIndexes=false`. The complete Tika distribution,
 including its libraries and plugins, is packaged in the image. Its worker heap is
 limited to 512 MiB, with one worker and explicit task/progress timeouts.
 
@@ -180,7 +182,8 @@ and retained files, targeted Borg backup, and failed/stale backup refusal.
 Inside an identified disposable guest, create `/run/paperless-disposable-test`,
 push `tests/paperless-smoke.py`, and run it using the package's `pythonEnv` interpreter
 with `seed`. It checks authentication/revocation, digital PDF text, image OCR,
-LibreOffice ODT conversion, German search and consume removal. After rebuilding
+LibreOffice ODT conversion, PDF/A-2/PDF/A-3/plain PDF export profiles, Tika
+metadata, German search and consume removal. After rebuilding
 that same guest root with the same volumes, recreate the runtime marker and script
 and run `verify` to check database IDs, document hashes and removal of root-only
 state. Then run `extend` on the upgraded root to import another synthetic PDF,

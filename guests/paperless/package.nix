@@ -118,7 +118,7 @@ in
 stdenv.mkDerivation {
   pname = "paperless-ngx";
   inherit version src;
-  patches = [ ./tika-4.patch ];
+  patches = [ ./conversion-services.patch ];
   nativeBuildInputs = [
     makeWrapper
     gettext
