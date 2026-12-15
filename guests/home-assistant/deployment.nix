@@ -16,8 +16,8 @@
   memory = "2GiB";
   health = [
     [
-      "/run/current-system/sw/bin/service-enroll"
-      "prepare"
+      "/run/current-system/sw/bin/guest-state"
+      "status"
     ]
     [
       "/run/current-system/sw/bin/systemctl"

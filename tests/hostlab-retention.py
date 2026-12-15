@@ -19,14 +19,14 @@ def run(*args, good=True, **kwargs):
 
 def main():
     assert Path('/etc/incus-backup-synthetic-host-lab').is_file()
-    assert run('hostname', '-s').strip() == 'incus-backup-lab'
+    assert run('hostname', '-s').strip() == 'backup-guests-lab'
     package = Path(sys.argv[1])
     references = run('nix-store', '-qR', package).splitlines()
     os.environ['PATH'] = ':'.join([str(Path(p) / 'bin') for p in references
                                   if (Path(p) / 'bin').is_dir()] + [os.environ['PATH']])
-    backup = next(Path(p) / 'bin/incus-backup' for p in references
-                  if Path(p).name.endswith('-incus-backup-0.1.0'))
-    deploy = package / 'bin/service-deploy'
+    backup = next(Path(p) / 'bin/backup-guests' for p in references
+                  if Path(p).name.endswith('-backup-guests-0.1.0'))
+    deploy = package / 'bin/deploy-guest'
     marker = Path('/var/lib/incus-backup/journals/.lifecycle')
     assert not marker.exists()
     work = Path(tempfile.mkdtemp(prefix='retention-fixture-', dir='/var/tmp'))
@@ -58,7 +58,7 @@ def main():
     layout = {role: {'pool': pool, 'size': '64MiB'} for role, pool in roles}
     for index in range(1, 5):
         point = f'pre-upgrade-{index}'
-        backup_point = f'incus-backup-retention-{index}'
+        backup_point = f'backup-guests-retention-{index}'
         record = {'schema': 1, 'point': point, 'project': 'prod', 'instance': name,
                   'source': {'uuid': 'synthetic-retention-uuid', 'generation': 'synthetic-generation',
                              'image': original['recovery_metadata']['root_image'], 'revision': 'a' * 40},
@@ -70,7 +70,7 @@ def main():
                 role = volume['mount'].lstrip('/')
                 volume.update(source=f'{name}-{role}', pool=layout[role]['pool'], snapshot=backup_point)
             (work / 'manifest.json').write_text(json.dumps(manifest))
-            archive = f'incus-backup-lab--prod--{name}--{backup_point}'
+            archive = f'backup-guests-lab--prod--{name}--{backup_point}'
             locked('borg', 'create', '--timestamp', f'2020-01-01T00:00:0{index}',
                    f'{repo}::{archive}', 'manifest.json', cwd=work)
         for role, pool in roles:
@@ -134,7 +134,7 @@ def main():
     run(backup, 'resolve-lifecycle', json.loads(marker.read_text())['id'])
     # Exercise the scheduled runner with the same native tools and Incus
     # dependencies declared by the module, using this synthetic repository.
-    dropin = Path('/run/systemd/system/incus-backup-maintain.service.d/retention-fixture.conf')
+    dropin = Path('/run/systemd/system/backup-guests-maintain.service.d/retention-fixture.conf')
     assert not dropin.exists()
     dropin.parent.mkdir(parents=True, exist_ok=True)
     dropin.write_text('[Unit]\nRequires=incus.service\nAfter=incus.service\nRequiresMountsFor=/var/lib/incus\n'
@@ -142,8 +142,8 @@ def main():
                       'Environment="BORG_REPO=' + repo + '"\n'
                       'Environment="PATH=' + previous_path + '"\n')
     run('systemctl', 'daemon-reload')
-    run('systemctl', 'start', 'incus-backup-maintain.service')
-    assert run('systemctl', 'show', 'incus-backup-maintain.service', '-p', 'Result', '--value').strip() == 'success'
+    run('systemctl', 'start', 'backup-guests-maintain.service')
+    assert run('systemctl', 'show', 'backup-guests-maintain.service', '-p', 'Result', '--value').strip() == 'success'
     dropin.unlink()
     dropin.parent.rmdir()
     run('systemctl', 'daemon-reload')
@@ -156,6 +156,14 @@ def main():
     for project in ['prod', 'test']:
         for pool in ['fast', 'bulk']:
             assert not any(v['name'].startswith(name + '-') for v in query(f'storage-pools/{pool}/volumes/custom', project))
+    # Historical retention must not depend on any live guest or local volume.
+    archives = json.loads(run('borg', 'list', '--json'))['archives']
+    retained_names = {archive['name'] for archive in archives}
+    assert len(retained_names) == 2
+    run(backup, 'prune')
+    assert {archive['name'] for archive in json.loads(run('borg', 'list', '--json'))['archives']} == retained_names
+    assert not marker.exists()
+    print('PASS: removed service retains its policy-selected Borg history with no remaining local resources', flush=True)
     shutil.rmtree(work)
     print('PASS: fixture volumes, snapshots, clone, holds, temporary files and lifecycle marker removed; synthetic Borg repository remains only inside disposable lab', flush=True)
 

@@ -1,4 +1,4 @@
-# Data only: service-deploy reads this file from the image's exact Git revision.
+# Data only: deploy-guest reads this file from the image's exact Git revision.
 {
   schema = 1;
   instance_type = "container";
@@ -13,8 +13,8 @@
   memory = "4GiB";
   health = [
     [
-      "/run/current-system/sw/bin/service-enroll"
-      "prepare"
+      "/run/current-system/sw/bin/guest-state"
+      "status"
     ]
     [
       "/run/current-system/sw/bin/systemctl"

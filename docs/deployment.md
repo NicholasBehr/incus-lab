@@ -1,7 +1,7 @@
 # Deploy and rotate a guest
 
 Run these commands as the operator **on the Incus host**. The host bundles
-`service-deploy`, `service-enroll`, `gh` and `incus-backup`. The CLI always uses
+`deploy-guest`, `enroll-service`, `gh` and `backup-guests`. The CLI always uses
 the local Incus socket and acquires the backup lifecycle lock automatically.
 Agent credentials remain restricted to `test`; production is operator-only.
 
@@ -14,15 +14,15 @@ root replacement. Enter credentials only at the native interactive prompts.
 
 1. Enroll GitHub for artifact downloads and HTTPS Git access:
    ```sh
-   sudo service-enroll enroll github
+   sudo enroll-service enroll github
    ```
 2. Enroll the host's Tailscale identity with `tag:incus-host` if not already enrolled:
    ```sh
-   sudo service-enroll enroll tailscale
+   sudo enroll-service enroll tailscale
    ```
 3. Check enrollment:
    ```sh
-   sudo service-enroll status
+   sudo enroll-service status
    ```
 4. If no checkout exists, clone into your persisted home as `admin`:
    ```sh
@@ -30,7 +30,7 @@ root replacement. Enter credentials only at the native interactive prompts.
    ```
 
 Run Git commands as `admin`. An existing checkout must be readable by `admin` and
-owned by that account; do not overwrite it. `service-deploy` uses the configured
+owned by that account; do not overwrite it. `deploy-guest` uses the configured
 checkout regardless of the current directory. It reads the image's **exact Git
 commit**, ignoring the checkout's branch and uncommitted files. GitHub access
 needs repository contents and Actions artifact read permission.
@@ -46,11 +46,11 @@ Wait for the `main` CI check to pass, then start the build in GitHub:
    (not the job ID after `/job/`). On the Incus host, import the completed run:
 
    ```sh
-   sudo service-deploy import prod RUN_ID
+   sudo deploy-guest import prod RUN_ID
    ```
 
 The workflow verifies the exact source commit's CI result before building.
-`service-deploy import` confirms the run succeeded on `main`, identifies the
+`deploy-guest import` confirms the run succeeded on `main`, identifies the
 service from its artifact, fetches the exact source commit, checks the artifact
 digest and embedded checksums and source revision, then imports it under the
 lifecycle lock. The image description includes the service and short source
@@ -72,7 +72,7 @@ Use the alias to create a uniquely named instance:
 
 1. Create an instance:
    ```sh
-   sudo service-deploy create prod t3-work t3code-20261210T212231
+   sudo deploy-guest create prod t3-work t3code-20261210T212231
    ```
 2. In the Incus UI, select project `prod`, open `t3-work`, and open its
    **Terminal** as root. Use this terminal for enrollment and health checks.
@@ -82,23 +82,23 @@ Use the alias to create a uniquely named instance:
    ```
 3. Enroll Tailscale (`tag:t3`):
    ```sh
-   service-enroll enroll tailscale
+   enroll-service enroll tailscale
    ```
 4. Enroll Codex:
    ```sh
-   service-enroll enroll codex
+   enroll-service enroll codex
    ```
 5. Enroll GitHub:
    ```sh
-   service-enroll enroll github
+   enroll-service enroll github
    ```
 6. Enroll a separately issued Incus certificate restricted to `test`:
    ```sh
-   service-enroll enroll incus-test
+   enroll-service enroll incus-test
    ```
 7. Check provider state:
    ```sh
-   service-enroll status
+   enroll-service status
    ```
 8. Check HTTPS serving:
     ```sh
@@ -123,7 +123,7 @@ identities. Never attach production storage or credentials to a test instance.
 ## Rotate the root
 
 Build and import the next release as above. Production rotation automatically
-runs a fresh, targeted off-host backup through `incus-backup-service@NAME.service`.
+runs a fresh, targeted off-host backup through `backup-guests-service@NAME.service`.
 It requires a successful upload and Borg data verification, then checks the
 completed journal against the same instance and volumes under the lifecycle lock.
 Missing backup configuration, backup failure, stale success, pending recovery or
@@ -132,11 +132,11 @@ captured by this targeted job. Disposable `test` services remain outside backups
 
 1. Rotate to the selected image alias (a full fingerprint is also accepted):
    ```sh
-   sudo service-deploy rotate prod t3-work t3code-20261211T083000
+   sudo deploy-guest rotate prod t3-work t3code-20261211T083000
    ```
 2. In the instance's Incus UI terminal, verify persisted credentials:
    ```sh
-   service-enroll status
+   enroll-service status
    ```
 3. Verify the same Tailscale identity, browser access, workspace and a Codex edit.
 4. Obtain a verified post-upgrade backup and retain the previous image and recovery snapshot throughout the rollback window.
@@ -186,7 +186,7 @@ After a failure, inspect the guest, volumes, snapshots and marker before resolvi
 its exact ID. Repair the interrupted operation before starting another deployment:
 
 ```sh
-sudo incus-backup resolve-lifecycle OPERATION_ID
+sudo backup-guests resolve-lifecycle OPERATION_ID
 ```
 
 ## Declare and change storage
@@ -210,7 +210,7 @@ independent filesystem volumes, never dependent on instance deletion.
 Build and import the revision containing the new placement/quota, then rotate:
 
 ```sh
-sudo service-deploy rotate prod NAME NEW_IMAGE_FINGERPRINT
+sudo deploy-guest rotate prod NAME NEW_IMAGE_FINGERPRINT
 ```
 
 Before asking one yes/no question, `rotate` prints current/desired pools and
@@ -246,7 +246,7 @@ pre-upgrade recovery point. `recover` displays its root/layout, capacity,
 retained volume names and data-loss warning, then asks yes/no in the same command:
 
 ```sh
-sudo service-deploy recover prod NAME PRE_UPGRADE_POINT
+sudo deploy-guest recover prod NAME PRE_UPGRADE_POINT
 ```
 
 No separate plan or approval token is required. Declining exits before backup
@@ -335,7 +335,7 @@ fingerprint; each recovery snapshot's description records its paired source
 revision, image, all volume roles/pools/quotas and verified backup point. Keep
 these images, snapshots and retained source volumes until their recovery window
 closes. Borg retention controls managed local snapshot cleanup through
-`incus-backup prune`; ZFS dependencies are preserved and reported. Retained
+`backup-guests prune`; ZFS dependencies are preserved and reported. Retained
 volume heads and local images require reviewed cleanup.
 
 Downloads, workflow responses, checksums and evaluated service definitions live
@@ -354,5 +354,28 @@ separate encrypted image archive, allowing recovery after total host/storage los
 Keep local current/previous images throughout the recovery window as well.
 Keep source revisions independently: a source commit alone does
 not guarantee that all upstream build inputs remain available.
-Use `service-deploy recover prod` for reviewed paired root-and-data recovery;
+Use `deploy-guest recover prod` for reviewed paired root-and-data recovery;
 see [restore](restore.md) for credentials, confirmation and recovery procedures.
+
+## Remove a service
+
+Run `sudo deploy-guest remove prod NAME` on the host. The command shows the
+instance, every owned volume and local snapshot counts, then asks yes/no.
+`--yes-data-loss` explicitly approves a noninteractive removal. Test-project
+removal never uses production backup credentials or repositories.
+
+Production removal uses the configured backup credentials. Under the lifecycle
+lock it gracefully stops the service and captures a fresh backup of all owned
+volumes and the exact immutable build image. The guest stays stopped through
+upload and verification, preventing post-capture writes from being lost.
+Only after verification and approval/identity revalidation does it delete the
+guest, its canonical volumes and metadata-identified local recovery history.
+ZFS holds and clones outside that removal set block the operation; owned clones
+are removed before their origins. External storage and shared images remain.
+Borg archives and backup journals remain available to `deploy-guest recover`.
+
+Failure before deletion preserves the stopped service and data. An interruption
+during deletion leaves the existing lifecycle marker with the approved resource
+inventory; inspect it, finish cleanup or recover from Borg, and resolve that
+operation ID only after reconciling the state. Removal never force-stops a guest
+or automatically clears an unsuccessful operation.

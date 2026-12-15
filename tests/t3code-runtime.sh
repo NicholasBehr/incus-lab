@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run synchronously under incus-backup with-lock on the disposable nested host.
+# Run synchronously under backup-guests with-lock on the disposable nested host.
 set -euo pipefail
 [[ -f /etc/incus-backup-synthetic-host-lab && $# == 1 && $1 =~ ^[0-9a-f]{64}$ ]]
 image=$1
@@ -32,14 +32,14 @@ for name in "${names[@]}"; do
   incus --force-local config device add "$name" persist disk pool=fast source="$name-persist" path=/persist --project test
   incus --force-local start "$name" --project test
   # Metadata and startup must fail closed, even before any volume is initialized.
-  for _ in {1..30}; do guest "$name" 'test -f /etc/service-enrollment.json' && break; sleep 1; done
-  if guest "$name" 'service-enroll identity'; then exit 1; fi
+  for _ in {1..30}; do guest "$name" 'test -f /etc/enroll-service.json' && break; sleep 1; done
+  if guest "$name" 'guest-state identity'; then exit 1; fi
   incus --force-local config set "$name" user.service.project=default --project test
-  if guest "$name" 'service-enroll identity'; then exit 1; fi
+  if guest "$name" 'guest-state identity'; then exit 1; fi
   incus --force-local config set "$name" user.service.project=test --project test
-  guest "$name" 'service-enroll identity' | jq -e --arg name "$name" '.name == $name and .project == "test"' >/dev/null
+  guest "$name" 'guest-state identity' | jq -e --arg name "$name" '.name == $name and .project == "test"' >/dev/null
   guest "$name" 'mountpoint -q /persist && echo test:wrong:persist:wrong-persist > /persist/.incus-service-volume'
-  if guest "$name" 'service-enroll prepare'; then exit 1; fi
+  if guest "$name" 'guest-state status'; then exit 1; fi
   guest "$name" "printf '%s\n' test:$name:persist:$name-persist > /persist/.incus-service-volume"
   incus --force-local restart "$name" --project test --timeout 120
   ready "$name"

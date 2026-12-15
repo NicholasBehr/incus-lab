@@ -7,11 +7,11 @@ also runs it before exporting a guest. CI uses no production credentials.
 | Checks | Regression protected |
 | --- | --- |
 | Rust packages and Clippy | Backup journal/lock recovery, Borg archive integrity and retention; enrollment identity/mount validation; deployment provenance and device boundaries |
-| `incus-backup-plan`, `service-devices`, `backup-timer` | Discovery boundaries, canonical volume devices and configured timers |
+| `backup-guests-plan`, `service-devices`, `backup-timer` | Discovery boundaries, canonical volume devices and configured timers |
 | `storage-layout`, host build | Disk inventory constraints and composed NixOS configuration |
 | `nix-maintenance`, `nix-gc` | Shared host/guest collection policy and isolated real GC preserving recovery roots and old profile generations |
 | `network-policy`, `incus-management` | Firewall/peer discovery boundaries and Incus client authentication |
-| `guest-persistence`, `exclusive-virtiofs` | Missing/wrong-volume refusal, synthetic host enrollment and exact-device mmap routing |
+| `guest-persistence`, `service-tailscale`, `exclusive-virtiofs` | Missing/wrong-volume refusal, independent guest state, synthetic host enrollment/Borg export, shared host/guest Tailscale startup gates and exact-device mmap routing |
 | `reference-http`, `reference-guests`, `t3code-guest`, `paperless-guest`, `home-assistant-guest` | Listener scope, guest composition, provider compatibility, persistence and service restrictions |
 | Formatting, deadnix, Statix, ShellCheck, actionlint | Source and workflow errors |
 
@@ -34,7 +34,7 @@ host's `test` project and provision two distinct instance names. Set
 `user.service.project=test` on both, use separate `NAME-persist` volumes and
 `test:NAME:persist:NAME-persist` markers, and enroll only disposable credentials.
 Run `tests/t3code-runtime.sh IMAGE_FINGERPRINT` synchronously under the host's
-`incus-backup with-lock` for missing/unknown metadata, incorrect markers,
+`backup-guests with-lock` for missing/unknown metadata, incorrect markers,
 two simultaneous names and root rotation using the actual image. `guest-persistence` also covers runtime identity and API failure in CI.
 
 Before running the filesystem probe, create `/run/t3code-disposable-test` as root
@@ -51,7 +51,7 @@ Run:
   stays alive and reconnects to the same PTY, then closes it. `T3_TEST_URL` can
   select an isolated loopback server instead of the default port 3773. Session files must be private,
   synthetic and kept outside logs and Git; obtain them through T3's current CLI.
-- `service-enroll status` and interactive first-time enrollment with disposable
+- `enroll-service status` and interactive first-time enrollment with disposable
   identities; verify root rotation retains those identities and workspace data.
 - A browser Codex file edit, changed/removed skill validation and a backup/restore
   with database integrity and ownership checks.
@@ -65,8 +65,8 @@ For deployment/enrollment changes, also run the following inside the disposable
 nested host (the marker `/etc/incus-backup-synthetic-host-lab` is required):
 
 ```sh
-python3 tests/service-deploy-live.py SERVICE_DEPLOY_PACKAGE ROOTFS_TAR_XZ METADATA_TAR DEPLOYMENT_NIX
-python3 tests/service-deploy-resources-live.py SERVICE_DEPLOY_PACKAGE SYNTHETIC_DEBIAN_CONTAINER_FINGERPRINT
+python3 tests/deploy-guest-live.py SERVICE_DEPLOY_PACKAGE ROOTFS_TAR_XZ METADATA_TAR DEPLOYMENT_NIX
+python3 tests/deploy-guest-resources-live.py SERVICE_DEPLOY_PACKAGE SYNTHETIC_DEBIAN_CONTAINER_FINGERPRINT
 ```
 
 Use the actual T3 build outputs and `guests/t3code/deployment.nix`. The fixture
@@ -102,7 +102,7 @@ For storage lifecycle changes, additionally build `deployment-fixture-image` and
 inside the same marked disposable nested host:
 
 ```sh
-SERVICE_DEPLOY_TEST_PROJECT=prod python3 tests/service-deploy-storage-live.py SERVICE_DEPLOY_PACKAGE ROOTFS_TAR_XZ METADATA_TAR_XZ tests/service-deploy-definition.nix
+SERVICE_DEPLOY_TEST_PROJECT=prod python3 tests/deploy-guest-storage-live.py SERVICE_DEPLOY_PACKAGE ROOTFS_TAR_XZ METADATA_TAR_XZ tests/deploy-guest-definition.nix
 ```
 
 This verifies inline yes/no approval, pool capacity reporting, stale approval refusal, in-place quota
@@ -120,3 +120,5 @@ and commit must agree; managed snapshots on both roles and unattached retained
 copies expire together. Holds, clone dependencies, manual snapshots and the test
 project survive. An injected deletion failure must block maintenance until the
 operation ID is inspected/resolved; retry and fixture cleanup are verified.
+After all local fixture resources are removed, pruning must still retain the
+same policy-selected Borg history for the removed service.

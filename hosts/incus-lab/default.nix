@@ -14,7 +14,7 @@
 
   services.incusBackup = {
     enable = true;
-    package = pkgs.callPackage ../../packages/incus-backup/package.nix { };
+    package = pkgs.callPackage ../../packages/backup-guests/package.nix { };
     repositoryFile = "/var/lib/incus-backup-credentials/repository";
     passphraseFile = "/var/lib/incus-backup-credentials/passphrase";
     sshKeyFile = "/var/lib/incus-backup-credentials/append-only-key";

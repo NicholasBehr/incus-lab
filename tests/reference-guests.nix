@@ -17,6 +17,8 @@ let
     && guard.name == name
     && builtins.elem "incus-guest-persistence.service" http.requires
     && builtins.elem "incus-guest-persistence.service" tailscaled.requires
+    && config.services.serviceTailscale.enable
+    && config.services.serviceTailscale.serve."/" == "http://127.0.0.1:8080"
     && builtins.elem "--state=/persist/tailscale/tailscaled.state" config.services.tailscale.extraDaemonFlags
     && lib.hasInfix "--bind 127.0.0.1" http.serviceConfig.ExecStart;
 in

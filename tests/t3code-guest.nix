@@ -28,6 +28,7 @@ let
       guest.config.services.serviceEnrollment.credentials.incus-test.endpoint
       == "tailscale-peer:incus-lab"
     && guest.config.services.incusGuestPersistence.instanceType == "container"
+    && builtins.stringLength guest.config.environment.etc."enroll-service.json".text > 0
     && guest.config.services.serviceEnrollment.enable
     && guest.config.services.serviceEnrollment.project == null
     && guest.config.services.serviceEnrollment.service == null
@@ -41,9 +42,6 @@ let
     &&
       guest.config.services.incusGuestPersistence.guardedServices == [
         "t3code"
-        "tailscaled"
-        "t3code-tailscale-resume"
-        "t3code-serve"
       ]
     && lib.hasInfix "--host 127.0.0.1" guest.config.systemd.services.t3code.serviceConfig.ExecStart
     && builtins.elem guest.pkgs.gh guest.config.systemd.services.t3code.path
@@ -70,10 +68,14 @@ let
     && builtins.any (
       package: (package.pname or "") == "codex-t3code" && lib.versionAtLeast package.version "0.159.0"
     ) guest.config.systemd.services.t3code.path
-    && guest.config.systemd.services.t3code-serve.wants == [ "t3code-tailscale-resume.service" ]
-    && lib.hasInfix "tailscale serve reset" guest.config.systemd.services.t3code-serve.serviceConfig.ExecStartPre
-    && lib.hasInfix "tailscale serve --bg --https=443 http://127.0.0.1:3773" guest.config.systemd.services.t3code-serve.serviceConfig.ExecStart
-    && lib.hasInfix "service-enroll resume tailscale" guest.config.systemd.services.t3code-tailscale-resume.serviceConfig.ExecStart
+    && builtins.elem "service-tailscale-activate.service" guest.config.systemd.services.service-tailscale-serve.requires
+    && lib.hasInfix "http://127.0.0.1:3773" guest.config.systemd.services.service-tailscale-serve.script
+    && builtins.any (
+      command: lib.hasInfix "enroll-service status tailscale" command
+    ) guest.config.systemd.services.service-tailscale-serve.serviceConfig.ExecStartPre
+    && builtins.any (
+      command: lib.hasInfix "guest-state status" command
+    ) guest.config.systemd.services.tailscaled.serviceConfig.ExecStartPre
     &&
       guest.config.systemd.services.t3code.serviceConfig.InaccessiblePaths == [
         "/persist"

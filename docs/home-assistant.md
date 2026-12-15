@@ -65,7 +65,7 @@ Outputs are `home-assistant-container-image` and `home-assistant-container-metad
 On the operator's host, create the non-ephemeral service from the imported alias:
 
 ```sh
-sudo service-deploy create prod home-assistant HOME_ASSISTANT_IMAGE_ALIAS
+sudo deploy-guest create prod home-assistant HOME_ASSISTANT_IMAGE_ALIAS
 ```
 
 The CLI acquires the lifecycle lock, provisions and initializes the volume, and
@@ -74,10 +74,10 @@ radio, user account or Tailscale enrollment. In the Incus UI, select project
 `prod`, open `home-assistant`, and open its **Terminal** as root:
 
 ```sh
-service-enroll list
-service-enroll enroll tailscale
-service-enroll status
-systemctl restart home-assistant-tailscale-resume home-assistant-serve
+enroll-service list
+enroll-service enroll tailscale
+enroll-service status
+systemctl restart service-tailscale-activate service-tailscale-serve
 tailscale serve status
 ```
 
@@ -106,7 +106,7 @@ service backup. ZHA's coordinator backups support recovery, but restores must
 account for radio state and counters. Never reset or flash the real coordinator
 to rehearse a service restore.
 
-Use `service-deploy rotate`: it requires a fresh verified off-host backup of the
+Use `deploy-guest rotate`: it requires a fresh verified off-host backup of the
 volume and exact old immutable image, retaining the recovery pair under the
 lifecycle lock. Home Assistant can migrate recorder, `.storage` and ZHA formats
 on startup. Treat upgrades as incompatible with the old root unless release

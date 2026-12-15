@@ -4,7 +4,7 @@ set -euo pipefail
 [[ -f /etc/incus-backup-synthetic-host-lab && $# == 1 ]]
 runner=$1
 work=/run/hostlab-incus-failure
-dropin=/run/systemd/system/incus-backup.service.d/backend-test.conf
+dropin=/run/systemd/system/backup-guests.service.d/backend-test.conf
 [[ ! -e $work && ! -e $dropin ]]
 mkdir -m 700 "$work"
 real_incus=$(command -v incus)
@@ -28,7 +28,7 @@ EOF_WRAPPER
   mkdir -p "$(dirname "$dropin")"
   printf '[Service]\nEnvironment=PATH=%s:/run/current-system/sw/bin:/run/current-system/sw/sbin\n' "$work" >"$dropin"
   systemctl daemon-reload
-  if systemctl start incus-backup.service; then echo 'injected backend error was hidden' >&2; exit 1; fi
+  if systemctl start backup-guests.service; then echo 'injected backend error was hidden' >&2; exit 1; fi
   # shellcheck disable=SC2016 # Expanded in the child shell.
   journal=$(find /var/lib/incus-backup/journals -path '*/prod-hostlab-app-*/state.json' -exec sh -c 'phase=$(jq -r .phase "$1"); case "$phase" in quiescing|snapshotted) printf "%s\n" "$1" ;; esac' sh {} \;)
   [[ -n $journal && $(printf '%s\n' "$journal" | wc -l) == 1 ]]
@@ -41,7 +41,7 @@ EOF_WRAPPER
     "$runner" abandon-capture "$(jq -r .recovery_point "$journal")"
   else
     [[ $phase == snapshotted && $status == Stopped ]]
-    systemctl start incus-backup.service
+    systemctl start backup-guests.service
     [[ $(jq -r .phase "$journal") == cleaned ]]
   fi
   [[ $(incus list --project prod --format json | jq -r '.[] | select(.name == "hostlab-app") | .status') == Running ]]

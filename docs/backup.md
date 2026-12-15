@@ -1,6 +1,6 @@
 # Service backups
 
-`incus-backup` is a host-local Rust runner packaged by Nix. It backs up each
+`backup-guests` is a host-local Rust runner packaged by Nix. It backs up each
 eligible `prod` service's exclusive `/persist` filesystem volume and optional
 `/persist-data` filesystem volume, plus recovery metadata. It excludes instance
 roots, host state, `/data`, other external mounts, unattached volumes, and every
@@ -9,7 +9,7 @@ runner uses the host's local Incus socket and ZFS tools.
 
 The production host configuration enables backup once the operator switches to
 that generation. Its credential paths are populated by the host's interactive
-`service-enroll enroll borg` command. Consult the
+`enroll-service enroll borg` command. Consult the
 [backup regression guide](backup-testing.md) for disposable validation. No real
 production service or repository is used by the tests.
 
@@ -18,7 +18,7 @@ production service or repository is used by the tests.
 ```nix
 services.incusBackup = {
   enable = true;
-  package = pkgs.callPackage ../../packages/incus-backup/package.nix {};
+  package = pkgs.callPackage ../../packages/backup-guests/package.nix {};
   repositoryFile = "/var/lib/incus-backup-credentials/repository";
   schedule = "*-*-* 02:00:00";
   verificationSchedule = "Sun *-*-* 03:00:00";
@@ -39,7 +39,7 @@ conflicting invocation fails visibly rather than running concurrently. Monitor
 unit failures and the age of each service's latest verified archive.
 
 Systemd loads credential files at execution; secrets never enter the Nix store.
-On the host, `sudo service-enroll enroll borg` first asks whether the repository
+On the host, `sudo enroll-service enroll borg` first asks whether the repository
 is new or existing. For a new repository it generates a 48-byte random
 passphrase; for an existing repository it accepts the current passphrase
 without terminal echo. It generates an Ed25519 SSH keypair in the persistent,
@@ -55,7 +55,7 @@ reuses existing credentials and does not replace an initialized repository.
 The repository URL is stored locally and loaded by the backup unit as a
 systemd credential, without entering Git or the Nix store.
 
-Later, use `sudo service-enroll recovery borg` in a private terminal. It queries
+Later, use `sudo backup-guests recovery-export` in a private terminal. It queries
 the enrolled repository and displays its URL, ID, encryption mode, Borg version,
 encrypted key export and passphrase. Save that repository recovery record in
 1Password. The SSH key is replaceable through the BorgBase account, and the
@@ -67,8 +67,8 @@ saved. Do not run the recovery display in a recorded terminal session.
 
 Keep full-access recovery access outside the host and configure BorgBase's
 Compaction tab for scheduled cleanup after reviewing the retention schedule.
-`service-enroll status` checks the locally completed enrollment; `enroll borg`
-and `recovery borg` also verify remote access. The recovery display refuses an
+`enroll-service status` checks the locally completed enrollment; `enroll borg`
+and `backup-guests recovery-export` also verify remote access. The recovery display refuses an
 unavailable repository, unknown encryption mode, or missing key export.
 The current host recovery workflow supports Borg 1 `repokey` and
 `repokey-blake2`. A `keyfile` repository needs a separate persistent Borg key
@@ -87,7 +87,7 @@ See [Borg environment variables](https://borgbackup.readthedocs.io/en/1.4.4/usag
 
 ## Capture, upload and cleanup
 
-`incus-backup plan` prints a read-only JSON plan and exits unsuccessfully for
+`backup-guests plan` prints a read-only JSON plan and exits unsuccessfully for
 contract violations. Discovery uses Incus's structured API, explicit `prod`
 scope, and argument arrays. It validates canonical volume names, actual pool
 type, filesystem content, exclusivity, independence from instance deletion,
@@ -95,9 +95,9 @@ allowed pool placement, and explicit VirtioFS without unsafe caching for VMs.
 An invalid service is reported and untouched; independent valid services may
 still complete, but the overall run reports failure.
 
-`incus-backup run-service NAME` uses the same pipeline for exactly one production
-service. The credential-bearing `incus-backup-service@NAME.service` template calls
-it for `service-deploy rotate`; scheduled backups still call `run` for all services.
+`backup-guests run-service NAME` uses the same pipeline for exactly one production
+service. The credential-bearing `backup-guests-service@NAME.service` template calls
+it for `deploy-guest rotate`; scheduled backups still call `run` for all services.
 
 Each data archive and its referenced image archive form a complete recovery set for one service. Scheduled runs capture
 services sequentially, not at one shared instant. A targeted run adds a new archive
@@ -106,7 +106,7 @@ an archive with older data from other services. Restore each service from its
 chosen archive. Applications needing consistency across multiple services require
 additional coordination; the shared repository alone does not provide it.
 
-`incus-backup run` first checks encrypted repository access. Before each new
+`backup-guests run` first checks encrypted repository access. Before each new
 capture it requires at least 10% free pool capacity and `minimumFreeBytes`
 (default 256 MiB). It durably records the instance UUID, original state and
 intended snapshot set, gracefully stops a running instance, verifies it is
@@ -128,7 +128,7 @@ volumes/persist/
 volumes/persist-data/       # only if declared
 ```
 
-Archive names are `HOST--prod--SERVICE--incus-backup-UNIXNANOSECONDS-PID`.
+Archive names are `HOST--prod--SERVICE--backup-guests-UNIXNANOSECONDS-PID`.
 The manifest records logical paths, source pools and datasets, snapshot GUIDs,
 original state and clean-shutdown consistency. Schema 2 manifests require the
 UTC capture time as Unix seconds, `user.service.revision` when available,
@@ -174,7 +174,7 @@ archive references it. Interrupted image uploads can be retried without publishi
 a successful data recovery point; a committed image without a data reference is
 safe to keep.
 
-`incus-backup catalog` discovers production services and historical recovery points
+`backup-guests catalog` discovers production services and historical recovery points
 from Borg without requiring a surviving instance. It includes image-retention
 status, but does not run full data verification. See the interactive
 [restore command](restore.md).
@@ -191,24 +191,24 @@ status, but does not run full data verification. See the interactive
 | `abandoning` | Retry the explicitly requested abandonment after checking identity. |
 | `abandoned` | Rejected capture; snapshots remain for operator inspection. |
 
-After inspecting an ambiguous capture, `incus-backup abandon-capture POINT`
+After inspecting an ambiguous capture, `backup-guests abandon-capture POINT`
 resumes an originally running service only after identity and attachment checks,
 and marks that point abandoned. It never combines partial snapshots, deletes
 those snapshots, or restores data. After that inspection, `prune` may remove the abandoned snapshots when no matching
 Borg archive remains; native holds and clone dependencies are preserved. Corrupt journals
 and changed identities require manual investigation.
 
-Use `incus-backup with-lock -- /path/to/reviewed-upgrade-script` for root changes
+Use `backup-guests with-lock -- /path/to/reviewed-upgrade-script` for root changes
 and data migrations. It rejects pending captures, durably records the lifecycle
 operation, and passes its lock to the child. Successful exit clears the marker.
 Failure, a missing executable, supervisor death, or host reboot leaves the marker
 and blocks new captures and maintenance. Inspect the operation and service
-state, then explicitly run `incus-backup resolve-lifecycle ID`, using the ID in
+state, then explicitly run `backup-guests resolve-lifecycle ID`, using the ID in
 `/var/lib/incus-backup/journals/.lifecycle`. This acknowledges reconciliation;
 it does not repair or roll back the service. `with-lock --require-backup NAME UNIX_NANOSECONDS -- COMMAND` additionally requires
 a cleaned, verified capture newer than the supplied start time for the current
 instance UUID and owned volumes. It passes the selected recovery point to the
-child; an old successful unit result alone is insufficient. `service-deploy` uses
+child; an old successful unit result alone is insufficient. `deploy-guest` uses
 this check automatically after its targeted backup completes. No additional
 persistent deployment record is introduced.
 
@@ -218,12 +218,16 @@ invoke another backup command while holding the lock.
 
 ## Verification and retention
 
-`incus-backup verify` runs Borg `check --verify-data` without repair. The weekly
+`backup-guests verify` runs Borg `check --verify-data` without repair. The weekly
 verification unit does the same. `prune-dry-run` reports per-service retention;
 `prune` keeps 7 daily, 4 weekly, 12 monthly and 3 yearly points according to
 [Borg 1 retention semantics](https://borgbackup.readthedocs.io/en/stable/usage/prune.html).
 It discovers historical services from repository manifests, so a
-deleted service still has a retention series. Exact archive-prefix membership
+deleted service still has a retention series even after all its local volumes
+are gone. `deploy-guest remove` preserves that off-host history; it cleans up the
+service's identified local snapshots with its owned volumes. Borg is authoritative
+for retained recovery points and remaining local snapshots are a cache.
+Exact archive-prefix membership
 is checked before mutation, and other hosts/projects are excluded. Invalid or
 ambiguous manifests fail closed. Mutation requires no pending captures or
 lifecycle operation and a full data check. The maintenance unit runs prune

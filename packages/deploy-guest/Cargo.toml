@@ -1,0 +1,11 @@
+[package]
+name = "deploy-guest"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+backup-guests = { path = "../backup-guests" }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

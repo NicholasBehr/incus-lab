@@ -1,4 +1,4 @@
-# Renew the Incus server certificate and forward tailnet TCP connections.
+# Renew the Incus server certificate. The shared service module owns Serve.
 set -euo pipefail
 
 fqdn=$(tailscale status --json --peers=false |
@@ -12,6 +12,3 @@ if ! cmp -s "$RUNTIME_DIRECTORY/server.crt" /var/lib/incus/server.crt; then
   incus admin update-certificate --force-local \
     "$RUNTIME_DIRECTORY/server.crt" "$RUNTIME_DIRECTORY/server.key"
 fi
-
-# Raw TCP preserves the client's TLS certificate all the way to Incus.
-tailscale serve --bg --tcp=443 tcp://127.0.0.1:8443

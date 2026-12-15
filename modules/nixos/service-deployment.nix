@@ -22,11 +22,11 @@ in
   };
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [
-      (pkgs.callPackage ../../packages/service-deploy/package.nix { })
-      (pkgs.callPackage ../../packages/incus-backup/package.nix { })
+      (pkgs.callPackage ../../packages/deploy-guest/package.nix { })
+      (pkgs.callPackage ../../packages/backup-guests/package.nix { })
       pkgs.gh
     ];
-    environment.etc."service-deployment.json".text = builtins.toJSON {
+    environment.etc."deploy-guest.json".text = builtins.toJSON {
       inherit (cfg) repository checkout;
       fetch_user = cfg.fetchUser;
     };

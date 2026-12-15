@@ -12,19 +12,8 @@ let
     mkOption
     types
     ;
-  checker = ./scripts/check-service-mount.sh;
-  check = role: ''
-    ${pkgs.bash}/bin/bash ${checker} ${
-      lib.escapeShellArgs [
-        cfg.project
-        cfg.name
-        role
-        "/${role}"
-        "${cfg.name}-${role}"
-        cfg.instanceType
-      ]
-    }
-  '';
+  package = pkgs.callPackage ../../packages/guest-state/package.nix { };
+
 in
 {
   options.services.incusGuestPersistence = {
@@ -55,6 +44,19 @@ in
       default = false;
       description = "Require /persist-data.";
     };
+    declaration = mkOption {
+      type = types.attrs;
+      internal = true;
+      readOnly = true;
+      description = "Nonsecret persistence/identity declaration shared without serializing store references.";
+      default = {
+        project = if cfg.project == null then "" else cfg.project;
+        service = if cfg.name == null then "" else cfg.name;
+        identity_client = if cfg.identityFromIncus then "${pkgs.curl}/bin/curl" else null;
+        instance_type = cfg.instanceType;
+        inherit (cfg) secondary;
+      };
+    };
     guardedServices = mkOption {
       type = types.listOf types.str;
       default = [ ];
@@ -67,16 +69,18 @@ in
       {
         assertion =
           if cfg.identityFromIncus then
-            cfg.project == null && cfg.name == null && (config.services.serviceEnrollment.enable or false)
+            cfg.project == null && cfg.name == null
           else
             cfg.project != null && cfg.name != null;
-        message = "runtime persistence identity requires enrollment and no static project/name; static identity requires both";
+        message = "Incus persistence identity requires no static project/name; static identity requires both";
       }
       {
         assertion = cfg.guardedServices != [ ];
         message = "incusGuestPersistence requires at least one guarded service";
       }
     ];
+    environment.systemPackages = [ package ];
+    environment.etc."guest-state.json".text = builtins.toJSON cfg.declaration;
     systemd.services = {
       incus-guest-persistence = {
         description = "Validate Incus service persistence mounts";
@@ -85,17 +89,18 @@ in
           pkgs.util-linux
           pkgs.coreutils
         ];
+        # Every dependent unit may invoke this short guard during the same boot.
+        unitConfig.StartLimitIntervalSec = 0;
         serviceConfig.Type = "oneshot";
-        script =
-          if cfg.identityFromIncus then
-            "${pkgs.callPackage ../../packages/service-enroll/package.nix { }}/bin/service-enroll prepare"
-          else
-            check "persist" + lib.optionalString cfg.secondary (check "persist-data");
+        script = "${package}/bin/guest-state prepare";
       };
     }
     // lib.genAttrs cfg.guardedServices (_: {
       requires = [ "incus-guest-persistence.service" ];
       after = [ "incus-guest-persistence.service" ];
+      # Applications may use User=/DynamicUser= and hide credential/metadata
+      # paths. Validate guest mounts as root before entering that sandbox.
+      serviceConfig.ExecStartPre = [ "+${package}/bin/guest-state status" ];
     });
   };
 }

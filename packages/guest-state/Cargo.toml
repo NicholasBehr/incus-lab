@@ -1,0 +1,10 @@
+[package]
+name = "guest-state"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+service-support = { path = "../service-support" }
+libc = "0.2"
+serde_json = "1"

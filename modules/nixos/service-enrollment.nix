@@ -85,7 +85,7 @@ let
       };
     }
   );
-  package = pkgs.callPackage ../../packages/service-enroll/package.nix { };
+  package = pkgs.callPackage ../../packages/enroll-service/package.nix { };
   persistedDirectories = config.environment.persistence."/persist".directories or [ ];
   isPersisted =
     credential:
@@ -173,14 +173,18 @@ in
       pkgs.git
       pkgs.gh
     ];
-    environment.etc."service-enrollment.json" = {
+    environment.etc."enroll-service.json" = {
       text = builtins.toJSON {
-        project = if cfg.project == null then "" else cfg.project;
-        service = if cfg.service == null then "" else cfg.service;
-        identity_client = if !isHost && guest.identityFromIncus then "${pkgs.curl}/bin/curl" else null;
-        secondary = !isHost && guest.secondary;
-        persistence_source = if isHost then config.fileSystems."/persist".device else null;
-        instance_type = cfg.instanceType;
+        identity =
+          if !isHost then
+            guest.declaration
+          else
+            {
+              project = "";
+              inherit (cfg) service;
+              instance_type = "host";
+              persistence_source = config.fileSystems."/persist".device;
+            };
         inherit credentials;
       };
       mode = "0400";

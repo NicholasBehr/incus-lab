@@ -19,20 +19,20 @@ agents receive Incus credentials restricted to `test`.
    its GitHub Actions run ID; the CLI verifies provenance and checksums and
    prints a local image alias:
    ```sh
-   sudo service-deploy import prod RUN_ID
+   sudo deploy-guest import prod RUN_ID
    ```
 3. Create a new instance on the Incus host:
    ```sh
-   sudo service-deploy create prod NAME IMAGE
+   sudo deploy-guest create prod NAME IMAGE
    ```
    Creation provisions independent volumes, initializes mount identity markers
    and checks application health. In the Incus UI, select project `prod`, open
    the instance's **Terminal** as root, then check and enroll its credentials:
    ```sh
-   service-enroll list
-   service-enroll status
-   service-enroll enroll tailscale
-   service-enroll status
+   enroll-service list
+   enroll-service status
+   enroll-service enroll tailscale
+   enroll-service status
    ```
    Enroll the other credentials listed by the service, such as `codex`, `github`
    or `incus-test` for T3. Enter credentials at the interactive prompts.
@@ -40,10 +40,10 @@ agents receive Incus credentials restricted to `test`.
    rotation. As an alternative from the host, run
    `sudo incus --force-local exec NAME --project prod -- /run/current-system/sw/bin/bash -l`,
    or execute a specific command with
-   `sudo incus --force-local exec NAME --project prod -- /run/current-system/sw/bin/service-enroll status`.
+   `sudo incus --force-local exec NAME --project prod -- /run/current-system/sw/bin/enroll-service status`.
 4. For an existing service, import the next image and rotate:
    ```sh
-   sudo service-deploy rotate prod NAME IMAGE
+   sudo deploy-guest rotate prod NAME IMAGE
    ```
    If storage or CPU/RAM/root settings change, the command prints the proposed
    changes, pool capacity and transfer estimates, then asks one yes/no question.
@@ -57,7 +57,7 @@ agents receive Incus credentials restricted to `test`.
    snapshots or volumes. Active volumes keep `NAME-persist` and
    `NAME-persist-data`; local replacements use `NAME-ROLE-retained-OPERATION_ID`.
    Borg recovery groups old volumes under its fenced retained instance name.
-   Remove only reviewed resources, explicitly through `incus-backup with-lock`.
+   Remove only reviewed resources, explicitly through `backup-guests with-lock`.
 
 `IMAGE` accepts a local alias or full fingerprint. These deployment commands
 support containers; backup and off-host restore also support VirtioFS VMs.
@@ -68,9 +68,9 @@ rebuilding a deleted service. Supply separate Borg recovery credentials to inclu
 off-host points. List all points or select a service and recovery point interactively:
 
 ```sh
-sudo service-deploy recover prod --list
-sudo service-deploy recover prod NAME
-sudo service-deploy recover prod NAME POINT
+sudo deploy-guest recover prod --list
+sudo deploy-guest recover prod NAME
+sudo deploy-guest recover prod NAME POINT
 ```
 
 The overview combines local and Borg points, newest first, with source, time,
@@ -83,10 +83,13 @@ Borg recovery with verified matching provenance.
 
 A failed lifecycle operation blocks further work: inspect and repair the instance,
 volumes and journal, then resolve its exact operation ID with
-`sudo incus-backup resolve-lifecycle OPERATION_ID`. No failed upgrade automatically
-rolls back data. `incus-backup prune-dry-run` previews Borg and local snapshot
+`sudo backup-guests resolve-lifecycle OPERATION_ID`. No failed upgrade automatically
+rolls back data. `backup-guests prune-dry-run` previews Borg and local snapshot
 retention; `prune` removes managed snapshots whose paired backup is no longer
 retained in Borg. ZFS holds/clone dependencies are reported and preserved.
+Retention applies independently to every historical service in Borg, including
+removed guests. Removing a guest preserves its off-host recovery history;
+local snapshots are a cache of the recovery points still retained in Borg.
 Retained volume heads and root images still require reviewed cleanup.
 
 See [deployment](docs/deployment.md), [backup](docs/backup.md) and
@@ -94,18 +97,19 @@ See [deployment](docs/deployment.md), [backup](docs/backup.md) and
 
 ## Command reference
 
-Run `service-deploy` and `incus-backup` as root on the Incus host. Run guest
-`service-enroll` commands as root in the instance's Incus UI terminal. Host
-credentials, including Borg enrollment, use `sudo service-enroll` in the host's
-own terminal. Credential names are declared per service; `service-enroll list`
+Run `deploy-guest` and `backup-guests` as root on the Incus host. Run guest
+`enroll-service` commands as root in the instance's Incus UI terminal. Host
+credentials, including Borg enrollment, use `sudo enroll-service` in the host's
+own terminal. Credential names are declared per service; `enroll-service list`
 shows which are available.
 
-### service-deploy
+### deploy-guest
 
 | Command | Purpose |
 | --- | --- |
 | `import PROJECT RUN_ID` | Verify a successful main build, import its image, and print its local alias. |
 | `create PROJECT NAME IMAGE` | Provision an instance and its declared persistence, initialize volume markers, and check health. |
+| `remove PROJECT NAME` | Show owned local resources and ask yes/no; production removal gracefully stops the guest, verifies a final off-host backup and its exact build image, then removes the guest, owned volumes and identified local history. `--yes-data-loss` explicitly approves noninteractive deletion. |
 | `rotate PROJECT NAME IMAGE` | Replace the root; display resource/storage changes and capacity, and ask yes/no when changes apply. `--yes-resources` explicitly approves noninteractive changes. |
 | `recover PROJECT [NAME [POINT]]` | Select local ZFS or Borg recovery, including reconstruction after deletion; inspect changes and confirm yes/no. `--list` prints the combined overview; `--plan` inspects a specific point; `--yes-data-loss` explicitly approves noninteractive recovery. `--replacement-image FINGERPRINT` supports a compatible image for Borg recovery. |
 
@@ -113,30 +117,37 @@ shows which are available.
 `POINT` is a local recovery snapshot name or Borg archive name. The recovery
 procedure explains image compatibility and data-loss handling; it does not silently adopt a new root.
 
-### service-enroll
+### enroll-service
 
 | Command | Purpose |
 | --- | --- |
 | `list` | List the credentials declared for this service. |
 | `status [CREDENTIAL]` | Check enrollment for all declared credentials or one selected credential. |
 | `enroll CREDENTIAL` | Interactively enroll or complete enrollment, then verify it. |
-| `recovery borg` | On the host, display the Borg recovery record in a private, unrecorded terminal for independent storage. This exports credentials; it does not restore service data. |
 
-The same binary currently supplies runtime helpers used by provisioning and
-systemd. These are separate from the operator's credential workflow:
+### guest-state
 
-| Runtime helper | Purpose |
+Installed only inside guests. Startup uses `prepare`; persistence-sensitive units
+run a fresh read-only `status` check at every start. The host uses its normal
+NixOS boot identity and persistence configuration.
+
+| Command | Purpose |
 | --- | --- |
-| `identity` | Print the resolved service/project identity as JSON. |
-| `initialize` | Provisioning helper: initialize identity markers on correctly mounted empty guest volumes. `create` handles this automatically. |
-| `prepare` | Startup helper: validate persistence and prepare the runtime hostname. |
-| `resume CREDENTIAL` | Startup helper for an already enrolled Tailscale identity; interactive login still uses `enroll`. |
+| `identity` | Read-only: resolve the Incus/static project and service name as JSON, including before initialization. |
+| `status` | Read-only: validate identity, all declared persistence mounts and markers, and the prepared hostname. |
+| `prepare` | Validate existing persistence and establish the runtime hostname. Never adopt uninitialized storage. |
+| `prepare --initialize` | Explicit provisioning: preflight every declared empty volume, create identity markers, and prepare the guest. `deploy-guest create` handles this automatically. |
 
-`resume` is called by the services' startup units to bring an existing Tailscale
-identity online without starting or replacing an interactive login. Use `enroll`
-and `status` in the UI terminal for normal operation.
+The shared `modules/nixos/service-tailscale.nix` module serves host and guests.
+It selects the Tailscale package once for the daemon, enrollment, activation and
+Serve; version upgrades follow the pinned nixpkgs input in `flake.lock`, or a
+package override in that module. It activates an existing identity without
+interfering with pending login/device approval. Serve checks `enroll-service status tailscale`; guests additionally check `guest-state status`. Missing
+unrelated credentials do not block Serve. The daemon remains available for
+interactive enrollment. Each service declares its tag, state path and HTTPS
+routes; the module owns the shared startup units.
 
-### incus-backup
+### backup-guests
 
 This is the host's Incus/ZFS capture, Borg archive and lifecycle-lock backend.
 Its public commands are listed here; [backup operations](docs/backup.md) explains
@@ -145,9 +156,9 @@ Borg environment; the configured systemd units supply credentials automatically.
 For a manual backup or verification, choose the appropriate unit:
 
 ```sh
-sudo systemctl start incus-backup.service              # All services
-sudo systemctl start incus-backup-service@NAME.service # One service
-sudo systemctl start incus-backup-verify.service       # Verify repository data
+sudo systemctl start backup-guests.service              # All services
+sudo systemctl start backup-guests-service@NAME.service # One service
+sudo systemctl start backup-guests-verify.service       # Verify repository data
 ```
 
 | Command | Purpose |
@@ -156,12 +167,13 @@ sudo systemctl start incus-backup-verify.service       # Verify repository data
 | `run` | Back up all production services and finish or resume eligible pending work. |
 | `run-service NAME` | Run the same backup pipeline for one production service. |
 | `verify` | Verify encrypted Borg repository data without repair. |
+| `recovery-export` | Display the enrolled Borg recovery record in a private, unrecorded host terminal for independent storage; does not restore guest data. |
 | `catalog` | List historical service recovery points and referenced images as JSON. |
 | `prune-dry-run` | Preview Borg retention and matching managed local snapshot cleanup. |
 | `prune` | Apply Borg retention and remove expired managed local snapshots; report ZFS dependencies. Server-side compaction reclaims deleted Borg segments. |
 | `compact` | Reclaim pruned segments using full-access maintenance credentials; normally scheduled at BorgBase, separate from the host's append-only key. |
 | `abandon-capture POINT` | Abandon an inspected incomplete capture; preserve its snapshots and avoid restoring data. |
-| `with-lock -- COMMAND [ARGS...]` | Run a reviewed lifecycle operation synchronously under the shared backup lock. `--require-backup NAME UNIX_NANOSECONDS` before `--` also requires a fresh verified backup. |
+| `with-lock -- COMMAND [ARGS...]` | Run a reviewed lifecycle operation synchronously under the shared backup lock. `--require-backup NAME UNIX_NANOSECONDS` before `--` also requires a fresh verified backup. `--backup-stopped NAME` is used by removal to capture a stopped service under this lock. |
 | `resolve-lifecycle ID` | Acknowledge an inspected, reconciled failed operation. This clears its block; it does not repair or roll back the service. |
 
 ## Operator guides

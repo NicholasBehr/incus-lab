@@ -97,7 +97,7 @@ Test the target policy in the Tailscale editor before saving it. SSH check mode
 requires reauthentication; sudo separately needs the local administrator
 password.
 
-On the installed host, run `sudo service-enroll enroll tailscale` to enroll
+On the installed host, run `sudo enroll-service enroll tailscale` to enroll
 interactively with `tag:incus-host`, then check node key expiry explicitly.
 Adding a tag after enrollment does not necessarily disable expiry. Persisted
 Tailscale state avoids repeated enrollment. Future automated installs can use a
@@ -111,3 +111,22 @@ Certificate Transparency logs.
 Incus authenticates clients independently. Never enroll the server certificate
 as a trusted client. Use individual, project-restricted certificates. No relay,
 exit node or subnet routes are configured.
+
+## Shared service configuration
+
+Host and guests use `modules/nixos/service-tailscale.nix`. Its package selection
+is shared by the daemon, enrollment CLI, activation helper and Serve commands.
+Normally bump Tailscale by updating the pinned nixpkgs input in `flake.lock`;
+keep any dedicated package override in the shared module. Guest definitions
+only declare their state directory, tag, settings and HTTPS path/upstream map.
+
+The module keeps `tailscaled` available for enrollment. Its private activation
+helper brings an existing node online without replacing pending login or device
+approval. Serve checks `enroll-service status tailscale`, plus `guest-state
+status` in guests. Other declared credentials do not gate network access.
+The host uses normal NixOS persistence ordering and does not install `guest-state`.
+
+The host declares TCP 443 forwarding to Incus through this shared module, keeping
+TLS termination and client-certificate authentication inside Incus. The separate
+`incus-tailscale` timer only renews the Incus server certificate; it does not
+configure Serve. Guests normally declare HTTPS path routes instead.

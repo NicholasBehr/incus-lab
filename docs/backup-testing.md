@@ -49,9 +49,9 @@ cimage=$(incus image list --project prod --format json | jq -r '.[] | select(any
 vimage=$(incus image list --project prod --format json | jq -r '.[] | select(any(.aliases[]; .name == "hostlab-vm")) | .fingerprint')
 cd /root/incus-lab
 bash tests/hostlab-setup.sh "$cimage"
-cargo build --locked --manifest-path packages/incus-backup/Cargo.toml --examples
-runner=$(systemctl show incus-backup.service -p ExecStart --value | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
-capture=/root/incus-lab/packages/incus-backup/target/debug/examples/capture-hostlab
+cargo build --locked --manifest-path packages/backup-guests/Cargo.toml --examples
+runner=$(systemctl show backup-guests.service -p ExecStart --value | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
+capture=/root/incus-lab/packages/backup-guests/target/debug/examples/capture-hostlab
 ```
 
 Setup refuses existing instances or credentials. It creates `hostlab-app` and
@@ -78,7 +78,7 @@ bash tests/hostlab-cleanup.sh
 bash tests/hostlab-crash.sh "$runner" "$capture"
 bash tests/hostlab-backend-failures.sh "$runner"
 bash tests/hostlab-upload-interruption.sh
-bash tests/hostlab-commit-interruption.sh "$capture" packages/incus-backup/target/debug/examples/interrupt-archive-hostlab
+bash tests/hostlab-commit-interruption.sh "$capture" packages/backup-guests/target/debug/examples/interrupt-archive-hostlab
 bash tests/hostlab-full-restore.sh container "$cimage" tests/guest-storage-probe.py
 bash tests/hostlab-full-restore.sh virtual-machine "$vimage" tests/guest-storage-probe.py
 bash tests/hostlab-timers.sh
@@ -145,9 +145,9 @@ the task-owned outer test VM to discard the lab and its synthetic credentials.
 
 ## Interactive restore CLI acceptance
 
-Build `service-deploy` from the same checkout and copy its closure into the
-marked disposable host. Use that package's `incus-backup` for the backup unit and
-`incus-backup-service@` template as well, so new captures include image escrow and
+Build `deploy-guest` from the same checkout and copy its closure into the
+marked disposable host. Use that package's `backup-guests` for the backup unit and
+`backup-guests-service@` template as well, so new captures include image escrow and
 structured configuration. After `hostlab-setup.sh`, run:
 
 ```sh
@@ -157,7 +157,8 @@ python3 tests/service-restore-live.py SERVICE_DEPLOY_PACKAGE "$cimage" "$vimage"
 This uses a private synthetic Git repository and recovery credentials from the
 existing synthetic lab. It initializes a fresh encrypted `restore-cli-*` repository
 and points only its two fixture backup units at that repository. It creates
-separate immutable fixture images and pinned container/VM deployment definitions. It checks catalog discovery, interactive
+separate immutable fixture images and pinned container/VM deployment definitions. It checks final backup and removal of container/VM services and their fenced
+retained originals, reconstruction after deletion, catalog discovery, interactive
 selection, plan-only inspection, refusal without terminal approval, cancellation,
 configuration drift after approval, a verified pre-restore backup, rollback into
 fresh volumes, import of the exact missing image from Borg, and reconstruction

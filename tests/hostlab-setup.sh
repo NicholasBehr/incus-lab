@@ -2,7 +2,7 @@
 # Fresh-host provisioning only. Never adopts existing services or credentials.
 set -euo pipefail
 umask 077
-[[ -f /etc/incus-backup-synthetic-host-lab && $(hostname -s) == incus-backup-lab ]]
+[[ -f /etc/incus-backup-synthetic-host-lab && $(hostname -s) == backup-guests-lab ]]
 [[ $# == 1 ]]
 image=$1
 [[ ! -e /root/borg-backup-key && ! -e /root/borg-hostlab-key && ! -e /root/borg-passphrase ]]
@@ -60,5 +60,5 @@ export BORG_PASSCOMMAND='cat /root/borg-passphrase'
 export BORG_RSH='ssh -i /root/borg-hostlab-key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/borg-known-hosts'
 export BORG_BASE_DIR=/var/cache/incus-backup/borg
 borg init --encryption=repokey
-systemctl start incus-backup.service
+systemctl start backup-guests.service
 printf 'synthetic SSH repository and running/stopped fast/bulk fixtures provisioned\n'

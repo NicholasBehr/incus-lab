@@ -9,7 +9,7 @@ cleanup() {
   systemctl daemon-reload
 }
 trap cleanup EXIT
-for name in incus-backup incus-backup-verify incus-backup-maintain; do
+for name in backup-guests backup-guests-verify backup-guests-maintain; do
   active_timer="$name.timer"
   if systemctl is-active --quiet "$active_timer"; then exit 1; fi
   before=$(systemctl show "$name.service" -p ExecMainStartTimestampMonotonic --value)

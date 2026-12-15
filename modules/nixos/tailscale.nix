@@ -1,23 +1,15 @@
-# Enable Tailscale SSH and preserve the host’s tailnet identity.
+# Host settings use the same provider lifecycle as the guests.
 {
-  services.tailscale = {
+  imports = [ ./service-tailscale.nix ];
+  services.serviceTailscale = {
     enable = true;
-    port = 41641;
-    openFirewall = true;
-    useRoutingFeatures = "none";
-    disableTaildrop = true;
-    # The host owns its firewall. No routes or relay are advertised.
-    extraSetFlags = [
-      "--ssh"
-      "--accept-routes=false"
-      "--netfilter-mode=off"
-    ];
+    tag = "tag:incus-host";
+    ssh = true;
+    netfilterMode = "off";
   };
-
+  services.tailscale.port = 41641;
   networking.firewall.checkReversePath = "loose";
-  networking.firewall.interfaces.tailscale0.allowedTCPPorts = [
-    22
-  ];
+  networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 22 ];
   environment.persistence."/persist".directories = [
     {
       directory = "/var/lib/tailscale";

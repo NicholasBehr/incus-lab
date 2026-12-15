@@ -14,6 +14,19 @@ let
   findProject = project: lib.findFirst (p: p.name == project) null projects;
 in
 assert c.boot.isContainer;
+assert h.services.serviceTailscale.tcpForwards."443" == "tcp://127.0.0.1:8443";
+assert builtins.elem "incus-tailscale.service" h.systemd.services.service-tailscale-serve.requires;
+assert builtins.elem "service-tailscale-activate.service"
+  h.systemd.services.incus-tailscale.requires;
+assert builtins.any (
+  command: lib.hasInfix "enroll-service status tailscale" command
+) h.systemd.services.service-tailscale-serve.serviceConfig.ExecStartPre;
+assert
+  !(builtins.any (
+    command: lib.hasInfix "guest-state" command
+  ) h.systemd.services.service-tailscale-serve.serviceConfig.ExecStartPre);
+assert !lib.hasInfix "tailscale serve" h.systemd.services.incus-tailscale.script;
+assert !builtins.any (package: (package.pname or "") == "guest-state") h.environment.systemPackages;
 assert c.services.incusGuestPersistence.identityFromIncus;
 assert !c.services.incusGuestPersistence.secondary;
 assert c.services.incusGuestPersistence.project == null;
@@ -24,8 +37,8 @@ assert builtins.all
     "home-assistant"
     "home-assistant-state"
     "tailscaled"
-    "home-assistant-tailscale-resume"
-    "home-assistant-serve"
+    "service-tailscale-activate"
+    "service-tailscale-serve"
   ];
 assert c.services.home-assistant.configDir == "/persist/home-assistant";
 assert c.services.home-assistant.config.http.server_host == "127.0.0.1";

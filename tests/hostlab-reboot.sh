@@ -8,7 +8,7 @@ root=/var/lib/incus-backup/journals
 case "$action" in
   prepare)
     [[ ! -e $marker ]]
-    point="incus-backup-reboot-$(date +%s)"
+    point="backup-guests-reboot-$(date +%s)"
     if HOSTLAB_CAPTURE_FAULT=before-start "$capture" hostlab-app "$root" "$point"; then exit 1; else [[ $? == 99 ]]; fi
     journal="$root/prod-hostlab-app-$point/state.json"
     [[ $(jq -r .phase "$journal") == snapshotted ]]
@@ -19,7 +19,7 @@ case "$action" in
     mapfile -t expected <"$marker"
     [[ $(cat /proc/sys/kernel/random/boot_id) != "${expected[1]}" ]]
     [[ $(jq -r .phase "${expected[0]}") == snapshotted ]]
-    systemctl start incus-backup.service
+    systemctl start backup-guests.service
     [[ $(jq -r .phase "${expected[0]}") == cleaned ]]
     [[ $(incus list --project prod --format json | jq -r '.[] | select(.name == "hostlab-app") | .status') == Running ]]
     [[ $(incus list --project prod --format json | jq -r '.[] | select(.name == "hostlab-stopped") | .status') == Stopped ]]

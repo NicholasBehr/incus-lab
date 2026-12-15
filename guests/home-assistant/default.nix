@@ -6,7 +6,6 @@
   ...
 }:
 let
-  enrollment = pkgs.callPackage ../../packages/service-enroll/package.nix { };
   radio = import ./network.nix;
 in
 {
@@ -14,7 +13,7 @@ in
     (modulesPath + "/virtualisation/lxc-container.nix")
     (modulesPath + "/virtualisation/lxc-image-metadata.nix")
     ../../modules/nixos/guest-persistence.nix
-    ../../modules/nixos/service-enrollment.nix
+    ../../modules/nixos/service-tailscale.nix
   ];
   boot.isContainer = true;
   system.installer.channel.enable = false;
@@ -61,37 +60,23 @@ in
     guardedServices = [
       "home-assistant-state"
       "home-assistant"
-      "tailscaled"
-      "home-assistant-tailscale-resume"
-      "home-assistant-serve"
     ];
+  };
+  services.serviceTailscale = {
+    enable = true;
+    tag = "tag:app";
+    stateDirectory = "/persist/tailscale";
+    serve."/" = "http://127.0.0.1:8123";
+    upstreamServices = [ "home-assistant.service" ];
   };
   services.serviceEnrollment = {
     enable = true;
     project = null;
     service = null;
     instanceType = "container";
-    credentials.tailscale = {
-      kind = "tailscale";
-      binary = "${pkgs.tailscale}/bin/tailscale";
-      stateDir = "/persist/tailscale";
-      uid = 0;
-      gid = 0;
-      home = "/root";
-      tag = "tag:app";
-    };
+
   };
-  services.tailscale = {
-    enable = true;
-    openFirewall = true;
-    useRoutingFeatures = "none";
-    disableTaildrop = true;
-    extraDaemonFlags = [ "--state=/persist/tailscale/tailscaled.state" ];
-    extraSetFlags = [
-      "--ssh=false"
-      "--accept-routes=false"
-    ];
-  };
+
   services.home-assistant = {
     enable = true;
     package = pkgs.home-assistant.overrideAttrs (old: {
@@ -150,39 +135,7 @@ in
       after = [ "home-assistant-state.service" ];
       serviceConfig.PrivateDevices = true;
     };
-    tailscaled.preStart = "${pkgs.coreutils}/bin/install -d -m 0700 /persist/tailscale";
-    home-assistant-tailscale-resume = {
-      wantedBy = [ "multi-user.target" ];
-      requires = [ "tailscaled.service" ];
-      after = [ "tailscaled.service" ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        ExecStartPre = "${pkgs.coreutils}/bin/test -s /persist/tailscale/tailscaled.state";
-        ExecStart = "${enrollment}/bin/service-enroll resume tailscale";
-        Restart = "on-failure";
-        RestartSec = "30s";
-      };
-    };
-    home-assistant-serve = {
-      wantedBy = [ "multi-user.target" ];
-      requires = [
-        "tailscaled.service"
-        "home-assistant-tailscale-resume.service"
-      ];
-      wants = [ "home-assistant.service" ];
-      after = [
-        "tailscaled.service"
-        "home-assistant-tailscale-resume.service"
-      ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        ExecStart = "${pkgs.tailscale}/bin/tailscale serve --bg --https=443 http://127.0.0.1:8123";
-        Restart = "on-failure";
-        RestartSec = "30s";
-      };
-    };
+
   };
   system.stateVersion = "26.11";
 }

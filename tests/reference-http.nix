@@ -10,7 +10,7 @@ pkgs.testers.runNixOSTest {
           instanceType = "container";
         })
       ];
-      services.tailscale.enable = lib.mkForce false;
+      services.serviceTailscale.enable = lib.mkForce false;
       environment.systemPackages = [ pkgs.curl ];
     };
   testScript = ''

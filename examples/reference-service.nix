@@ -3,42 +3,29 @@
 {
   imports = [
     ../modules/nixos/guest-persistence.nix
-    ../modules/nixos/service-enrollment.nix
+    ../modules/nixos/service-tailscale.nix
   ];
 
   services.incusGuestPersistence = {
     enable = true;
     project = "test";
     inherit name instanceType;
-    guardedServices = [
-      "tailscaled"
-      "reference-http"
-    ];
+    guardedServices = [ "reference-http" ];
   };
   services.serviceEnrollment = {
     enable = true;
     project = "test";
     service = name;
     inherit instanceType;
-    credentials.tailscale = {
-      kind = "tailscale";
-      binary = "${pkgs.tailscale}/bin/tailscale";
-      stateDir = "/persist/tailscale";
-      uid = 0;
-      gid = 0;
-      home = "/root";
-      hostname = name;
-      tag = "tag:app";
-    };
   };
 
-  services.tailscale = {
+  services.serviceTailscale = {
     enable = true;
-    openFirewall = true;
-    useRoutingFeatures = "none";
-    extraDaemonFlags = [ "--state=/persist/tailscale/tailscaled.state" ];
+    tag = "tag:app";
+    stateDirectory = "/persist/tailscale";
+    serve."/" = "http://127.0.0.1:8080";
+    upstreamServices = [ "reference-http.service" ];
   };
-  systemd.services.tailscaled.preStart = "${pkgs.coreutils}/bin/install -d -m 0700 /persist/tailscale";
 
   # A tiny read-only workload. Provision /persist/state/index.html on the
   # volume before starting it; expose it only through an authenticated

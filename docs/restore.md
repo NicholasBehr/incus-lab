@@ -1,6 +1,6 @@
 # Recover a service
 
-`service-deploy recover` handles local ZFS recovery and off-host Borg archives,
+`deploy-guest recover` handles local ZFS recovery and off-host Borg archives,
 including reconstruction after deleting the instance, its volumes or its host.
 `recover prod --list` prints a unified newest-first overview; `recover prod NAME`
 opens the picker. A local `pre-upgrade-*` or `pre-rollback-*` point requires its
@@ -8,7 +8,7 @@ complete canonical volume set and retained image. Detached or incomplete local
 points remain visible for inspection. Borg points use separate operator recovery
 credentials. Explicit point selection never substitutes a different recovery point.
 
-Run `service-deploy recover prod` as the operator on the Incus host. The picker
+Run `deploy-guest recover prod` as the operator on the Incus host. The picker
 combines retained local ZFS points and authenticated Borg metadata, including
 deleted services and backups from another host, newest first. Select
 the source host carefully when the same service name occurs more than once.
@@ -22,20 +22,20 @@ the unattended runner's append-only credentials. Configure Borg's normal
 Keep passphrases and private keys out of command arguments, shell history and
 recorded terminals. Preserve these environment variables when invoking sudo;
 credential file paths must be readable by root. Borg and SSH are bundled with
-`service-deploy`.
+`deploy-guest`.
 
 ```sh
-sudo --preserve-env=BORG_REPO,BORG_PASSCOMMAND,BORG_RSH service-deploy recover prod
+sudo --preserve-env=BORG_REPO,BORG_PASSCOMMAND,BORG_RSH deploy-guest recover prod
 ```
 
 For a repeatable selection or inspection without mutation:
 
 ```sh
 sudo --preserve-env=BORG_REPO,BORG_PASSCOMMAND,BORG_RSH \
-  service-deploy recover prod SERVICE ARCHIVE --plan
+  deploy-guest recover prod SERVICE ARCHIVE --plan
 ```
 
-`incus-backup catalog` prints Borg recovery points as JSON. Catalog discovery
+`backup-guests catalog` prints Borg recovery points as JSON. Catalog discovery
 checks manifests and image references; it is not a full data verification. Apply
 runs Borg data checks on the selected data archive and any downloaded image
 archive before changing an existing instance. An independently validated local
