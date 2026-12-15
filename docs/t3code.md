@@ -77,10 +77,11 @@ bind must succeed for `t3code.service` to start.
 
 ## Enrollment and health
 
-After [provisioning](deployment.md), open its host-local console (replace `t3-work` with your instance name):
+After [provisioning](deployment.md), select project `prod` in the Incus UI,
+open the instance, and open its **Terminal** as root. Check and enroll its
+credentials, then verify service health:
 
 ```sh
-sudo incus --force-local exec t3-work --project prod -- /run/current-system/sw/bin/bash -l
 service-enroll list
 service-enroll enroll tailscale
 service-enroll enroll codex
@@ -91,6 +92,13 @@ systemctl show incus-guest-persistence -p Result
 systemctl is-active t3code tailscaled t3code-tailscale-resume t3code-serve
 curl --fail http://127.0.0.1:3773/
 tailscale serve status
+```
+
+Alternatively, open the same guest shell from the host (replace `t3-work` with
+your instance name):
+
+```sh
+sudo incus --force-local exec t3-work --project prod -- /run/current-system/sw/bin/bash -l
 ```
 
 Enter tokens only at interactive provider prompts. The Incus enrollment CLI

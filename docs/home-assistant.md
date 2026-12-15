@@ -66,15 +66,17 @@ On the operator's host, create the non-ephemeral service from the imported alias
 
 ```sh
 sudo service-deploy create prod home-assistant HOME_ASSISTANT_IMAGE_ALIAS
-sudo incus --force-local exec home-assistant --project prod -- /run/current-system/sw/bin/bash -l
 ```
 
 The CLI acquires the lifecycle lock, provisions and initializes the volume, and
 checks local HTTP health. Initial health deliberately does not require a physical
-radio, user account or Tailscale enrollment. In the operator's guest console:
+radio, user account or Tailscale enrollment. In the Incus UI, select project
+`prod`, open `home-assistant`, and open its **Terminal** as root:
 
 ```sh
+service-enroll list
 service-enroll enroll tailscale
+service-enroll status
 systemctl restart home-assistant-tailscale-resume home-assistant-serve
 tailscale serve status
 ```

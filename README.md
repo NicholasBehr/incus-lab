@@ -21,13 +21,26 @@ agents receive Incus credentials restricted to `test`.
    ```sh
    sudo service-deploy import prod RUN_ID
    ```
-3. Create a new instance, then enroll its credentials from the guest console:
+3. Create a new instance on the Incus host:
    ```sh
    sudo service-deploy create prod NAME IMAGE
-   sudo incus --force-local exec NAME --project prod -- service-enroll enroll tailscale
    ```
    Creation provisions independent volumes, initializes mount identity markers
-   and checks application health. Follow the service guide for other credentials.
+   and checks application health. In the Incus UI, select project `prod`, open
+   the instance's **Terminal** as root, then check and enroll its credentials:
+   ```sh
+   service-enroll list
+   service-enroll status
+   service-enroll enroll tailscale
+   service-enroll status
+   ```
+   Enroll the other credentials listed by the service, such as `codex`, `github`
+   or `incus-test` for T3. Enter credentials at the interactive prompts.
+   Use this terminal to test enrollment and service health after deployment or
+   rotation. As an alternative from the host, run
+   `sudo incus --force-local exec NAME --project prod -- /run/current-system/sw/bin/bash -l`,
+   or execute a specific command with
+   `sudo incus --force-local exec NAME --project prod -- /run/current-system/sw/bin/service-enroll status`.
 4. For an existing service, import the next image and rotate:
    ```sh
    sudo service-deploy rotate prod NAME IMAGE
@@ -69,6 +82,74 @@ automatically rolls back data or deletes retained resources.
 
 See [deployment](docs/deployment.md), [backup](docs/backup.md) and
 [restore](docs/restore.md) for the complete procedures and credential setup.
+
+## Command reference
+
+Run `service-deploy` and `incus-backup` as root on the Incus host. Run guest
+`service-enroll` commands as root in the instance's Incus UI terminal. Host
+credentials, including Borg enrollment, use `sudo service-enroll` in the host's
+own terminal. Credential names are declared per service; `service-enroll list`
+shows which are available.
+
+### service-deploy
+
+| Command | Purpose |
+| --- | --- |
+| `import PROJECT RUN_ID` | Verify a successful main build, import its image, and print its local alias. |
+| `create PROJECT NAME IMAGE` | Provision an instance and its declared persistence, initialize volume markers, and check health. |
+| `rotate PROJECT NAME IMAGE` | Replace the root; display resource/storage changes and capacity, and ask yes/no when changes apply. `--yes-resources` explicitly approves noninteractive changes. |
+| `rollback PROJECT NAME POINT` | Restore a paired local root/data recovery point after displaying its data-loss warning and asking yes/no. `--yes-data-loss` explicitly approves noninteractive rollback. |
+| `restore prod [NAME [ARCHIVE]]` | Select and restore an off-host Borg recovery point with separate recovery credentials and explicit confirmation. `--plan` inspects it; `--replacement-image FINGERPRINT` selects a compatible alternative image. |
+| `plan PROJECT NAME IMAGE` | Optional read-only JSON inspection of a proposed rotation. |
+| `plan-rollback PROJECT NAME POINT` | Optional read-only JSON inspection of a local paired rollback. |
+
+`PROJECT` is `prod` or `test`; `IMAGE` is a local alias or full fingerprint.
+`POINT` is a retained recovery snapshot name. The restore procedure explains
+image compatibility and data-loss handling; it does not silently adopt a new root.
+
+### service-enroll
+
+| Command | Purpose |
+| --- | --- |
+| `list` | List the credentials declared for this service. |
+| `status [CREDENTIAL]` | Check enrollment for all declared credentials or one selected credential. |
+| `enroll CREDENTIAL` | Interactively enroll or complete enrollment, then verify it. |
+| `identity` | Print the resolved service/project identity as JSON. |
+| `recovery borg` | On the host, display the Borg recovery record in a private, unrecorded terminal for independent storage. This exports credentials; it does not restore service data. |
+| `initialize` | Provisioning helper: initialize identity markers on correctly mounted empty guest volumes. `create` handles this automatically. |
+| `prepare` | Startup helper: validate persistence and prepare the runtime hostname. |
+| `resume CREDENTIAL` | Startup helper for an already enrolled Tailscale identity; interactive login still uses `enroll`. |
+
+`initialize`, `prepare` and `resume` are lifecycle helpers, not routine credential
+setup steps. Use `enroll` and `status` in the UI terminal for normal operation.
+
+### incus-backup
+
+This is the host's Incus/ZFS capture, Borg archive and lifecycle-lock backend.
+Its public commands are listed here; [backup operations](docs/backup.md) explains
+credentials, interruption recovery and retention. Repository commands need the
+Borg environment; the configured systemd units supply credentials automatically.
+For a manual backup or verification, choose the appropriate unit:
+
+```sh
+sudo systemctl start incus-backup.service              # All services
+sudo systemctl start incus-backup-service@NAME.service # One service
+sudo systemctl start incus-backup-verify.service       # Verify repository data
+```
+
+| Command | Purpose |
+| --- | --- |
+| `plan` | Inspect production backup discovery and contract violations as JSON. |
+| `run` | Back up all production services and finish or resume eligible pending work. |
+| `run-service NAME` | Run the same backup pipeline for one production service. |
+| `verify` | Verify encrypted Borg repository data without repair. |
+| `catalog` | List historical service recovery points and referenced images as JSON. |
+| `prune-dry-run` | Preview per-service retention. |
+| `prune` | Apply logical retention; server-side compaction reclaims deleted segments. |
+| `compact` | Reclaim pruned segments using full-access maintenance credentials; normally scheduled at BorgBase, separate from the host's append-only key. |
+| `abandon-capture POINT` | Abandon an inspected incomplete capture; preserve its snapshots and avoid restoring data. |
+| `with-lock -- COMMAND [ARGS...]` | Run a reviewed lifecycle operation synchronously under the shared backup lock. `--require-backup NAME UNIX_NANOSECONDS` before `--` also requires a fresh verified backup. |
+| `resolve-lifecycle ID` | Acknowledge an inspected, reconciled failed operation. This clears its block; it does not repair or roll back the service. |
 
 ## Operator guides
 

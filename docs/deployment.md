@@ -74,7 +74,9 @@ Use the alias to create a uniquely named instance:
    ```sh
    sudo service-deploy create prod t3-work t3code-20261210T212231
    ```
-2. Open its root console:
+2. In the Incus UI, select project `prod`, open `t3-work`, and open its
+   **Terminal** as root. Use this terminal for enrollment and health checks.
+   Alternatively, open the guest shell from the host:
    ```sh
    sudo incus --force-local exec t3-work --project prod -- /run/current-system/sw/bin/bash -l
    ```
@@ -132,9 +134,9 @@ captured by this targeted job. Disposable `test` services remain outside backups
    ```sh
    sudo service-deploy rotate prod t3-work t3code-20261211T083000
    ```
-2. Verify persisted credentials:
+2. In the instance's Incus UI terminal, verify persisted credentials:
    ```sh
-   sudo incus --force-local exec t3-work --project prod -- /run/current-system/sw/bin/service-enroll status
+   service-enroll status
    ```
 3. Verify the same Tailscale identity, browser access, workspace and a Codex edit.
 4. Obtain a verified post-upgrade backup and retain the previous image and recovery snapshot throughout the rollback window.

@@ -60,10 +60,13 @@ CLI provisions and validates both independent volumes on `fast`, initializes the
 markers, then checks all application services and loopback HTTP health. Health does
 not depend on enrolling a Tailscale identity or creating an administrator.
 
-In the operator's host-local guest console:
+In the Incus UI, select project `prod`, open the instance's **Terminal** as root,
+then enroll and check its credentials:
 
 ```sh
+service-enroll list
 service-enroll enroll tailscale
+service-enroll status
 systemctl restart paperless-tailscale-resume paperless-serve
 paperless-manage createsuperuser
 tailscale serve status
