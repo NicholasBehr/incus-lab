@@ -219,8 +219,7 @@ transfer space plus 64 MiB free headroom per pool. No separate planning command
 or copied approval token is required. Declining exits before backup or mutation.
 Approval is bound internally to the reviewed instance/root, resources and volume
 layout; drift requires rerunning the command and approving the updated changes.
-Capacity is rechecked under the shared lifecycle lock. `plan` remains optional
-read-only JSON inspection.
+Capacity is rechecked under the shared lifecycle lock.
 Cross-pool estimates use uncompressed logical allocation including snapshots;
 they are estimates, not reservations against concurrent unrelated writes.
 Creating empty filesystem volumes, in-place quota changes, and same-pool ZFS
@@ -240,21 +239,21 @@ explicitly remove only the reviewed retained resources under the lifecycle lock.
 The CLI never deletes retained volumes automatically. Temporary restore volumes
 use `NAME-ROLE-restore-OPERATION_ID`; failures preserve them for inspection.
 
-## Explicit paired rollback
+## Paired recovery
 
 After resolving any failed lifecycle operation by its exact ID, select a complete
-pre-upgrade recovery point. `rollback` displays its root/layout, capacity,
+pre-upgrade recovery point. `recover` displays its root/layout, capacity,
 retained volume names and data-loss warning, then asks yes/no in the same command:
 
 ```sh
-sudo service-deploy rollback prod NAME PRE_UPGRADE_POINT
+sudo service-deploy recover prod NAME PRE_UPGRADE_POINT
 ```
 
 No separate plan or approval token is required. Declining exits before backup
-or mutation. Rollback always requires approval, including when pools and quotas
-are unchanged; `--yes-data-loss` explicitly approves noninteractive rollback.
+or mutation. Recovery always requires approval, including when pools and quotas
+are unchanged; `--yes-data-loss` explicitly approves noninteractive recovery.
 
-Rollback requires matching recovery metadata on **every** owned volume, the
+Local recovery requires matching recovery metadata on **every** owned volume, the
 retained source image/revision, and a fresh verified production backup before
 changing anything. It accepts a running or stopped guest. It copies the selected
 snapshots using native ZFS copies and verifies same-pool clone origins. It keeps
@@ -270,7 +269,7 @@ receive authenticated data verification. No separate content-hash database or
 per-backup filesystem scan is introduced. The pairing information lives in the
 existing Incus snapshot descriptions and instance configuration; interrupted
 operations use the existing lifecycle journal. Off-host recovery when local
-snapshots are unavailable follows [the restore procedure](restore.md).
+snapshots are unavailable uses the same `recover` command with Borg credentials; see [recovery](restore.md).
 
 The CLI supports guarded containers with `/persist` and optional `/persist-data`.
 VM deployment, arbitrary devices, and adding/removing persistence roles require
@@ -335,7 +334,9 @@ records the latest recovery point, verified off-host backup point and previous
 fingerprint; each recovery snapshot's description records its paired source
 revision, image, all volume roles/pools/quotas and verified backup point. Keep
 these images, snapshots and retained source volumes until their recovery window
-closes. The CLI never expires or prunes them.
+closes. Borg retention controls managed local snapshot cleanup through
+`incus-backup prune`; ZFS dependencies are preserved and reported. Retained
+volume heads and local images require reviewed cleanup.
 
 Downloads, workflow responses, checksums and evaluated service definitions live
 only in a private temporary directory under `/var/tmp` and are removed on normal
@@ -351,8 +352,7 @@ credential.
 New verified service backups retain their exact immutable build image in a
 separate encrypted image archive, allowing recovery after total host/storage loss.
 Keep local current/previous images throughout the recovery window as well.
-This revision requires a fresh Borg repository; earlier archive formats are
-unsupported. Keep source revisions independently: a source commit alone does
+Keep source revisions independently: a source commit alone does
 not guarantee that all upstream build inputs remain available.
-Use `service-deploy restore prod` for reviewed paired root-and-data recovery;
+Use `service-deploy recover prod` for reviewed paired root-and-data recovery;
 see [restore](restore.md) for credentials, confirmation and recovery procedures.

@@ -42,32 +42,7 @@ impl Spec {
             .collect()
     }
 }
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct BackupSource {
-    uuid: String,
-    generation: String,
-    image: String,
-    revision: String,
-}
-impl BackupSource {
-    fn read(instance: &Value) -> Result<Self> {
-        let config = &instance["config"];
-        let required = |key: &str| -> Result<String> {
-            Ok(config[key]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or("missing current root identity")?
-                .into())
-        };
-        Ok(Self {
-            uuid: required("volatile.uuid")?,
-            generation: required("volatile.uuid.generation")?,
-            image: required("volatile.base_image")?,
-            revision: required("user.service.revision")?,
-        })
-    }
-}
+use incus_backup::local::BackupSource;
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct ResourceChange {
@@ -211,7 +186,15 @@ fn confirm_operation(plan: &StoragePlan, yes: bool) -> Result<()> {
     {
         return Ok(());
     }
-    confirm_changes(&plan.confirmation_summary()?, &plan.operation, yes)
+    confirm_changes(
+        &plan.confirmation_summary()?,
+        if plan.operation == "rollback" {
+            "recover"
+        } else {
+            &plan.operation
+        },
+        yes,
+    )
 }
 fn confirm_changes(summary: &str, action: &str, yes: bool) -> Result<()> {
     eprint!("{summary}");
@@ -220,7 +203,7 @@ fn confirm_changes(summary: &str, action: &str, yes: bool) -> Result<()> {
     }
     require(
         io::stdin().is_terminal(),
-        "deployment changes need a terminal; use --yes-resources for rotate or --yes-data-loss for rollback to approve explicitly",
+        "deployment changes need a terminal; use --yes-resources for rotate or --yes-data-loss for recover to approve explicitly",
     )?;
     eprint!("Apply these changes and {action}? [y/N] ");
     io::stderr().flush()?;
@@ -1290,15 +1273,19 @@ fn apply_operation(
     execute(incus(project).args(["start", name]))?;
     instance(project, name, &op.spec)?;
     healthy(project, name, &op.spec)?;
+    let action = if action == "rollback" {
+        "recover"
+    } else {
+        action
+    };
     println!("Completed {action} for {project}/{name}; retained {point}, all persistence snapshots and previous image {}. Retained source volumes require explicit operator cleanup after the recovery window.", op.plan.source.image);
     Ok(())
 }
-fn run() -> Result<()> {
+fn run(mut args: Vec<String>) -> Result<()> {
     require(
         unsafe { libc::geteuid() } == 0,
         "run service-deploy as root on the Incus host",
     )?;
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
     let locked = args.first().is_some_and(|s| s == "--locked");
     if locked {
         args.remove(0);
@@ -1335,7 +1322,7 @@ fn run() -> Result<()> {
         )?;
         args.pop();
     }
-    require(args.len() >= 3, "usage: service-deploy import PROJECT RUN_ID | create PROJECT NAME IMAGE | plan PROJECT NAME IMAGE | rotate PROJECT NAME IMAGE [--yes-resources] | plan-rollback PROJECT NAME POINT | rollback PROJECT NAME POINT [--yes-data-loss] | restore prod [NAME [ARCHIVE]] [--plan]")?;
+    require(args.len() >= 3, "usage: service-deploy import PROJECT RUN_ID | create PROJECT NAME IMAGE | rotate PROJECT NAME IMAGE [--yes-resources] | recover PROJECT [NAME [POINT]] [--yes-data-loss] [--plan] [--replacement-image FINGERPRINT]")?;
     let action = &args[0];
     let project = &args[1];
     require(
@@ -1343,10 +1330,8 @@ fn run() -> Result<()> {
         "project must be prod or test",
     )?;
     require(
-        matches!(
-            action.as_str(),
-            "import" | "create" | "plan" | "rotate" | "plan-rollback" | "rollback"
-        ) && args.len() == if action == "import" { 3 } else { 4 },
+        matches!(action.as_str(), "import" | "create" | "rotate" | "rollback")
+            && args.len() == if action == "import" { 3 } else { 4 },
         "invalid command arguments",
     )?;
     if action == "import" {
@@ -1357,7 +1342,7 @@ fn run() -> Result<()> {
     } else {
         require(name(&args[2]), "invalid instance name")?;
     }
-    if !locked && matches!(action.as_str(), "create" | "plan" | "rotate") {
+    if !locked && matches!(action.as_str(), "create" | "rotate") {
         args[3] = resolve_image(project, &args[3])?;
     }
     let action = &args[0];
@@ -1372,21 +1357,6 @@ fn run() -> Result<()> {
             && config.checkout.is_absolute(),
         "invalid deployment configuration",
     )?;
-    if action == "plan" || action == "plan-rollback" {
-        return operation(
-            &config,
-            project,
-            &args[2],
-            if action == "plan" {
-                "rotate"
-            } else {
-                "rollback"
-            },
-            &args[3],
-        )?
-        .plan
-        .print();
-    }
     if !locked {
         let mut lock = cmd("incus-backup");
         lock.arg("with-lock");
@@ -1441,13 +1411,10 @@ fn run() -> Result<()> {
 }
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = if args
-        .first()
-        .is_some_and(|s| s == "restore" || s == "--restore-worker")
-    {
-        restore::run(&args)
-    } else {
-        run()
+    let result = match args.first().map(String::as_str) {
+        Some("recover" | "--restore-worker") => restore::run(&args),
+        Some("import" | "create" | "rotate" | "--locked") => run(args),
+        _ => Err("usage: service-deploy import | create | rotate | recover".into()),
     };
     if let Err(e) = result {
         eprintln!("service-deploy: {e}");
@@ -1481,7 +1448,7 @@ mod tests {
             stamp().unwrap()
         )));
         fs::create_dir(&work.0).unwrap();
-        for action in ["rotate", "rollback"] {
+        for action in ["rotate", "recover"] {
             for answer in ["", "n", "no", "sure", "Y", "yes"] {
                 let marker = work.0.join("approved");
                 let (mut master, mut slave) = (-1, -1);

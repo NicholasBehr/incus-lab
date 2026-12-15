@@ -46,7 +46,7 @@ fn choose<T>(items: &[T], describe: impl Fn(&T) -> String, prompt: &str) -> Resu
     require(!items.is_empty(), "no matching recovery points")?;
     require(
         io::stdin().is_terminal(),
-        "interactive selection needs a terminal; specify NAME ARCHIVE --plan to inspect a recovery",
+        "interactive selection needs a terminal; use --list or specify NAME POINT --plan to inspect a recovery",
     )?;
     for (i, item) in items.iter().enumerate() {
         println!("{}. {}", i + 1, describe(item));
@@ -501,7 +501,7 @@ fn capture_time(seconds: u64) -> String {
         value.tm_sec
     )
 }
-fn show(plan: &Plan) {
+fn show(plan: &Plan) -> Result<()> {
     let m = &plan.point.manifest.recovery_metadata;
     println!(
         "Service: {}/{} (backup host {})",
@@ -546,23 +546,21 @@ fn show(plan: &Plan) {
         "Existing instance/volumes, when present, will be retained under {}.",
         plan.retained_name
     );
-    println!("Writes after the selected recovery point will not appear in the restored service. External data is excluded.");
+    println!("Pool capacity (recovery copies data into fresh volumes):");
+    for pool in plan.pools.keys() {
+        let resources = query("prod", &format!("storage-pools/{pool}/resources"))?;
+        let total = resources["space"]["total"]
+            .as_u64()
+            .ok_or("pool capacity unavailable")?;
+        let used = resources["space"]["used"]
+            .as_u64()
+            .ok_or("pool usage unavailable")?;
+        let available = total.checked_sub(used).ok_or("invalid pool accounting")?;
+        println!("  {pool}: available {available} bytes; total {total} bytes; used {used} bytes");
+    }
+    println!("DATA-LOSS WARNING: writes after the selected recovery point will not appear in the restored service. External data is excluded.");
     println!("Confirmation also acknowledges that the original Tailscale identity is fenced on every other host.");
-}
-fn approved(plan: &Plan) -> Result<()> {
-    require(
-        io::stdin().is_terminal(),
-        "restore requires terminal confirmation; use --plan to inspect without changes",
-    )?;
-    let phrase = format!(
-        "restore {} {}",
-        plan.point.manifest.instance, plan.point.archive
-    );
-    print!("Type '{phrase}' to confirm: ");
-    io::stdout().flush()?;
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
-    require(answer.trim() == phrase, "restore cancelled")
+    Ok(())
 }
 fn import_image(plan: &Plan, client: &BorgClient) -> Result<()> {
     if local_image(&plan.target_image)?.is_none() {
@@ -1035,25 +1033,198 @@ fn worker(path: &Path) -> Result<()> {
     );
     Ok(())
 }
+enum Point {
+    Local {
+        host: String,
+        instance: String,
+        record: Recovery,
+        available: bool,
+        locations: Vec<String>,
+    },
+    Archive(RecoveryPoint),
+}
+impl Point {
+    fn service(&self) -> (String, String) {
+        match self {
+            Self::Local { host, instance, .. } => (host.clone(), instance.clone()),
+            Self::Archive(p) => (p.manifest.host.clone(), p.manifest.instance.clone()),
+        }
+    }
+    fn name(&self) -> &str {
+        match self {
+            Self::Local { record, .. } => &record.point,
+            Self::Archive(p) => &p.archive,
+        }
+    }
+    fn timestamp(&self) -> u128 {
+        match self {
+            Self::Local { record, .. } => record
+                .point
+                .rsplit('-')
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            Self::Archive(p) => {
+                u128::from(p.manifest.recovery_metadata.capture_timestamp_unix) * 1_000_000_000
+            }
+        }
+    }
+    fn label(&self) -> String {
+        let (revision, image, source) = match self {
+            Self::Local {
+                record, available, ..
+            } => (
+                record.source.revision.as_str(),
+                record.source.image.as_str(),
+                if *available {
+                    "local snapshots"
+                } else {
+                    "local snapshots; incomplete or detached, inspect before recovery"
+                },
+            ),
+            Self::Archive(p) => (
+                p.manifest
+                    .recovery_metadata
+                    .configuration_revision
+                    .as_deref()
+                    .unwrap_or("unknown"),
+                p.manifest.recovery_metadata.root_image.as_str(),
+                if p.image_retained {
+                    "Borg; image retained"
+                } else {
+                    "Borg; image needs recovery"
+                },
+            ),
+        };
+        let location = match self {
+            Self::Local { locations, .. } => format!(" | {}", locations.join(", ")),
+            Self::Archive(_) => String::new(),
+        };
+        format!(
+            "{} | {} | revision {} | image {} | {}{}",
+            self.name(),
+            capture_time((self.timestamp() / 1_000_000_000).try_into().unwrap_or(0)),
+            revision,
+            image,
+            source,
+            location
+        )
+    }
+}
+fn local_point(value: &str) -> bool {
+    incus_backup::local::lifecycle_point(value)
+}
+fn local_points(project: &str, selected: Option<&str>) -> Result<Vec<Point>> {
+    // This read-only maintenance inventory includes detached/retained copies;
+    // only a complete set on canonical devices can be selected for local use.
+    let snapshots = incus_backup::local::snapshots(project, None)?;
+    let instances = query(project, "instances?recursion=1")?;
+    let instances = instances.as_array().ok_or("invalid instance inventory")?;
+    let host = fs::read_to_string("/proc/sys/kernel/hostname")?;
+    let host = host
+        .trim()
+        .split('.')
+        .next()
+        .ok_or("missing local hostname")?
+        .to_owned();
+    let mut records = BTreeMap::<(String, String), (Recovery, Vec<String>)>::new();
+    for snapshot in snapshots {
+        let Some(record) = snapshot.record else {
+            continue;
+        };
+        if selected.is_some_and(|name| name != record.instance) {
+            continue;
+        }
+        let entry = records
+            .entry((record.instance.clone(), record.point.clone()))
+            .or_insert_with(|| (record.clone(), Vec::new()));
+        require(
+            entry.0 == record,
+            "conflicting local snapshot pairing metadata",
+        )?;
+        entry.1.push(format!(
+            "{}/{}",
+            snapshot.intent.pool, snapshot.intent.volume
+        ));
+    }
+    let mut points = Vec::new();
+    for ((name, _), (record, locations)) in records {
+        let available = instances
+            .iter()
+            .find(|i| i["name"] == name)
+            .filter(|i| {
+                i["type"] == "container"
+                    && i["config"]["user.service.project"] == project
+                    && i["config"]["volatile.uuid"] == record.source.uuid
+                    && !i["config"]["user.service.restore-retained"].is_string()
+            })
+            .and_then(|i| storage::read(project, &name, i).ok())
+            .and_then(|volumes| storage::recovery(project, &name, &record.point, &volumes).ok())
+            .is_some();
+        points.push(Point::Local {
+            host: host.clone(),
+            instance: name,
+            record,
+            available,
+            locations,
+        });
+    }
+    Ok(points)
+}
+fn recover_local(
+    project: &str,
+    name: &str,
+    point: &str,
+    inspect: bool,
+    yes: bool,
+    replacement: Option<&str>,
+) -> Result<()> {
+    require(replacement.is_none(), "this recovery point requires its exact retained image; replacement images apply to archived recovery points")?;
+    if inspect {
+        let op = operation(&config()?, project, name, "rollback", point)?;
+        op.plan.check()?;
+        println!("{}", op.plan.confirmation_summary()?);
+        return Ok(());
+    }
+    let mut args = vec!["rollback".into(), project.into(), name.into(), point.into()];
+    if yes {
+        args.push("--yes-data-loss".into());
+    }
+    super::run(args)
+}
 pub(super) fn run(args: &[String]) -> Result<()> {
     require(
         unsafe { libc::geteuid() } == 0,
-        "restore must run as root on the Incus host",
+        "recover must run as root on the Incus host",
     )?;
     if args.first().is_some_and(|s| s == "--restore-worker") {
         require(args.len() == 2, "invalid worker arguments")?;
         return worker(Path::new(&args[1]));
     }
-    require(args.get(1).is_some_and(|s|s == "prod"), "usage: service-deploy restore prod [NAME [ARCHIVE]] [--plan] [--replacement-image FULL_FINGERPRINT]")?;
+    let project = args.get(1).map(String::as_str).ok_or("usage: service-deploy recover PROJECT [NAME [POINT]] [--list | --plan] [--yes-data-loss] [--replacement-image FINGERPRINT]")?;
+    require(
+        matches!(project, "prod" | "test"),
+        "project must be prod or test",
+    )?;
     let mut positional = Vec::new();
     let mut plan_only = false;
+    let mut list_only = false;
+    let mut yes = false;
     let mut replacement = None;
     let mut index = 2;
     while index < args.len() {
         match args[index].as_str() {
+            "--list" => {
+                require(!list_only, "duplicate --list")?;
+                list_only = true;
+            }
             "--plan" => {
                 require(!plan_only, "duplicate --plan")?;
                 plan_only = true;
+            }
+            "--yes-data-loss" => {
+                require(!yes, "duplicate --yes-data-loss")?;
+                yes = true;
             }
             "--replacement-image" => {
                 index += 1;
@@ -1064,71 +1235,130 @@ pub(super) fn run(args: &[String]) -> Result<()> {
                 replacement = Some(args[index].as_str());
             }
             value => {
-                require(!value.starts_with('-'), "unknown restore option")?;
+                require(!value.starts_with('-'), "unknown recover option")?;
                 positional.push(value);
             }
         }
         index += 1;
     }
-    require(positional.len() <= 2, "expected NAME and optional ARCHIVE")?;
-    let client = borg()?;
-    let mut points = client.recovery_catalog()?;
-    if let Some(name) = positional.first() {
-        points.retain(|p| p.manifest.instance == *name);
+    require(
+        positional.len() <= 2 && positional.first().is_none_or(|value| name(value)),
+        "expected a canonical service NAME and optional POINT",
+    )?;
+    require(
+        !list_only || (!plan_only && !yes && replacement.is_none() && positional.len() < 2),
+        "--list accepts optional NAME only",
+    )?;
+    if positional.len() == 2 && local_point(positional[1]) {
+        return recover_local(
+            project,
+            positional[0],
+            positional[1],
+            plan_only,
+            yes,
+            replacement,
+        );
     }
-    require(!points.is_empty(), "no matching production backups")?;
-    let point = if positional.len() == 2 {
-        points
-            .into_iter()
-            .find(|p| p.archive == positional[1])
-            .ok_or("archive does not belong to the selected service")?
+    // Recovery credentials are supplied by the operator; never read the host's
+    // append-only backup credential to populate this picker.
+    let client = if project == "prod"
+        && (std::env::var_os("BORG_REPO").is_some() || std::env::var_os("BORG_REPO_FILE").is_some())
+    {
+        Some(borg()?)
+    } else {
+        None
+    };
+    let mut points = if positional.len() < 2 {
+        local_points(project, positional.first().copied())?
+    } else {
+        Vec::new()
+    };
+    if let Some(client) = &client {
+        points.extend(
+            client
+                .recovery_catalog()?
+                .into_iter()
+                .filter(|p| {
+                    positional
+                        .first()
+                        .is_none_or(|name| p.manifest.instance == *name)
+                })
+                .map(Point::Archive),
+        );
+    } else if project == "prod" {
+        progress("Off-host points require separate recovery credentials: BORG_REPO (or BORG_REPO_FILE), BORG_PASSCOMMAND and BORG_RSH; see docs/restore.md.");
+    }
+    require(!points.is_empty(), "no matching recovery points; for a deleted service or lost host, supply Borg recovery credentials")?;
+    points.sort_by_key(|p| std::cmp::Reverse(p.timestamp()));
+    if list_only {
+        for point in points {
+            let (host, name) = point.service();
+            println!("{host}/{project}/{name} | {}", point.label());
+        }
+        return Ok(());
+    }
+    let selected = if positional.len() == 2 {
+        let matching: Vec<_> = points
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.name() == positional[1])
+            .map(|(i, _)| i)
+            .collect();
+        require(
+            matching.len() == 1,
+            "recovery point not found or ambiguous for selected service",
+        )?;
+        matching[0]
     } else {
         let services: Vec<_> = points
             .iter()
-            .map(|p| (p.manifest.host.clone(), p.manifest.instance.clone()))
+            .map(Point::service)
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let selected = choose(
-            &services,
-            |(host, name)| format!("{host}/prod/{name}"),
-            "Select service",
-        )?;
-        points.retain(|p| {
-            p.manifest.host == services[selected].0 && p.manifest.instance == services[selected].1
-        });
-        let selected = choose(
-            &points,
-            |p| {
-                let m = &p.manifest.recovery_metadata;
-                format!(
-                    "{} | {} | revision {} | image {} | {}",
-                    p.archive,
-                    capture_time(m.capture_timestamp_unix),
-                    m.configuration_revision.as_deref().unwrap_or("unknown"),
-                    m.root_image,
-                    if p.image_retained {
-                        "image retained"
-                    } else {
-                        "image requires local copy or recovery"
-                    }
-                )
-            },
-            "Select backup",
-        )?;
-        points.remove(selected)
+        let selected = if services.len() == 1 {
+            0
+        } else {
+            choose(
+                &services,
+                |(host, name)| format!("{host}/{project}/{name}"),
+                "Select service",
+            )?
+        };
+        points.retain(|p| p.service() == services[selected]);
+        choose(&points, Point::label, "Select recovery point")?
     };
+    let point = match points.remove(selected) {
+        Point::Local {
+            instance,
+            record,
+            available,
+            ..
+        } => {
+            require(available, "selected local point is incomplete or detached; inspect its volumes or select the explicit Borg recovery point")?;
+            return recover_local(
+                project,
+                &instance,
+                &record.point,
+                plan_only,
+                yes,
+                replacement,
+            );
+        }
+        Point::Archive(point) => point,
+    };
+    let client = client.ok_or("Borg recovery credentials required")?;
     let retained = format!(
         "{}-r{}",
         point.manifest.instance.chars().take(30).collect::<String>(),
         stamp()?
     );
     let plan = build_plan(&config()?, &client, point, replacement, retained)?;
-    show(&plan);
+    show(&plan)?;
     if plan_only {
         return Ok(());
     }
-    approved(&plan)?;
+    confirm_changes("", "recover", yes)?;
     let temp = Temp::new()?;
     let path = temp.0.join("restore-plan.json");
     let mut file = fs::OpenOptions::new()
@@ -1172,6 +1402,47 @@ pub(super) fn run(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unified_catalog_orders_both_sources_and_separates_hosts() {
+        let local = Point::Local {
+            host: "here".into(),
+            instance: "app".into(),
+            record: Recovery {
+                schema: 1,
+                point: "pre-upgrade-2000000000".into(),
+                project: "prod".into(),
+                instance: "app".into(),
+                source: BackupSource {
+                    uuid: "uuid".into(),
+                    generation: "generation".into(),
+                    image: "a".repeat(64),
+                    revision: "b".repeat(40),
+                },
+                volumes: spec().volumes,
+                backup: Some("incus-backup-1-1".into()),
+            },
+            available: false,
+            locations: vec!["fast/app-persist-retained-1".into()],
+        };
+        let archive = |host: &str, timestamp: u64| {
+            Point::Archive(RecoveryPoint {
+            archive:format!("{host}--prod--app--incus-backup-{timestamp}-1"), image_retained:true,
+            manifest:serde_json::from_value(json!({"schema_version":2,"host":host,"project":"prod","instance":"app","instance_type":"container",
+                "recovery_point":format!("incus-backup-{timestamp}-1"),"original_status":"Running","consistency":"clean-shutdown","root_included":false,"volumes":[],
+                "recovery_metadata":{"capture_timestamp_unix":timestamp,"configuration_revision":"revision","root_image":"image","image_archive":"archive","image_properties":{},"ownership_mapping":{},"persistence_devices":{},"external_dependencies":{},"volume_properties":{}}})).unwrap() })
+        };
+        let mut points = [archive("there", 1), local, archive("here", 3)];
+        points.sort_by_key(|p| std::cmp::Reverse(p.timestamp()));
+        assert!(matches!(points[0], Point::Archive(_)));
+        assert!(matches!(points[1], Point::Local { .. }));
+        assert!(points[1].label().contains("detached"));
+        assert!(points[1].label().contains("fast/app-persist-retained-1"));
+        assert_eq!(points[0].service(), points[1].service());
+        assert_ne!(points[0].service(), points[2].service());
+        assert!(local_point(points[1].name()));
+        assert!(!local_point(points[0].name()));
+        assert!(!local_point("pre-upgrade-../other"));
+    }
     fn spec() -> Spec {
         Spec {
             schema: 1,

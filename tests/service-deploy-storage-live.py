@@ -35,6 +35,8 @@ def digest(path):
 def main():
     assert Path("/etc/incus-backup-synthetic-host-lab").is_file(), "disposable host only"
     package, rootfs, metadata, definition = map(Path, sys.argv[1:])
+    assert (package / "bin/service-deploy").is_file()
+    assert all(path.is_file() for path in (rootfs, metadata, definition)), "missing fixture input"
     project = os.environ.get("SERVICE_DEPLOY_TEST_PROJECT", "test")
     assert project in ("prod", "test")
     config = Path("/etc/service-deployment.json")
@@ -54,8 +56,11 @@ def main():
         unit = run("systemctl", "cat", "incus-backup.service")
         assert "BORG_REPO=ssh://borg@10.78.0.3/./repo" in unit, "synthetic Borg only"
         backup = next(Path(p) for p in references if Path(p).name.endswith("-incus-backup-0.1.0"))
-        unit, count = re.subn(r"(?m)^ExecStart=.*?/bin/incus-backup run$", f"ExecStart={backup}/bin/incus-backup run-service %i", unit)
-        assert count == 1
+        # Runtime drop-ins may replace ExecStart. Build one current template
+        # while retaining the synthetic unit's credential/environment settings.
+        unit, count = re.subn(r"(?m)^ExecStart=.*\n", "", unit)
+        assert count >= 1
+        unit += f"\n[Service]\nExecStart={backup}/bin/incus-backup run-service %i\n"
         template.write_text(unit)
         run("systemctl", "daemon-reload")
         systemctl = fake / "systemctl"
@@ -197,8 +202,10 @@ sys.exit(result.returncode)
                         break
                     output += chunk
                     if b"[y/N]" in output and not sent:
-                        assert b"Pool capacity" in output, output.decode()
-                        if action == "rollback":
+                        assert b"Pool capacity" in output and b"fast:" in output and b"bulk:" in output, output.decode()
+                        required = re.search(rb"bulk: available [^\n]+required free [^(]+\((\d+) bytes\)", output)
+                        assert required and int(required[1]) < 768 * 1024**2, output.decode()
+                        if action == "recover":
                             assert b"DATA-LOSS WARNING" in output and target.encode() in output
                         os.write(master, answer.encode() + b"\n")
                         sent = True
@@ -301,16 +308,10 @@ sys.exit(result.returncode)
         (work / "responses.json").write_text(json.dumps(data))
         target_alias = run(executable, "import", project, "1").strip().splitlines()[-1]
         target_image = json.loads(incus("query", f"/1.0/images/aliases/{target_alias}?project={project}"))["target"]
-        plan = json.loads(run(executable, "plan", project, "deploy-fixture", target_image))
-        assert plan["capacity"]["fast"]["available_bytes"] > 0
-        assert plan["capacity"]["bulk"]["required_free_bytes"] < 768 * 1024**2
-        assert plan["plan"]["to"]["persist-data"]["pool"] == "bulk"
-        assert plan["plan"]["to"]["persist-data"]["size"] == str(768 * 1024**2)
         run(executable, "rotate", project, "deploy-fixture", target_image, good=False)
         assert not journal.exists()
         terminal("rotate", target_image, "no", good=False)
         assert not journal.exists()
-        plan = json.loads(run(executable, "plan", project, "deploy-fixture", target_image))
         (work / "corrupt-copy").touch()
         failure = terminal("rotate", target_image, "yes", good=False)
         (work / "corrupt-copy").unlink()
@@ -327,7 +328,6 @@ sys.exit(result.returncode)
         assert not journal.exists()
         transient_cleanup()
         locked("incus", "--force-local", "--project", project, "start", "deploy-fixture")
-        plan = json.loads(run(executable, "plan", project, "deploy-fixture", target_image))
         print("PASS: corrupted copy is refused before cutover; original attachment and durable failure marker retained", flush=True)
         terminal("rotate", target_image, "yes")
         transient_cleanup()
@@ -339,17 +339,17 @@ sys.exit(result.returncode)
         assert not any(v["name"].startswith("deploy-fixture-persist-retained-") for v in fast_volumes), "quota growth must not retain a full primary copy"
         for role, pool in (("persist", "fast"), ("persist-data", "bulk")):
             volume = json.loads(incus("query", f"/1.0/storage-pools/{pool}/volumes/custom/deploy-fixture-{role}?project={project}"))
-            expected = plan["plan"]["to"][role]["size"]
+            expected = (384 if role == "persist" else 768) * 1024**2
             assert int(volume["config"]["size"].removesuffix("B")) == int(expected), volume
             assert incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/sqlite3", f"/{role}/records.sqlite", "SELECT value FROM records;").strip() == "before"
             incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/sqlite3", f"/{role}/records.sqlite", "UPDATE records SET value='after';")
         print("PASS: one-command approval/decline; fast-to-bulk move retains snapshots and resizes both volumes", flush=True)
-        run(executable, "rollback", project, "deploy-fixture", storage_point, good=False)
-        terminal("rollback", storage_point, "no", good=False)
+        run(executable, "recover", project, "deploy-fixture", storage_point, good=False)
+        terminal("recover", storage_point, "no", good=False)
         assert not journal.exists()
         transient_cleanup()
         locked("incus", "--force-local", "--project", project, "stop", "deploy-fixture", "--timeout", "120")
-        terminal("rollback", storage_point, "yes")
+        terminal("recover", storage_point, "yes")
         current = json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))
         assert current["config"]["volatile.base_image"] == fingerprint
         assert current["config"]["user.service.revision"] == revision
@@ -363,7 +363,8 @@ sys.exit(result.returncode)
                            for v in json.loads(incus("storage", "volume", "list", pool, "--format", "json")))
         # A snapshot copied to a fresh volume does not inherit the complete
         # history: a partial/missing set must be refused without stopping.
-        run(executable, "plan-rollback", project, "deploy-fixture", storage_point, good=False)
+        failure = run(executable, "recover", project, "deploy-fixture", storage_point, good=False)
+        assert "not found" in failure.lower() or "complete matching" in failure, failure
         assert current["status"] == "Running" and not journal.exists()
         print("PASS: explicit paired root/data rollback restores both databases and original placement; newer volumes retained", flush=True)
         locked("incus", "--force-local", "--project", project, "stop", "deploy-fixture", "--timeout", "120")

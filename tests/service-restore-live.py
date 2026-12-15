@@ -106,15 +106,14 @@ def main():
                 if not data:
                     break
                 output += data
-                for prompt in [b'Select service: ', b'Select backup: ']:
+                for prompt in [b'Select service: ', b'Select recovery point: ']:
                     if prompt in output and prompt not in sent:
                         os.write(master, b'1\n')
                         sent.add(prompt)
-                if b"to confirm: " in output and 'confirmation' not in sent:
-                    phrase = re.search(rb"Type '([^']+)' to confirm:", output)[1]
+                if b"[y/N]" in output and 'confirmation' not in sent:
                     if before_confirm:
                         before_confirm()
-                    os.write(master, phrase + b'\n' if answer else b'cancel\n')
+                    os.write(master, b'yes\n' if answer else b'no\n')
                     sent.add('confirmation')
             if child.poll() is not None and not ready:
                 break
@@ -195,14 +194,14 @@ def main():
         assert points[0]['manifest']['recovery_metadata']['image_archive'].endswith(image)
         archive = points[0]['archive']
         assert len(incus('image', 'list', '--format', 'json')) > 0
-        args = ['restore', 'prod', name, archive]
+        args = ['recover', 'prod', name, archive]
         output = run(executable, *args, '--plan')
         assert 'local Incus image' in output and revision in output
-        code, output = terminal(['restore', 'prod', name, '--plan'])
+        code, output = terminal(['recover', 'prod', name, '--plan'])
         assert code == 0 and archive in output
-        assert 'terminal confirmation' in run(executable, *args, good=False)
+        assert 'terminal' in run(executable, *args, good=False)
         code, output = terminal(args, answer=False)
-        assert code != 0 and 'cancelled' in output and not marker.exists()
+        assert code != 0 and 'declined' in output and not marker.exists()
         # Incompatible schema changes and recent writes must remain in the retained original.
         guest('sqlite3', '/persist-data/records.sqlite', 'ALTER TABLE records RENAME COLUMN value TO migrated_value; DELETE FROM records WHERE id=999;')
         guest('sh', '-ec', 'echo post-backup >/persist/recent-write')

@@ -32,6 +32,6 @@ before starting a lifecycle command. Scheduled `run` still covers all services.
 
 `catalog` lists historical production recovery points as JSON. New captures escrow
 the exact immutable Incus image in a separate encrypted archive before data backup
-completion. `service-deploy restore prod` provides selection, planning, confirmation
+completion. `service-deploy recover prod` provides selection, planning, confirmation
 and locked recovery using this package’s verified archive APIs. Image archives are
 not selected by per-service pruning.

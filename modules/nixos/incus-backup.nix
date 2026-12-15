@@ -164,12 +164,15 @@ in
     systemd = {
       services = {
         incus-backup-maintain = mkIf cfg.maintenance.enable {
-          description = "Logically prune production service backups";
-          path = borgPath ++ [ pkgs.hostname ];
+          description = "Prune production Borg archives and managed ZFS snapshots";
           environment = borgEnvironment;
-          after = [ "network-online.target" ];
-          wants = [ "network-online.target" ];
-          unitConfig.RequiresMountsFor = [ "/persist" ];
+          inherit (backupService)
+            path
+            requires
+            after
+            wants
+            unitConfig
+            ;
           serviceConfig = {
             Type = "oneshot";
             User = "root";

@@ -31,6 +31,7 @@ let
   service = configured.config.systemd.services.incus-backup;
   timer = configured.config.systemd.timers.incus-backup;
   targetService = configured.config.systemd.services."incus-backup-service@";
+  maintainService = configured.config.systemd.services.incus-backup-maintain;
   verifyService = configured.config.systemd.services.incus-backup-verify;
   verifyTimer = configured.config.systemd.timers.incus-backup-verify;
 in
@@ -64,6 +65,9 @@ assert verifyTimer.timerConfig.Persistent;
 assert verifyTimer.timerConfig.Unit == "incus-backup-verify.service";
 assert !(disabled.config.systemd.timers ? incus-backup);
 assert !(disabled.config.systemd.timers ? incus-backup-verify);
+assert maintainService.path == service.path;
+assert maintainService.requires == service.requires;
+assert maintainService.unitConfig.RequiresMountsFor == service.unitConfig.RequiresMountsFor;
 assert
   configured.config.systemd.services.incus-backup-maintain.serviceConfig.LoadCredential
   == service.serviceConfig.LoadCredential;

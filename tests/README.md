@@ -112,3 +112,11 @@ Cleanup is asserted after success and an inspected failed-copy recovery: no
 leftover temporary mounts/directories, restore volumes, fixture resources,
 configuration, account or lifecycle failure marker. Unexpected failures preserve
 resources for inspection; discard the task-owned outer lab after collecting logs.
+
+Run `python3 tests/hostlab-retention.py SERVICE_DEPLOY_PACKAGE` after lab setup
+and before the intentionally failing recovery fixture. It uses a separate encrypted
+synthetic repository and the append-only SSH key. Native Borg retention preview
+and commit must agree; managed snapshots on both roles and unattached retained
+copies expire together. Holds, clone dependencies, manual snapshots and the test
+project survive. An injected deletion failure must block maintenance until the
+operation ID is inspected/resolved; retry and fixture cleanup are verified.

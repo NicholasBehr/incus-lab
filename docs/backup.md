@@ -134,19 +134,19 @@ original state and clean-shutdown consistency. Schema 2 manifests require the
 UTC capture time as Unix seconds, `user.service.revision` when available,
 `volatile.base_image`, image properties, ownership/idmap settings, device
 mappings, volume properties and excluded dependency references. Retain declarative
-source revisions independently. This revision requires a fresh Borg repository;
-previous archive formats are unsupported. Finish or reconcile pending captures
-with the previous runner before switching. Restore selectively applies reviewed
+source revisions independently. Restore selectively applies reviewed
 declarative settings and volume ownership metadata; it never blindly replays volatile instance identity.
 
-The runner verifies committed archive paths and manifest. Before deleting local
+The runner verifies committed archive paths and manifest. Before deleting capture
 snapshots it performs Borg data verification, confirms the live instance and
 exclusive attachments still match, and checks snapshot dataset identity and
 GUID. Only its exact snapshots are deleted. A successfully cleaned journal is
 retained as an audit record. There is at most one active capture per service;
 upload failures preserve the complete set and retry that point before creating
-another. Successful local snapshots are therefore bounded by upload/verification
-completion, not an arbitrary expiry that could destroy the only pending copy.
+another. Capture snapshots are therefore bounded by upload/verification completion,
+not an arbitrary expiry that could destroy the only pending copy. The separate
+`pre-upgrade-*` / `pre-rollback-*` lifecycle snapshots remain available for local
+recovery and follow Borg retention as described below.
 
 ## Retained root images
 
@@ -194,8 +194,8 @@ status, but does not run full data verification. See the interactive
 After inspecting an ambiguous capture, `incus-backup abandon-capture POINT`
 resumes an originally running service only after identity and attachment checks,
 and marks that point abandoned. It never combines partial snapshots, deletes
-those snapshots, or restores data. The operator may separately remove the exact
-rejected snapshots after deciding they are no longer needed. Corrupt journals
+those snapshots, or restores data. After that inspection, `prune` may remove the abandoned snapshots when no matching
+Borg archive remains; native holds and clone dependencies are preserved. Corrupt journals
 and changed identities require manual investigation.
 
 Use `incus-backup with-lock -- /path/to/reviewed-upgrade-script` for root changes
@@ -220,13 +220,28 @@ invoke another backup command while holding the lock.
 
 `incus-backup verify` runs Borg `check --verify-data` without repair. The weekly
 verification unit does the same. `prune-dry-run` reports per-service retention;
-`prune` keeps 7 daily, 4 weekly, 12 monthly and 3 yearly points according to Borg
-1 semantics. It discovers historical services from repository manifests, so a
+`prune` keeps 7 daily, 4 weekly, 12 monthly and 3 yearly points according to
+[Borg 1 retention semantics](https://borgbackup.readthedocs.io/en/stable/usage/prune.html).
+It discovers historical services from repository manifests, so a
 deleted service still has a retention series. Exact archive-prefix membership
 is checked before mutation, and other hosts/projects are excluded. Invalid or
 ambiguous manifests fail closed. Mutation requires no pending captures or
 lifecycle operation and a full data check. The maintenance unit runs prune
-with the append-only backup key. Configure scheduled server-side compaction
+with the append-only backup key. After Borg commits retention, it lists the
+remaining archives and reconciles managed local service snapshots against that
+exact host/service/recovery-point set. Lifecycle snapshot descriptions bind them
+to their verified Borg backup; capture journals identify abandoned or completed
+capture snapshots. This includes copies on unattached retained volumes, without
+adding those volumes to backup capture. Unknown or malformed managed metadata
+fails closed before pruning; unrelated manual/root/test snapshots are excluded.
+
+`prune-dry-run` uses Borg's own retention decisions to preview both stores.
+Actual cleanup verifies native snapshot GUIDs and deletes through Incus without
+force. ZFS holds, clone dependencies and deferred destruction are reported and
+preserved; remove reviewed dependent resources before a later prune. Retained
+volume heads and local root images are not deleted. The shared lock protects the
+whole operation; interruption/failure leaves the existing lifecycle marker until
+its exact ID is inspected and resolved. Configure scheduled server-side compaction
 in BorgBase to reclaim logically pruned segments.
 
 Borg append-only access protects committed segments from reclamation; it does

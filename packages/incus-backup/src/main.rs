@@ -615,8 +615,35 @@ fn maintenance(action: &str) -> Result<(), String> {
         return Err("hostname command failed".into());
     }
     let host = String::from_utf8(host.stdout).map_err(|e| e.to_string())?;
-    for report in borg.prune(host.trim(), action == "prune-dry-run")? {
-        println!("{report}");
+    let host = host.trim();
+    let dry_run = action == "prune-dry-run";
+    // Inventory and validate all local candidates before changing either store.
+    let snapshots = incus_backup::local::snapshots(PROJECT, Some(&store.pending()?))?;
+    let id = format!(
+        "lifecycle-prune-{}-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos(),
+        std::process::id()
+    );
+    if !dry_run {
+        store.begin_lifecycle(&id, &["incus-backup".into(), action.into()])?;
+    }
+    let result = (|| {
+        let retention = borg.prune(host, dry_run)?;
+        for report in retention.reports {
+            println!("{report}");
+        }
+        incus_backup::local::prune(host, &snapshots, &retention.retained, dry_run)
+    })();
+    if !dry_run {
+        if let Err(error) = result {
+            return Err(format!("{error}\n{}", store.lifecycle_guidance(&id)));
+        }
+        store.resolve_lifecycle(&id)?;
+    } else {
+        result?;
     }
     Ok(())
 }

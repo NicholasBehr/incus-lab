@@ -280,7 +280,13 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
             let mut manifest: Manifest =
                 serde_json::from_slice(&fs::read(stage.join("manifest.json")).unwrap()).unwrap();
             manifest.instance = service.into();
+            for volume in &mut manifest.volumes {
+                volume.source = format!("{service}-{}", volume.mount.trim_start_matches('/'));
+            }
             manifest.recovery_point = format!("incus-backup-123-{index}");
+            for volume in &mut manifest.volumes {
+                volume.snapshot = manifest.recovery_point.clone();
+            }
             fs::write(
                 stage.join("manifest.json"),
                 serde_json::to_vec(&manifest).unwrap(),
@@ -325,10 +331,34 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
         .unwrap()
         .with_environment("BORG_PASSPHRASE", PASSPHRASE)
         .with_environment("BORG_BASE_DIR", root.join("borg-state").to_str().unwrap());
-    client.prune("testhost", true).unwrap();
+    let preview = client.prune("testhost", true).unwrap();
+    let mut preview_names: Vec<_> = preview
+        .retained
+        .iter()
+        .map(|m| {
+            format!(
+                "{}--{}--{}--{}",
+                m.host, m.project, m.instance, m.recovery_point
+            )
+        })
+        .collect();
+    preview_names.sort();
     let before = borg(&["list", "--short", repo], &root, None);
     assert_eq!(String::from_utf8(before.stdout).unwrap().lines().count(), 9);
-    client.prune("testhost", false).unwrap();
+    let committed = client.prune("testhost", false).unwrap();
+    let mut committed_names: Vec<_> = committed
+        .retained
+        .iter()
+        .map(|m| {
+            format!(
+                "{}--{}--{}--{}",
+                m.host, m.project, m.instance, m.recovery_point
+            )
+        })
+        .collect();
+    committed_names.sort();
+    assert_eq!(committed_names, preview_names);
+    assert_eq!(committed_names.len(), 4);
     client.compact().unwrap();
     let after = borg(&["list", "--short", repo], &root, None);
     let mut actual: Vec<_> = String::from_utf8(after.stdout)

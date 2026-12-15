@@ -55,30 +55,39 @@ agents receive Incus credentials restricted to `test`.
    Quota growth happens in place; pool moves use native ZFS replication.
 5. Verify the application, identity and data before cleaning up retained images,
    snapshots or volumes. Active volumes keep `NAME-persist` and
-   `NAME-persist-data`; replaced volumes use `NAME-ROLE-retained-OPERATION_ID`.
+   `NAME-persist-data`; local replacements use `NAME-ROLE-retained-OPERATION_ID`.
+   Borg recovery groups old volumes under its fenced retained instance name.
    Remove only reviewed resources, explicitly through `incus-backup with-lock`.
 
 `IMAGE` accepts a local alias or full fingerprint. These deployment commands
 support containers; backup and off-host restore also support VirtioFS VMs.
 Use `test` with separate identities and storage for disposable rehearsals.
 
-For local paired root/data rollback, review the selected snapshot set and
-confirm the displayed root/storage changes and data-loss warning in the same
-command. Newer writes remain in retained volumes:
+Use one recovery command for local ZFS snapshots or Borg archives, including
+rebuilding a deleted service. Supply separate Borg recovery credentials to include
+off-host points. List all points or select a service and recovery point interactively:
 
 ```sh
-sudo service-deploy rollback prod NAME PRE_UPGRADE_POINT
+sudo service-deploy recover prod --list
+sudo service-deploy recover prod NAME
+sudo service-deploy recover prod NAME POINT
 ```
 
-Rollback always asks for approval; `--yes-data-loss` explicitly approves it for
-noninteractive use.
+The overview combines local and Borg points, newest first, with source, time,
+revision and root image. Detached/incomplete local sets show their locations for
+inspection. Recovery displays root/storage changes, available pool space and a
+data-loss warning, then asks one yes/no question. Newer state is retained;
+`--yes-data-loss` explicitly approves noninteractive recovery. `--plan` inspects
+a specific point without mutation; `--replacement-image FINGERPRINT` applies to
+Borg recovery with verified matching provenance.
 
-For off-host Borg recovery, use `sudo service-deploy restore prod` with separate
-recovery credentials; `restore prod NAME ARCHIVE --plan` inspects a specific
-recovery point. A failed lifecycle operation blocks further work: inspect and
-repair the instance, volumes and journal, then resolve its exact operation ID
-with `sudo incus-backup resolve-lifecycle OPERATION_ID`. No failed upgrade
-automatically rolls back data or deletes retained resources.
+A failed lifecycle operation blocks further work: inspect and repair the instance,
+volumes and journal, then resolve its exact operation ID with
+`sudo incus-backup resolve-lifecycle OPERATION_ID`. No failed upgrade automatically
+rolls back data. `incus-backup prune-dry-run` previews Borg and local snapshot
+retention; `prune` removes managed snapshots whose paired backup is no longer
+retained in Borg. ZFS holds/clone dependencies are reported and preserved.
+Retained volume heads and root images still require reviewed cleanup.
 
 See [deployment](docs/deployment.md), [backup](docs/backup.md) and
 [restore](docs/restore.md) for the complete procedures and credential setup.
@@ -98,14 +107,11 @@ shows which are available.
 | `import PROJECT RUN_ID` | Verify a successful main build, import its image, and print its local alias. |
 | `create PROJECT NAME IMAGE` | Provision an instance and its declared persistence, initialize volume markers, and check health. |
 | `rotate PROJECT NAME IMAGE` | Replace the root; display resource/storage changes and capacity, and ask yes/no when changes apply. `--yes-resources` explicitly approves noninteractive changes. |
-| `rollback PROJECT NAME POINT` | Restore a paired local root/data recovery point after displaying its data-loss warning and asking yes/no. `--yes-data-loss` explicitly approves noninteractive rollback. |
-| `restore prod [NAME [ARCHIVE]]` | Select and restore an off-host Borg recovery point with separate recovery credentials and explicit confirmation. `--plan` inspects it; `--replacement-image FINGERPRINT` selects a compatible alternative image. |
-| `plan PROJECT NAME IMAGE` | Optional read-only JSON inspection of a proposed rotation. |
-| `plan-rollback PROJECT NAME POINT` | Optional read-only JSON inspection of a local paired rollback. |
+| `recover PROJECT [NAME [POINT]]` | Select local ZFS or Borg recovery, including reconstruction after deletion; inspect changes and confirm yes/no. `--list` prints the combined overview; `--plan` inspects a specific point; `--yes-data-loss` explicitly approves noninteractive recovery. `--replacement-image FINGERPRINT` supports a compatible image for Borg recovery. |
 
 `PROJECT` is `prod` or `test`; `IMAGE` is a local alias or full fingerprint.
-`POINT` is a retained recovery snapshot name. The restore procedure explains
-image compatibility and data-loss handling; it does not silently adopt a new root.
+`POINT` is a local recovery snapshot name or Borg archive name. The recovery
+procedure explains image compatibility and data-loss handling; it does not silently adopt a new root.
 
 ### service-enroll
 
@@ -114,14 +120,21 @@ image compatibility and data-loss handling; it does not silently adopt a new roo
 | `list` | List the credentials declared for this service. |
 | `status [CREDENTIAL]` | Check enrollment for all declared credentials or one selected credential. |
 | `enroll CREDENTIAL` | Interactively enroll or complete enrollment, then verify it. |
-| `identity` | Print the resolved service/project identity as JSON. |
 | `recovery borg` | On the host, display the Borg recovery record in a private, unrecorded terminal for independent storage. This exports credentials; it does not restore service data. |
+
+The same binary currently supplies runtime helpers used by provisioning and
+systemd. These are separate from the operator's credential workflow:
+
+| Runtime helper | Purpose |
+| --- | --- |
+| `identity` | Print the resolved service/project identity as JSON. |
 | `initialize` | Provisioning helper: initialize identity markers on correctly mounted empty guest volumes. `create` handles this automatically. |
 | `prepare` | Startup helper: validate persistence and prepare the runtime hostname. |
 | `resume CREDENTIAL` | Startup helper for an already enrolled Tailscale identity; interactive login still uses `enroll`. |
 
-`initialize`, `prepare` and `resume` are lifecycle helpers, not routine credential
-setup steps. Use `enroll` and `status` in the UI terminal for normal operation.
+`resume` is called by the services' startup units to bring an existing Tailscale
+identity online without starting or replacing an interactive login. Use `enroll`
+and `status` in the UI terminal for normal operation.
 
 ### incus-backup
 
@@ -144,8 +157,8 @@ sudo systemctl start incus-backup-verify.service       # Verify repository data
 | `run-service NAME` | Run the same backup pipeline for one production service. |
 | `verify` | Verify encrypted Borg repository data without repair. |
 | `catalog` | List historical service recovery points and referenced images as JSON. |
-| `prune-dry-run` | Preview per-service retention. |
-| `prune` | Apply logical retention; server-side compaction reclaims deleted segments. |
+| `prune-dry-run` | Preview Borg retention and matching managed local snapshot cleanup. |
+| `prune` | Apply Borg retention and remove expired managed local snapshots; report ZFS dependencies. Server-side compaction reclaims deleted Borg segments. |
 | `compact` | Reclaim pruned segments using full-access maintenance credentials; normally scheduled at BorgBase, separate from the host's append-only key. |
 | `abandon-capture POINT` | Abandon an inspected incomplete capture; preserve its snapshots and avoid restoring data. |
 | `with-lock -- COMMAND [ARGS...]` | Run a reviewed lifecycle operation synchronously under the shared backup lock. `--require-backup NAME UNIX_NANOSECONDS` before `--` also requires a fresh verified backup. |

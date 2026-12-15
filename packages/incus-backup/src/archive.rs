@@ -122,6 +122,74 @@ pub struct BorgClient {
     environment: BTreeMap<String, String>,
 }
 
+pub struct Retention {
+    pub reports: Vec<String>,
+    pub retained: Vec<Manifest>,
+}
+
+// Borg 1's prune list is carried in JSON log messages. Validate a decision for
+// every authenticated archive and fail closed on unknown or incomplete output.
+fn retained_from_log(log: &[u8], expected: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+    let mut decisions = BTreeMap::new();
+    for line in log.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+        let entry: serde_json::Value =
+            serde_json::from_slice(line).map_err(|e| format!("Borg retention log: {e}"))?;
+        if entry["name"] != "borg.output.list" {
+            continue;
+        }
+        let message = entry["message"]
+            .as_str()
+            .ok_or("missing Borg prune message")?;
+        let (decision, rest) = message
+            .rsplit_once(": ")
+            .ok_or("invalid Borg prune decision")?;
+        let archive = rest
+            .split_whitespace()
+            .next()
+            .ok_or("missing Borg prune archive")?;
+        let checkpoint = archive.strip_suffix(".checkpoint").or_else(|| {
+            archive.rsplit_once(".checkpoint.").and_then(|(base, n)| {
+                (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(base)
+            })
+        });
+        if let Some(base) = checkpoint {
+            let valid = safe_name(base)
+                && expected.iter().any(|name| {
+                    name.rsplit_once("--incus-backup-")
+                        .is_some_and(|(series, _)| {
+                            base.starts_with(&format!("{series}--incus-backup-"))
+                        })
+                });
+            if !valid
+                || !(decision == "Keeping checkpoint archive"
+                    || decision == "Would prune"
+                    || decision.starts_with("Pruning archive ("))
+            {
+                return Err(format!("invalid Borg checkpoint decision: {message}"));
+            }
+            // Checkpoints are incomplete uploads, never service recovery points.
+            continue;
+        }
+        let kept = if decision.starts_with("Keeping archive (rule: ") {
+            true
+        } else if decision == "Would prune" || decision.starts_with("Pruning archive (") {
+            false
+        } else {
+            return Err(format!("unknown Borg retention decision: {message}"));
+        };
+        if !expected.contains(archive) || decisions.insert(archive.to_owned(), kept).is_some() {
+            return Err("Borg retention decision outside selected series or repeated".into());
+        }
+    }
+    if decisions.keys().ne(expected.iter()) {
+        return Err("incomplete Borg retention decisions".into());
+    }
+    Ok(decisions
+        .into_iter()
+        .filter_map(|(name, keep)| keep.then_some(name))
+        .collect())
+}
+
 fn safe_name(name: &str) -> bool {
     !name.is_empty()
         && name
@@ -173,6 +241,18 @@ impl BorgClient {
         arguments: &[&str],
         directory: Option<&Path>,
     ) -> Result<Vec<u8>, String> {
+        let result = self.run_output(arguments, directory)?;
+        if arguments.first() == Some(&"prune") {
+            eprint!("{}", String::from_utf8_lossy(&result.stderr));
+        }
+        Ok(result.stdout)
+    }
+
+    fn run_output(
+        &self,
+        arguments: &[&str],
+        directory: Option<&Path>,
+    ) -> Result<std::process::Output, String> {
         let mut command = Command::new("borg");
         command.args(arguments).envs(&self.environment);
         if let Some(directory) = directory {
@@ -188,10 +268,7 @@ impl BorgClient {
                 String::from_utf8_lossy(&result.stderr).trim()
             ));
         }
-        if arguments.first() == Some(&"prune") {
-            eprint!("{}", String::from_utf8_lossy(&result.stderr));
-        }
-        Ok(result.stdout)
+        Ok(result)
     }
 
     pub(crate) fn repository_archives(&self) -> Result<Vec<String>, String> {
@@ -229,37 +306,25 @@ impl BorgClient {
 
     /// Discover historical service series from authenticated repository metadata.
     /// Validate every selected archive before any destructive command is issued.
-    pub fn prune(&self, host: &str, dry_run: bool) -> Result<Vec<String>, String> {
+    pub fn prune(&self, host: &str, dry_run: bool) -> Result<Retention, String> {
         if !safe_name(host) {
             return Err("unsafe retention host".into());
         }
         let archives = self.repository_archives()?;
         let namespace = format!("{host}--prod--");
         let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut manifests = BTreeMap::new();
         for archive in archives.iter().filter(|name| name.starts_with(&namespace)) {
             let target = format!("{}::{archive}", self.repository);
             let manifest: Manifest = serde_json::from_slice(
                 &self.run(&["extract", "--stdout", &target, "manifest.json"], None)?,
             )
             .map_err(|error| format!("retention manifest: {error}"))?;
-            if manifest.schema_version != 2
-                || manifest.host != host
-                || manifest.project != "prod"
-                || !safe_name(&manifest.instance)
-                || !safe_name(&manifest.recovery_point)
-                || !manifest.recovery_point.starts_with("incus-backup-")
-                || manifest.consistency != "clean-shutdown"
-                || manifest.root_included
-                || *archive
-                    != format!(
-                        "{host}--prod--{}--{}",
-                        manifest.instance, manifest.recovery_point
-                    )
-            {
-                return Err(format!("invalid retention identity: {archive}"));
-            }
+            crate::recovery::validate_manifest(&manifest, archive)
+                .map_err(|error| format!("invalid retention manifest {archive}: {error}"))?;
             let prefix = format!("{host}--prod--{}--incus-backup-", manifest.instance);
             groups.entry(prefix).or_default().insert(archive.clone());
+            manifests.insert(archive.clone(), manifest);
         }
         for (prefix, expected) in &groups {
             let selected: BTreeSet<_> = archives
@@ -275,11 +340,13 @@ impl BorgClient {
             self.verify_data()?;
         }
         let mut reports = Vec::new();
-        for prefix in groups.keys() {
+        let mut retained = BTreeSet::new();
+        for (prefix, expected) in &groups {
             let pattern = format!("{prefix}*");
             let mut args = vec![
                 "prune",
                 "--list",
+                "--log-json",
                 "--keep-daily=7",
                 "--keep-weekly=4",
                 "--keep-monthly=12",
@@ -291,7 +358,19 @@ impl BorgClient {
                 args.push("--dry-run");
             }
             args.push(&self.repository);
-            self.run(&args, None)?;
+            let result = self.run_output(&args, None)?;
+            retained.extend(retained_from_log(&result.stderr, expected)?);
+            for line in result
+                .stderr
+                .split(|b| *b == b'\n')
+                .filter(|line| !line.is_empty())
+            {
+                let entry: serde_json::Value =
+                    serde_json::from_slice(line).map_err(|e| e.to_string())?;
+                if let Some(message) = entry["message"].as_str() {
+                    eprintln!("{message}");
+                }
+            }
             reports.push(format!(
                 "{} {prefix}",
                 if dry_run {
@@ -301,7 +380,31 @@ impl BorgClient {
                 }
             ));
         }
-        Ok(reports)
+        if !dry_run {
+            // Real cleanup always uses the committed repository state, never a
+            // prediction or log alone. Prune errors cannot reach local deletion.
+            let actual = self
+                .repository_archives()?
+                .into_iter()
+                .filter(|name| name.starts_with(&namespace))
+                .collect::<BTreeSet<_>>();
+            if actual != retained {
+                return Err(
+                    "Borg retention changed while pruning; local snapshots preserved".into(),
+                );
+            }
+        }
+        Ok(Retention {
+            reports,
+            retained: retained
+                .into_iter()
+                .map(|name| {
+                    manifests
+                        .remove(&name)
+                        .expect("validated retention decision")
+                })
+                .collect(),
+        })
     }
 
     pub fn compact(&self) -> Result<(), String> {
@@ -528,5 +631,41 @@ impl BorgClient {
         archived.phase = Phase::Archived;
         store.advance(&archived)?;
         Ok(archive)
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+    #[test]
+    fn native_prune_decisions_are_complete_and_bound_to_archive_names() {
+        let log = |messages: &[&str]| {
+            messages
+                .iter()
+                .map(|message| {
+                    serde_json::json!({"name":"borg.output.list","message":message}).to_string()
+                        + "\n"
+                })
+                .collect::<String>()
+        };
+        let expected = BTreeSet::from([
+            "host--prod--app--incus-backup-1".into(),
+            "host--prod--app--incus-backup-2".into(),
+        ]);
+        let keep = "Keeping archive (rule: daily #1):     host--prod--app--incus-backup-2 Fri, 2020-01-01 00:00:02 [id]";
+        let prune = "Would prune:                         host--prod--app--incus-backup-1 Fri, 2020-01-01 00:00:01 [id]";
+        assert_eq!(
+            retained_from_log(log(&[keep, prune]).as_bytes(), &expected).unwrap(),
+            BTreeSet::from(["host--prod--app--incus-backup-2".into()])
+        );
+        for messages in [
+            vec![keep],
+            vec![keep, keep],
+            vec![keep, "Would prune: another-service"],
+            vec![keep, "Unknown: host--prod--app--incus-backup-1"],
+        ] {
+            assert!(retained_from_log(log(&messages).as_bytes(), &expected).is_err());
+        }
+        assert!(retained_from_log(b"not-json", &expected).is_err());
     }
 }

@@ -1,12 +1,7 @@
 use super::*;
 use std::io::Write;
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Volume {
-    pub pool: String,
-    pub size: String,
-}
+pub use incus_backup::local::{Recovery, Volume};
 
 pub fn bytes(value: &str) -> Result<u64> {
     let end = value
@@ -127,18 +122,6 @@ pub fn read(project: &str, name: &str, instance: &Value) -> Result<BTreeMap<Stri
     validate_layout(&result)?;
     pools(project, &result)?;
     Ok(result)
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Recovery {
-    pub schema: u32,
-    pub point: String,
-    pub project: String,
-    pub instance: String,
-    pub source: BackupSource,
-    pub volumes: BTreeMap<String, Volume>,
-    pub backup: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -481,20 +464,6 @@ impl StoragePlan {
                 )?;
             }
         }
-        Ok(())
-    }
-
-    pub fn print(&self) -> Result<()> {
-        let actions: BTreeMap<_, _> = self.to.iter().map(|(role, to)| {
-            let retains = self.operation == "rollback" || self.from[role].pool != to.pool;
-            (role, json!({"resize_in_place": self.from[role].size != to.size && self.from[role].pool == to.pool && self.operation != "rollback", "relocate": self.from[role].pool != to.pool, "retain_current_volume": retains, "retained_name": if retains { Some(format!("{}-{role}-retained-OPERATION_ID", self.instance)) } else { None }}))
-        }).collect();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &json!({"plan": self, "actions": actions, "capacity": self.capacity()?, "capacity_note": "Bytes; cross-pool copies budget logical data including snapshots, plus 64 MiB free headroom per pool. Same-pool rollback uses ZFS clones; quota changes happen in place. Quotas do not reserve space. Rechecked under the lifecycle lock; concurrent writes can change usage."})
-            )?
-        );
         Ok(())
     }
 
