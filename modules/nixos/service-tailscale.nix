@@ -8,7 +8,8 @@
 let
   cfg = config.services.serviceTailscale;
   guest = config.services.incusGuestPersistence.enable or false;
-  hasServe = cfg.serve != { } || cfg.tcpForwards != { };
+  httpsListener = cfg.serve != { } || cfg.tlsTerminatedUpstream != null;
+  hasServe = httpsListener || cfg.tcpForwards != { };
   enrollment = pkgs.callPackage ../../packages/enroll-service/package.nix { };
   state = pkgs.callPackage ../../packages/guest-state/package.nix { };
   tailscale = "${config.services.tailscale.package}/bin/tailscale";
@@ -78,6 +79,11 @@ in
       default = { };
       description = "Tailnet TCP port-to-upstream map; preserves application TLS/client certificates.";
     };
+    tlsTerminatedUpstream = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Local TCP upstream for TLS-terminated forwarding on tailnet port 443.";
+    };
     upstreamServices = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -99,7 +105,8 @@ in
           builtins.all (port: builtins.match "[1-9][0-9]{0,4}" port != null && lib.toInt port <= 65535) (
             builtins.attrNames cfg.tcpForwards
           )
-          && !(cfg.serve != { } && cfg.tcpForwards ? "443");
+          && !(httpsListener && cfg.tcpForwards ? "443")
+          && !(cfg.serve != { } && cfg.tlsTerminatedUpstream != null);
         message = "serviceTailscale requires valid TCP ports without an HTTPS 443 conflict";
       }
     ];
@@ -128,7 +135,7 @@ in
       extraSetFlags = [ ];
     };
     networking.firewall.interfaces.tailscale0.allowedTCPPorts =
-      lib.optional (cfg.serve != { }) 443 ++ map lib.toInt (builtins.attrNames cfg.tcpForwards);
+      lib.optional httpsListener 443 ++ map lib.toInt (builtins.attrNames cfg.tcpForwards);
     systemd.services.tailscaled = {
       requires = runtimeRequires;
       after = runtimeRequires;
@@ -169,6 +176,9 @@ in
       };
       script = ''
         ${tailscale} serve reset
+        ${lib.optionalString (cfg.tlsTerminatedUpstream != null)
+          "${tailscale} serve --bg --tls-terminated-tcp=443 ${lib.escapeShellArg cfg.tlsTerminatedUpstream}"
+        }
         ${lib.concatStringsSep "\n" (
           lib.mapAttrsToList (
             path: upstream:
