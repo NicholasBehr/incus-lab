@@ -1,8 +1,14 @@
 # Regression tests
 
 Run `nix flake check --no-update-lock-file --print-build-logs` on x86_64 Linux.
-This is the same entry point used by CI on PR updates and pushes to `main`. The build workflow
-also runs it before exporting a guest. CI uses no production credentials.
+CI runs static checks, Rust lint, and Rust builds and tests as timed steps
+in one job. The final step runs the complete flake check,
+reusing those results from the Nix store and covering new checks automatically.
+The job summary lists elapsed seconds per step, including dependency downloads.
+On failure, the console shows up to the last 100 lines (32 KiB) and the full
+Nix logs are available in the failure artifact for one day. The guest build
+workflow requires successful main CI for the same commit. CI uses no production
+credentials.
 
 | Checks | Regression protected |
 | --- | --- |

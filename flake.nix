@@ -78,6 +78,19 @@
       serviceDeployPackage = pkgs.callPackage ./packages/deploy-guest/package.nix { };
       guestStatePackage = pkgs.callPackage ./packages/guest-state/package.nix { };
       serviceEnrollPackage = pkgs.callPackage ./packages/enroll-service/package.nix { };
+      # Each package already builds and runs its tests as a separate check.
+      clippyCheck =
+        package:
+        package.overrideAttrs (old: {
+          name = "${old.pname}-clippy";
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rustToolchain ];
+          buildPhase = ''
+            cargo clippy --manifest-path ${old.cargoRoot}/Cargo.toml --all-targets --locked --offline -- -D warnings
+          '';
+          doCheck = false;
+          installPhase = "touch $out";
+          postInstall = null;
+        });
       paperlessPackage = pkgs.callPackage ./guests/paperless/package.nix {
         inherit pyproject-nix uv2nix pyproject-build-systems;
       };
@@ -286,22 +299,10 @@
               cargo fmt --check
               touch "$out"
             '';
-        rust-clippy = backupPackage.overrideAttrs (old: {
-          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rustToolchain ];
-          preBuild = "cargo clippy --manifest-path backup-guests/Cargo.toml --all-targets --locked --offline -- -D warnings";
-        });
-        enroll-service-clippy = serviceEnrollPackage.overrideAttrs (old: {
-          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rustToolchain ];
-          preBuild = "cargo clippy --manifest-path enroll-service/Cargo.toml --all-targets --locked --offline -- -D warnings";
-        });
-        guest-state-clippy = guestStatePackage.overrideAttrs (old: {
-          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rustToolchain ];
-          preBuild = "cargo clippy --manifest-path guest-state/Cargo.toml --all-targets --locked --offline -- -D warnings";
-        });
-        deploy-guest-clippy = serviceDeployPackage.overrideAttrs (old: {
-          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rustToolchain ];
-          preBuild = "cargo clippy --manifest-path deploy-guest/Cargo.toml --all-targets --locked --offline -- -D warnings";
-        });
+        rust-clippy = clippyCheck backupPackage;
+        enroll-service-clippy = clippyCheck serviceEnrollPackage;
+        guest-state-clippy = clippyCheck guestStatePackage;
+        deploy-guest-clippy = clippyCheck serviceDeployPackage;
         network-policy = import ./tests/network-policy.nix { inherit pkgs; };
         incus-management = import ./tests/incus-management.nix { inherit pkgs; };
         guest-persistence = import ./tests/guest-persistence.nix { inherit pkgs; };

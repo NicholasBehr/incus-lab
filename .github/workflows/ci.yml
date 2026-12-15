@@ -24,19 +24,25 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - name: Check formatting, lint and build all checks and hosts
+      - name: Export checked-out source
         run: |
           # Nix/libgit2 cannot read SHA-256 repositories yet. Export the exact
           # checked-out commit without Git metadata, preserving the lock file.
           source_dir="$RUNNER_TEMP/nix-source"
           mkdir -p "$source_dir"
           git archive HEAD | tar -x -C "$source_dir"
-          set -o pipefail
-          nix flake check "path:$source_dir" --no-update-lock-file --print-build-logs 2>&1 | tee "$RUNNER_TEMP/check.log"
+      - name: Check Nix formatting, static analysis and workflows
+        run: bash tests/ci-stage.sh static formatting deadnix statix shellcheck workflows
+      - name: Check Rust formatting and Clippy
+        run: bash tests/ci-stage.sh rust-lint rust-formatting rust-clippy enroll-service-clippy guest-state-clippy deploy-guest-clippy
+      - name: Build and test Rust packages
+        run: bash tests/ci-stage.sh rust-tests backup-guests enroll-service guest-state deploy-guest backup-guests-plan
+      - name: Run all flake checks and build hosts and guests
+        run: bash tests/ci-stage.sh flake
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: nix-check-failure-${{ github.run_id }}
-          path: ${{ runner.temp }}/check.log
+          path: ${{ runner.temp }}/nix-check-*.log
           retention-days: 1
           if-no-files-found: ignore
