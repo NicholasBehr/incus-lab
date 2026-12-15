@@ -28,15 +28,14 @@ agents receive Incus credentials restricted to `test`.
    ```
    Creation provisions independent volumes, initializes mount identity markers
    and checks application health. Follow the service guide for other credentials.
-4. For an existing service, import the next image and inspect its deployment plan:
+4. For an existing service, import the next image and rotate:
    ```sh
-   sudo service-deploy plan prod NAME IMAGE
-   sudo service-deploy rotate prod NAME IMAGE --approve-storage PLAN_APPROVAL
+   sudo service-deploy rotate prod NAME IMAGE
    ```
-   The plan shows current/desired volume pools and quotas, free capacity and
-   estimated transfer space. Supply its approval token when storage changes;
-   omit the flag when storage is unchanged. CPU/RAM/root changes also require
-   terminal confirmation, or explicit `--yes-resources` as the final argument.
+   If storage or CPU/RAM/root settings change, the command prints the proposed
+   changes, pool capacity and transfer estimates, then asks one yes/no question.
+   Declining stops before backup or mutation. `--yes-resources` explicitly
+   approves the displayed changes for noninteractive rotation.
    Rotation verifies a fresh off-host backup of every owned volume and the
    immutable build image, takes paired local ZFS snapshots, applies approved
    changes, rebuilds the root and checks health under the shared lifecycle lock.
@@ -51,12 +50,15 @@ support containers; backup and off-host restore also support VirtioFS VMs.
 Use `test` with separate identities and storage for disposable rehearsals.
 
 For local paired root/data rollback, review the selected snapshot set and
-explicitly approve replacing current data. Newer writes remain in retained volumes:
+confirm the displayed root/storage changes and data-loss warning in the same
+command. Newer writes remain in retained volumes:
 
 ```sh
-sudo service-deploy plan-rollback prod NAME PRE_UPGRADE_POINT
-sudo service-deploy rollback prod NAME PRE_UPGRADE_POINT --approve-data-loss PLAN_APPROVAL
+sudo service-deploy rollback prod NAME PRE_UPGRADE_POINT
 ```
+
+Rollback always asks for approval; `--yes-data-loss` explicitly approves it for
+noninteractive use.
 
 For off-host Borg recovery, use `sudo service-deploy restore prod` with separate
 recovery credentials; `restore prod NAME ARCHIVE --plan` inspects a specific

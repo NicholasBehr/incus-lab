@@ -105,7 +105,7 @@ inside the same marked disposable nested host:
 SERVICE_DEPLOY_TEST_PROJECT=prod python3 tests/service-deploy-storage-live.py SERVICE_DEPLOY_PACKAGE ROOTFS_TAR_XZ METADATA_TAR_XZ tests/service-deploy-definition.nix
 ```
 
-This verifies pool capacity reporting, stale approval refusal, in-place quota
+This verifies inline yes/no approval, pool capacity reporting, stale approval refusal, in-place quota
 growth, fast-to-bulk relocation, native corruption rejection and paired root/data
 rollback. Newer writes are read from retained snapshots before explicit removal.
 Cleanup is asserted after success and an inspected failed-copy recovery: no

@@ -98,8 +98,8 @@ checks as argv arrays. Declare `volumes.persist = { pool = "fast"; size = "32GiB
 and optional `volumes.persist-data` with its own `pool` (`fast` or `bulk`) and
 `size`. Deployment supports containers with either canonical layout; arbitrary
 mounts and changes to the set of roles fail closed. Keep lifecycle behavior in
-the shared Rust package, not service-specific host shell scripts. Review a
-storage plan before approving quota or pool changes. Every owned volume belongs
+the shared Rust package, not service-specific host shell scripts. Rotation
+prints storage changes and capacity, then asks for approval in the same command. Every owned volume belongs
 to the same pre-upgrade snapshot/recovery set and off-host backup.
 
 Enable `services.serviceDeployment` on the host with repository, checkout and

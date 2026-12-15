@@ -6,6 +6,9 @@ import io
 import json
 import os
 import re
+import pty
+import select
+import time
 from pathlib import Path
 import shutil
 import sqlite3
@@ -175,6 +178,41 @@ sys.exit(result.returncode)
         assert any("service-deploy" in item for item in record["command"])
         run("incus-backup", "resolve-lifecycle", record["id"])
 
+    def terminal(action, target, answer, good=True):
+        master, slave = pty.openpty()
+        child = subprocess.Popen([str(executable), action, project, "deploy-fixture", target],
+                                 stdin=slave, stdout=slave, stderr=slave)
+        os.close(slave)
+        output = b""
+        sent = False
+        deadline = time.monotonic() + 300
+        try:
+            while time.monotonic() < deadline:
+                if select.select([master], [], [], 0.1)[0]:
+                    try:
+                        chunk = os.read(master, 65536)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    output += chunk
+                    if b"[y/N]" in output and not sent:
+                        assert b"Pool capacity" in output, output.decode()
+                        if action == "rollback":
+                            assert b"DATA-LOSS WARNING" in output and target.encode() in output
+                        os.write(master, answer.encode() + b"\n")
+                        sent = True
+                if child.poll() is not None:
+                    break
+            assert sent and output.count(b"[y/N]") == 1, output.decode()
+            assert (child.wait(timeout=5) == 0) == good, output.decode()
+            return output.decode()
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+            os.close(master)
+
     def transient_cleanup():
         assert before == sorted(p.name for p in Path("/var/tmp").glob("service-deploy-*"))
         mounts = run("findmnt", "-rn", "-o", "SOURCE,TARGET")
@@ -270,12 +308,11 @@ sys.exit(result.returncode)
         assert plan["plan"]["to"]["persist-data"]["size"] == str(768 * 1024**2)
         run(executable, "rotate", project, "deploy-fixture", target_image, good=False)
         assert not journal.exists()
-        locked("incus", "--force-local", "--project", project, "storage", "volume", "set", "fast", "deploy-fixture-persist", "size=300MiB")
-        run(executable, "rotate", project, "deploy-fixture", target_image, "--approve-storage", plan["approval"], good=False)
+        terminal("rotate", target_image, "no", good=False)
         assert not journal.exists()
         plan = json.loads(run(executable, "plan", project, "deploy-fixture", target_image))
         (work / "corrupt-copy").touch()
-        failure = run(executable, "rotate", project, "deploy-fixture", target_image, "--approve-storage", plan["approval"], good=False)
+        failure = terminal("rotate", target_image, "yes", good=False)
         (work / "corrupt-copy").unlink()
         assert "differ from the quiesced source" in failure, failure
         failed = json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))
@@ -292,7 +329,7 @@ sys.exit(result.returncode)
         locked("incus", "--force-local", "--project", project, "start", "deploy-fixture")
         plan = json.loads(run(executable, "plan", project, "deploy-fixture", target_image))
         print("PASS: corrupted copy is refused before cutover; original attachment and durable failure marker retained", flush=True)
-        run(executable, "rotate", project, "deploy-fixture", target_image, "--approve-storage", plan["approval"])
+        terminal("rotate", target_image, "yes")
         transient_cleanup()
         current = json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))
         storage_point = current["config"]["user.service.recovery-point"]
@@ -306,13 +343,13 @@ sys.exit(result.returncode)
             assert int(volume["config"]["size"].removesuffix("B")) == int(expected), volume
             assert incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/sqlite3", f"/{role}/records.sqlite", "SELECT value FROM records;").strip() == "before"
             incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/sqlite3", f"/{role}/records.sqlite", "UPDATE records SET value='after';")
-        print("PASS: approval and stale-plan refusal; fast-to-bulk move retains snapshots and resizes both volumes", flush=True)
-        rollback = json.loads(run(executable, "plan-rollback", project, "deploy-fixture", storage_point))
+        print("PASS: one-command approval/decline; fast-to-bulk move retains snapshots and resizes both volumes", flush=True)
         run(executable, "rollback", project, "deploy-fixture", storage_point, good=False)
+        terminal("rollback", storage_point, "no", good=False)
         assert not journal.exists()
         transient_cleanup()
         locked("incus", "--force-local", "--project", project, "stop", "deploy-fixture", "--timeout", "120")
-        run(executable, "rollback", project, "deploy-fixture", storage_point, "--approve-data-loss", rollback["approval"])
+        terminal("rollback", storage_point, "yes")
         current = json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))
         assert current["config"]["volatile.base_image"] == fingerprint
         assert current["config"]["user.service.revision"] == revision

@@ -204,37 +204,31 @@ fn check_capacity(project: &str, plan: &ResourcePlan) -> Result<()> {
     }
     Ok(())
 }
-fn confirm_resources(plan: &ResourcePlan, yes: bool) -> Result<()> {
-    if plan.changes.is_empty() {
+fn confirm_operation(plan: &StoragePlan, yes: bool) -> Result<()> {
+    if plan.operation != "rollback"
+        && !plan.changed()
+        && plan.resources.as_ref().is_none_or(|p| p.changes.is_empty())
+    {
         return Ok(());
     }
-    progress("deployment resource changes:");
-    for c in &plan.changes {
-        eprintln!(
-            "  {}: {} -> {}",
-            c.resource,
-            if c.before.is_empty() {
-                "unlimited"
-            } else {
-                &c.before
-            },
-            c.after
-        );
-    }
+    confirm_changes(&plan.confirmation_summary()?, &plan.operation, yes)
+}
+fn confirm_changes(summary: &str, action: &str, yes: bool) -> Result<()> {
+    eprint!("{summary}");
     if yes {
         return Ok(());
     }
     require(
         io::stdin().is_terminal(),
-        "resource mismatch needs a terminal or explicit --yes-resources approval",
+        "deployment changes need a terminal; use --yes-resources for rotate or --yes-data-loss for rollback to approve explicitly",
     )?;
-    eprint!("Apply these changes and rotate? [y/N] ");
+    eprint!("Apply these changes and {action}? [y/N] ");
     io::stderr().flush()?;
     let mut answer = String::new();
     io::stdin().read_line(&mut answer)?;
     require(
         matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
-        "rotation declined; no backup or resource changes started",
+        "operation declined; no backup or resource changes started",
     )
 }
 // Keep intent and read-back confirmation in the existing durable lifecycle
@@ -847,31 +841,10 @@ fn previous_image_spec(
              \n  sudo incus info {name} --project {project}\
              \n  sudo incus config get {name} volatile.base_image --project {project}\
              \n  sudo incus image info {fingerprint} --project {project}\
-             \nRestore that exact image and confirm its fingerprint before retrying rotation."
+             \nRestore that exact image and confirm its fingerprint before retrying the operation."
         ))
         .into()
     })
-}
-fn validate_previous_image(
-    config: &Config,
-    project: &str,
-    name: &str,
-    fingerprint: &str,
-    expected_kind: &str,
-    expected_revision: &str,
-) -> Result<()> {
-    let (previous_spec, kind, revision) = previous_image_spec(config, project, name, fingerprint)?;
-    if kind != expected_kind || revision != expected_revision {
-        return Err(std::io::Error::other(format!(
-            "previous root image {fingerprint} for {project}/{name} identifies {kind} revision {revision}, but the instance records {expected_kind} revision {expected_revision}. Rotation is blocked. Verify the instance and image with `sudo incus config show {name} --project {project}` and `sudo incus image info {fingerprint} --project {project}`, then restore the exact matching image before retrying."
-        ))
-        .into());
-    }
-    // The deployed devices must also match the retained root's declaration.
-    // Otherwise a manually attached second volume could be silently adopted
-    // by a new image that happens to declare that topology.
-    instance(project, name, &previous_spec)?;
-    Ok(())
 }
 fn pool(project: &str) -> Result<()> {
     require(
@@ -1140,7 +1113,7 @@ fn operation(
     let old_image = current["config"]["volatile.base_image"]
         .as_str()
         .ok_or("missing current image fingerprint")?;
-    let (old_spec, old_kind, old_revision) = image_spec(config, project, old_image)?;
+    let (old_spec, old_kind, old_revision) = previous_image_spec(config, project, name, old_image)?;
     let old = instance(project, name, &old_spec)?;
     require(
         old["config"]["user.service.kind"] == old_kind
@@ -1210,7 +1183,6 @@ fn operation(
 struct Approvals<'a> {
     token: Option<&'a str>,
     backup_source: Option<&'a BackupSource>,
-    resources: Option<&'a ResourcePlan>,
 }
 fn apply_operation(
     config: &Config,
@@ -1223,16 +1195,9 @@ fn apply_operation(
     let Approvals {
         token: approval,
         backup_source,
-        resources: approved,
     } = approvals;
     let op = operation(config, project, name, action, target)?;
     op.plan.approve(approval)?;
-    if action == "rotate" {
-        require(
-            op.plan.resources.as_ref() == approved,
-            "approved resource plan or instance identity changed; inspect and retry rotation",
-        )?;
-    }
     let backup_point = if project == "prod" {
         require(
             backup_source.is_some_and(|source| *source == op.plan.source),
@@ -1308,7 +1273,10 @@ fn apply_operation(
         apply_resources(
             project,
             name,
-            approved.ok_or("missing approved resource plan")?,
+            op.plan
+                .resources
+                .as_ref()
+                .ok_or("missing approved resource plan")?,
         )?;
     }
     execute(incus(project).args(["rebuild", &op.plan.target_image, name]))?;
@@ -1343,34 +1311,31 @@ fn run() -> Result<()> {
         } else {
             None
         };
-    let approved: Option<ResourcePlan> =
-        if locked && args.first().is_some_and(|s| s == "--resource-plan") {
-            require(args.len() >= 2, "missing internal resource plan")?;
-            args.remove(0);
-            Some(serde_json::from_str(&args.remove(0))?)
-        } else {
-            None
-        };
-    let yes_resources = args.last().is_some_and(|s| s == "--yes-resources");
-    if yes_resources {
-        args.pop();
-    }
-    require(
-        !yes_resources || (!locked && args.first().is_some_and(|s| s == "rotate")),
-        "--yes-resources is only valid for public rotate",
-    )?;
-    let approval = if args.len() == 6 {
-        require(
-            (args[0] == "rotate" && args[4] == "--approve-storage")
-                || (args[0] == "rollback" && args[4] == "--approve-data-loss"),
-            "invalid approval option",
-        )?;
-        require(hex(&args[5], &[64]), "invalid approval token")?;
-        Some(args.split_off(4))
+    let approval = if locked && args.first().is_some_and(|s| s == "--approval") {
+        require(args.len() >= 2, "missing internal approval")?;
+        args.remove(0);
+        let token = args.remove(0);
+        require(hex(&token, &[64]), "invalid internal approval")?;
+        Some(token)
     } else {
         None
     };
-    require(args.len() >= 3, "usage: service-deploy import PROJECT RUN_ID | create PROJECT NAME IMAGE | plan PROJECT NAME IMAGE | rotate PROJECT NAME IMAGE [--approve-storage TOKEN] [--yes-resources] | plan-rollback PROJECT NAME POINT | rollback PROJECT NAME POINT --approve-data-loss TOKEN | restore prod [NAME [ARCHIVE]] [--plan]")?;
+    let yes_option = args
+        .last()
+        .filter(|s| matches!(s.as_str(), "--yes-resources" | "--yes-data-loss"))
+        .cloned();
+    if let Some(option) = &yes_option {
+        require(
+            !locked
+                && args.first().is_some_and(|action| {
+                    (action == "rotate" && option == "--yes-resources")
+                        || (action == "rollback" && option == "--yes-data-loss")
+                }),
+            "invalid confirmation option",
+        )?;
+        args.pop();
+    }
+    require(args.len() >= 3, "usage: service-deploy import PROJECT RUN_ID | create PROJECT NAME IMAGE | plan PROJECT NAME IMAGE | rotate PROJECT NAME IMAGE [--yes-resources] | plan-rollback PROJECT NAME POINT | rollback PROJECT NAME POINT [--yes-data-loss] | restore prod [NAME [ARCHIVE]] [--plan]")?;
     let action = &args[0];
     let project = &args[1];
     require(
@@ -1422,39 +1387,17 @@ fn run() -> Result<()> {
         .plan
         .print();
     }
-    let approval_token = approval.as_ref().map(|args| args[1].as_str());
     if !locked {
-        let approved = if action == "rotate" {
-            let (spec, kind, _) = image_spec(&config, project, &args[3])?;
-            let old = instance(project, &args[2], &spec)?;
-            require(
-                old["status"] == "Running" && old["config"]["user.service.kind"] == kind,
-                "rotation requires a running instance of the same service kind",
-            )?;
-            let source = BackupSource::read(&old)?;
-            validate_previous_image(
-                &config,
-                project,
-                &args[2],
-                &source.image,
-                &kind,
-                &source.revision,
-            )?;
-            let plan = resource_plan(project, &args[2], &args[3], &spec, &old)?;
-            confirm_resources(&plan, yes_resources)?;
-            Some(plan)
-        } else {
-            None
-        };
         let mut lock = cmd("incus-backup");
         lock.arg("with-lock");
         let mut expected = None;
+        let mut approved = None;
         if action == "rotate" || action == "rollback" {
             let op = operation(&config, project, &args[2], action, &args[3])?;
-            op.plan.approve(approval_token)?;
+            op.plan.check()?;
+            confirm_operation(&op.plan, yes_option.is_some())?;
+            approved = Some(op.plan.token()?);
             if project == "prod" {
-                // Validate before invoking the credential-bearing backup unit. The
-                // existing unit owns its credentials and verifies uploaded Borg data.
                 expected = Some(op.plan.source);
                 let since = stamp()?.to_string();
                 execute(cmd("systemctl").args([
@@ -1469,15 +1412,10 @@ fn run() -> Result<()> {
             lock.arg("--backup-source")
                 .arg(serde_json::to_string(&source)?);
         }
-        if let Some(plan) = approved {
-            lock.arg("--resource-plan")
-                .arg(serde_json::to_string(&plan)?);
+        if let Some(token) = approved {
+            lock.arg("--approval").arg(token);
         }
-        lock.args(args);
-        if let Some(approval) = approval {
-            lock.args(approval);
-        }
-        return execute(&mut lock);
+        return execute(lock.args(args));
     }
     let parent = fs::read_link(format!("/proc/{}/exe", unsafe { libc::getppid() }))?;
     require(
@@ -1494,9 +1432,8 @@ fn run() -> Result<()> {
             action,
             &args[3],
             Approvals {
-                token: approval_token,
+                token: approval.as_deref(),
                 backup_source: backup_source.as_ref(),
-                resources: approved.as_ref(),
             },
         ),
         _ => unreachable!(),
@@ -1521,6 +1458,102 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn terminal_confirmation_defaults_to_no_and_accepts_only_yes() {
+        use std::io::Read;
+        use std::os::fd::{AsRawFd, FromRawFd};
+        if let Ok(marker) = std::env::var("SERVICE_DEPLOY_CONFIRM_TEST") {
+            let action = std::env::var("SERVICE_DEPLOY_CONFIRM_ACTION").unwrap();
+            if confirm_changes(
+                "Storage changes; capacity available; DATA-LOSS WARNING\n",
+                &action,
+                false,
+            )
+            .is_ok()
+            {
+                fs::write(marker, "approved").unwrap();
+            }
+            return;
+        }
+        let work = Temp(std::env::temp_dir().join(format!(
+            "confirmation-test-{}-{}",
+            std::process::id(),
+            stamp().unwrap()
+        )));
+        fs::create_dir(&work.0).unwrap();
+        for action in ["rotate", "rollback"] {
+            for answer in ["", "n", "no", "sure", "Y", "yes"] {
+                let marker = work.0.join("approved");
+                let (mut master, mut slave) = (-1, -1);
+                assert_eq!(
+                    unsafe {
+                        libc::openpty(
+                            &mut master,
+                            &mut slave,
+                            std::ptr::null_mut(),
+                            std::ptr::null(),
+                            std::ptr::null(),
+                        )
+                    },
+                    0
+                );
+                let mut terminal = unsafe { File::from_raw_fd(master) };
+                let slave = unsafe { File::from_raw_fd(slave) };
+                let mut child = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "tests::terminal_confirmation_defaults_to_no_and_accepts_only_yes",
+                        "--nocapture",
+                    ])
+                    .env("SERVICE_DEPLOY_CONFIRM_TEST", &marker)
+                    .env("SERVICE_DEPLOY_CONFIRM_ACTION", action)
+                    .stdin(slave.try_clone().unwrap())
+                    .stdout(slave.try_clone().unwrap())
+                    .stderr(slave)
+                    .spawn()
+                    .unwrap();
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                let mut output = String::new();
+                while !output.contains("[y/N]") && std::time::Instant::now() < deadline {
+                    let mut poll = libc::pollfd {
+                        fd: terminal.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    if unsafe { libc::poll(&mut poll, 1, 100) } > 0 {
+                        let mut buffer = [0; 1024];
+                        match terminal.read(&mut buffer) {
+                            Ok(n) if n > 0 => {
+                                output.push_str(&String::from_utf8_lossy(&buffer[..n]))
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+                if !output.contains("[y/N]") {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("missing confirmation prompt: {output}");
+                }
+                assert!(
+                    output.contains("capacity available") && output.contains("DATA-LOSS WARNING"),
+                    "{output}"
+                );
+                assert!(output.contains(&format!("and {action}?")), "{output}");
+                writeln!(terminal, "{answer}").unwrap();
+                assert!(child.wait().unwrap().success());
+                assert_eq!(
+                    marker.exists(),
+                    matches!(answer, "Y" | "yes"),
+                    "answer {answer:?}"
+                );
+                if marker.exists() {
+                    fs::remove_file(&marker).unwrap();
+                }
+            }
+        }
+    }
+
     #[test]
     fn image_aliases_are_local_and_allow_timestamp_names() {
         for alias in [

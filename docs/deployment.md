@@ -150,17 +150,19 @@ marker; backups and further lifecycle work remain blocked. A backup failure befo
 the lifecycle starts leaves the root unchanged; any pending backup journal must
 be reconciled before retrying.
 
-Before backup, rotation compares CPU, RAM and root quota against the target image revision's `deployment.nix`. A mismatch prints
+Before backup, rotation compares CPU, RAM, root quota and persistence placement/quotas
+against the target image revision's `deployment.nix`. A mismatch prints
 current and requested values and asks `Apply these changes and rotate? [y/N]`.
 Only `y` or `yes` approves; declining aborts before backup or shutdown. Without a
 terminal, a mismatch fails unless the operator explicitly supplies
-`--yes-resources` after the image reference. This flag approves resource changes only;
+`--yes-resources` after the image reference. This flag approves the displayed
+resource and storage changes;
 it never bypasses backup, identity, topology or storage checks.
 
 CPU counts and RAM limits can increase or decrease while the guest is stopped.
 Root quotas can only grow; shrinking, missing/unlimited root quotas and CPU
 pinning require separate operator work. Persistence quotas and placement use the
-storage plan below. The `fast` pool must cover requested root quota growth;
+storage approval described below. The `fast` pool must cover requested root quota growth;
 this is a point-in-time capacity check, not a reservation of future usage. Keep
 headroom for snapshots, rebuilds and other services.
 
@@ -203,18 +205,20 @@ The guest must guard both mounts when both are declared. Canonical active volume
 names are always `NAME-persist` and `NAME-persist-data`. Production volumes are
 independent filesystem volumes, never dependent on instance deletion.
 
-Build and import the revision containing the new placement/quota, then review:
+Build and import the revision containing the new placement/quota, then rotate:
 
 ```sh
-sudo service-deploy plan prod NAME NEW_IMAGE_FINGERPRINT
-sudo service-deploy rotate prod NAME NEW_IMAGE_FINGERPRINT --approve-storage PLAN_APPROVAL
-# Add --yes-resources last only when also approving CPU/RAM/root changes.
+sudo service-deploy rotate prod NAME NEW_IMAGE_FINGERPRINT
 ```
 
-The plan prints current/desired pools and quotas, per-pool total/used/available
-bytes, estimated transfer space plus 64 MiB free headroom per pool, and an
-approval token tied to the instance/root and storage layout. Changed plans
-require new approval. Capacity is rechecked under the shared lifecycle lock.
+Before asking one yes/no question, `rotate` prints current/desired pools and
+quotas, CPU/RAM/root changes, per-pool total/used/available bytes, and estimated
+transfer space plus 64 MiB free headroom per pool. No separate planning command
+or copied approval token is required. Declining exits before backup or mutation.
+Approval is bound internally to the reviewed instance/root, resources and volume
+layout; drift requires rerunning the command and approving the updated changes.
+Capacity is rechecked under the shared lifecycle lock. `plan` remains optional
+read-only JSON inspection.
 Cross-pool estimates use uncompressed logical allocation including snapshots;
 they are estimates, not reservations against concurrent unrelated writes.
 Creating empty filesystem volumes, in-place quota changes, and same-pool ZFS
@@ -237,13 +241,16 @@ use `NAME-ROLE-restore-OPERATION_ID`; failures preserve them for inspection.
 ## Explicit paired rollback
 
 After resolving any failed lifecycle operation by its exact ID, select a complete
-pre-upgrade recovery point and review both the data-loss window and retained
-root/layout:
+pre-upgrade recovery point. `rollback` displays its root/layout, capacity,
+retained volume names and data-loss warning, then asks yes/no in the same command:
 
 ```sh
-sudo service-deploy plan-rollback prod NAME PRE_UPGRADE_POINT
-sudo service-deploy rollback prod NAME PRE_UPGRADE_POINT --approve-data-loss PLAN_APPROVAL
+sudo service-deploy rollback prod NAME PRE_UPGRADE_POINT
 ```
+
+No separate plan or approval token is required. Declining exits before backup
+or mutation. Rollback always requires approval, including when pools and quotas
+are unchanged; `--yes-data-loss` explicitly approves noninteractive rollback.
 
 Rollback requires matching recovery metadata on **every** owned volume, the
 retained source image/revision, and a fresh verified production backup before

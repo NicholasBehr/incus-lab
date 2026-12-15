@@ -82,23 +82,12 @@ def main():
     def query(path):
         return json.loads(run(incus_binary, "--force-local", "query", f"/1.0/{path}?project={project}"))
 
-    def storage_approval():
-        plan = json.loads(run(executable, "plan", project, name, image, env=env))
-        return ["--approve-storage", plan["approval"]] if plan["plan"]["from"] != plan["plan"]["to"] else []
-
     def rotate(*flags, good=True):
-        inspection = subprocess.run([str(executable), "plan", project, name, image],
-                                    env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if inspection.returncode:
-            assert not good, inspection.stdout
-            return inspection.stdout
-        plan = json.loads(inspection.stdout)
-        approval = ["--approve-storage", plan["approval"]] if plan["plan"]["from"] != plan["plan"]["to"] else []
-        return run(executable, "rotate", project, name, image, *approval, *flags, env=env, good=good)
+        return run(executable, "rotate", project, name, image, *flags, env=env, good=good)
 
     def terminal(answer):
         master, slave = pty.openpty()
-        child = subprocess.Popen([str(executable), "rotate", project, name, image, *storage_approval()],
+        child = subprocess.Popen([str(executable), "rotate", project, name, image],
                                  stdin=slave, stdout=slave, stderr=slave, env=env)
         os.close(slave)
         output = b""
@@ -172,9 +161,9 @@ def main():
               "echo original >/persist/retained; echo documents >/persist-data/retained; touch /root/root-only")
         before = query(f"instances/{name}")
         output = rotate(good=False)
-        assert "needs a terminal" in output, output
+        assert "need a terminal" in output, output
         code, output = terminal("no")
-        assert code != 0 and "rotation declined" in output
+        assert code != 0 and "operation declined" in output
         assert not marker.exists()
         assert not list(Path("/var/lib/incus-backup/journals").glob(f"*{name}*.json"))
         assert query(f"instances/{name}")["status"] == "Running"
@@ -202,7 +191,7 @@ def main():
         ''')
         (work / "drift").touch()
         output = rotate("--yes-resources", good=False)
-        assert "current plan's approval token" in output, output
+        assert "approved deployment plan or instance identity changed" in output, output
         assert query(f"instances/{name}")["status"] == "Running"
         record = resolve()
         assert "resource_changes" not in record

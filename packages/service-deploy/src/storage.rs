@@ -163,6 +163,13 @@ struct Capacity {
     required_free_bytes: u64,
 }
 
+fn display_bytes(value: u64) -> String {
+    format!(
+        "{:.2} GiB ({value} bytes)",
+        value as f64 / (1u64 << 30) as f64
+    )
+}
+
 fn capacity(project: &str, required: BTreeMap<String, u64>) -> Result<BTreeMap<String, Capacity>> {
     required
         .into_iter()
@@ -351,6 +358,66 @@ impl StoragePlan {
         self.from != self.to
     }
 
+    pub fn confirmation_summary(&self) -> Result<String> {
+        self.summary_with_capacity(&self.capacity()?)
+    }
+
+    fn summary_with_capacity(&self, capacity: &BTreeMap<String, Capacity>) -> Result<String> {
+        let mut summary = format!(
+            "Deployment changes for {}/{}:\n",
+            self.project, self.instance
+        );
+        if self.operation == "rollback" {
+            summary.push_str(&format!(
+                "  Recovery point: {}\n  Root image: {} -> {}\n  DATA-LOSS WARNING: active data will revert to this recovery point. Newer writes remain in retained volumes and require explicit recovery.\n",
+                self.recovery_point.as_deref().ok_or("rollback recovery point missing")?,
+                self.source.image, self.target_image,
+            ));
+        }
+        if let Some(resources) = &self.resources {
+            for change in &resources.changes {
+                summary.push_str(&format!(
+                    "  {}: {} -> {}\n",
+                    change.resource,
+                    if change.before.is_empty() {
+                        "unlimited"
+                    } else {
+                        &change.before
+                    },
+                    change.after
+                ));
+            }
+        }
+        for (role, to) in &self.to {
+            let from = &self.from[role];
+            if from != to || self.operation == "rollback" {
+                summary.push_str(&format!(
+                    "  /{role}: {} / {} -> {} / {}\n",
+                    from.pool,
+                    display_bytes(bytes(&from.size)?),
+                    to.pool,
+                    display_bytes(bytes(&to.size)?)
+                ));
+                if self.operation == "rollback" || from.pool != to.pool {
+                    summary.push_str(&format!("    Keep current volume as {}-{role}-retained-OPERATION_ID until verification and explicit cleanup.\n", self.instance));
+                } else {
+                    summary.push_str("    Resize quota in place; no duplicate volume.\n");
+                }
+            }
+        }
+        summary.push_str("Pool capacity (estimates; rechecked under the lifecycle lock):\n");
+        for (pool, space) in capacity {
+            summary.push_str(&format!(
+                "  {pool}: available {}; total {}; used {}; required free {}\n",
+                display_bytes(space.available_bytes),
+                display_bytes(space.total_bytes),
+                display_bytes(space.used_bytes),
+                display_bytes(space.required_free_bytes)
+            ));
+        }
+        Ok(summary)
+    }
+
     pub fn token(&self) -> Result<String> {
         let mut child = cmd("sha256sum")
             .stdin(Stdio::piped())
@@ -373,14 +440,16 @@ impl StoragePlan {
     }
 
     pub fn approve(&self, approval: Option<&str>) -> Result<()> {
-        if self.changed() || self.operation == "rollback" {
-            require(approval.is_some_and(|token| self.token().is_ok_and(|expected| expected == token)), "storage/data change requires the current plan's approval token; run plan or plan-rollback and review it first")?;
-        } else {
-            require(
-                approval.is_none(),
-                "approval supplied for an unchanged storage plan",
-            )?;
-        }
+        self.verify_approval(approval)?;
+        self.check()
+    }
+
+    fn verify_approval(&self, approval: Option<&str>) -> Result<()> {
+        require(approval.is_some_and(|token| self.token().is_ok_and(|expected| expected == token)), "approved deployment plan or instance identity changed; inspect and retry the operation")?;
+        Ok(())
+    }
+
+    pub fn check(&self) -> Result<()> {
         check_capacity(self.capacity()?)?;
         if self.operation != "rollback" {
             for (role, to) in &self.to {
@@ -423,7 +492,7 @@ impl StoragePlan {
         println!(
             "{}",
             serde_json::to_string_pretty(
-                &json!({"plan": self, "actions": actions, "capacity": self.capacity()?, "capacity_note": "Bytes; cross-pool copies budget logical data including snapshots, plus 64 MiB free headroom per pool. Same-pool rollback uses ZFS clones; quota changes happen in place. Quotas do not reserve space. Rechecked under the lifecycle lock; concurrent writes can change usage.", "approval": self.token()?})
+                &json!({"plan": self, "actions": actions, "capacity": self.capacity()?, "capacity_note": "Bytes; cross-pool copies budget logical data including snapshots, plus 64 MiB free headroom per pool. Same-pool rollback uses ZFS clones; quota changes happen in place. Quotas do not reserve space. Rechecked under the lifecycle lock; concurrent writes can change usage."})
             )?
         );
         Ok(())
@@ -818,11 +887,63 @@ mod tests {
         }
         let mut changed = plan();
         changed.to.get_mut("persist-data").unwrap().size = "3TB".into();
-        assert!(changed.approve(None).is_err());
-        assert!(changed.approve(Some(&token)).is_err());
+        assert!(changed.verify_approval(None).is_err());
+        assert!(changed.verify_approval(Some(&token)).is_err());
         let mut rollback = plan();
         rollback.operation = "rollback".into();
-        assert!(rollback.approve(None).is_err());
-        assert!(original.approve(Some(&token)).is_err());
+        assert!(rollback.verify_approval(None).is_err());
+        assert!(original.verify_approval(Some(&token)).is_ok());
+    }
+
+    #[test]
+    fn confirmation_lists_changes_capacity_and_retention_before_approval() {
+        let mut plan = plan();
+        plan.to.get_mut("persist").unwrap().size = "64GiB".into();
+        plan.to.get_mut("persist-data").unwrap().pool = "bulk".into();
+        let capacity = BTreeMap::from([(
+            "bulk".into(),
+            Capacity {
+                total_bytes: 1000,
+                used_bytes: 300,
+                available_bytes: 700,
+                required_free_bytes: 400,
+            },
+        )]);
+        let summary = plan.summary_with_capacity(&capacity).unwrap();
+        for expected in [
+            "/persist:",
+            "/persist-data:",
+            "-> bulk",
+            "Resize quota in place; no duplicate volume",
+            "demo-persist-data-retained-OPERATION_ID",
+            "700 bytes",
+            "1000 bytes",
+            "300 bytes",
+            "400 bytes",
+        ] {
+            assert!(summary.contains(expected), "{summary}");
+        }
+        assert!(!summary.contains("demo-persist-retained-"));
+        assert!(!summary.contains("DATA-LOSS WARNING"));
+    }
+
+    #[test]
+    fn rollback_confirmation_warns_even_when_storage_layout_is_unchanged() {
+        let mut plan = plan();
+        plan.operation = "rollback".into();
+        plan.recovery_point = Some("pre-upgrade-123".into());
+        assert!(!plan.changed());
+        let summary = plan.summary_with_capacity(&BTreeMap::new()).unwrap();
+        for expected in [
+            "pre-upgrade-123",
+            &plan.source.image,
+            &plan.target_image,
+            "DATA-LOSS WARNING",
+            "Newer writes remain in retained volumes",
+            "/persist:",
+            "/persist-data:",
+        ] {
+            assert!(summary.contains(expected), "{summary}");
+        }
     }
 }
