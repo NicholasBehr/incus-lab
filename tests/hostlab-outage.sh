@@ -7,12 +7,12 @@ incus list --project prod --format json | jq -S '[.[] | {name,status}] | sort_by
 find "$root" -name state.json | sort >"$work/journals"
 cleanup() {
   incus start borg-server --project test || true
-  systemctl reset-failed incus-backup.service
+  systemctl reset-failed backup-guests.service
   rm -rf "$work"
 }
 trap cleanup EXIT
 incus stop borg-server --project test --timeout 30
-if systemctl start incus-backup.service; then echo 'backup accepted unavailable repository' >&2; exit 1; fi
+if systemctl start backup-guests.service; then echo 'backup accepted unavailable repository' >&2; exit 1; fi
 incus list --project prod --format json | jq -S '[.[] | {name,status}] | sort_by(.name)' >"$work/after"
 cmp "$work/before" "$work/after"
 find "$root" -name state.json | sort >"$work/after-journals"

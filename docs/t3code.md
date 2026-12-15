@@ -32,7 +32,7 @@ their selected mode. Policy changes take effect when the replacement image boots
 New deployments allocate a 64 GiB replaceable root for the Nix store and build
 scratch space, plus a 32 GiB independent persistence volume for workspaces and
 service state. These are storage limits, not space preallocated to files. Existing
-instances receive the target revision's allocations through `service-deploy rotate`
+instances receive the target revision's allocations through `deploy-guest rotate`
 after explicit confirmation of any mismatch, a verified backup and capacity checks.
 Storage only grows; see [resource reconciliation](deployment.md#rotate-the-root).
 
@@ -61,7 +61,7 @@ After root replacement, check both `gh auth status --hostname github.com` and
 `git config --show-origin --get-all credential.https://github.com.helper` as
 the `t3code` account; a successful GitHub login alone does not verify Git pushes.
 
-T3 listens on `127.0.0.1:3773`. The root-owned `t3code-serve` unit configures
+T3 listens on `127.0.0.1:3773`. The root-owned `service-tailscale-serve` unit configures
 Tailscale HTTPS on port 443, with retries after network startup. The guest uses
 `tag:t3`, Tailscale DNS and no SSH. T3 cannot access the raw `/persist` tree,
 Tailscale state or its control socket. It can write only the declared state and
@@ -77,20 +77,28 @@ bind must succeed for `t3code.service` to start.
 
 ## Enrollment and health
 
-After [provisioning](deployment.md), open its host-local console (replace `t3-work` with your instance name):
+After [provisioning](deployment.md), select project `prod` in the Incus UI,
+open the instance, and open its **Terminal** as root. Check and enroll its
+credentials, then verify service health:
+
+```sh
+enroll-service list
+enroll-service enroll tailscale
+enroll-service enroll codex
+enroll-service enroll github
+enroll-service enroll incus-test
+enroll-service status
+systemctl show incus-guest-persistence -p Result
+systemctl is-active t3code tailscaled service-tailscale-activate service-tailscale-serve
+curl --fail http://127.0.0.1:3773/
+tailscale serve status
+```
+
+Alternatively, open the same guest shell from the host (replace `t3-work` with
+your instance name):
 
 ```sh
 sudo incus --force-local exec t3-work --project prod -- /run/current-system/sw/bin/bash -l
-service-enroll list
-service-enroll enroll tailscale
-service-enroll enroll codex
-service-enroll enroll github
-service-enroll enroll incus-test
-service-enroll status
-systemctl show incus-guest-persistence -p Result
-systemctl is-active t3code tailscaled t3code-tailscale-resume t3code-serve
-curl --fail http://127.0.0.1:3773/
-tailscale serve status
 ```
 
 Enter tokens only at interactive provider prompts. The Incus enrollment CLI
@@ -100,11 +108,11 @@ production project.
 The Tailscale machine name must match the Incus name. If the tailnet already
 uses that name, Tailscale may assign a numeric suffix; enrollment rejects it.
 Free the intended name in the Tailscale admin console before proceeding. If a
-device identity was revoked, rerun `service-enroll enroll tailscale` from the
+device identity was revoked, rerun `enroll-service enroll tailscale` from the
 host-local guest console and type `replace` only after checking the reported
 mismatch. This logs out the old identity and requests a new interactive login;
 an ordinary offline period does not automatically erase the persisted identity.
-Automatic resume checks that a node key exists and login is not pending before
+Automatic activation checks that a node key exists and login is not pending before
 calling `tailscale up`; a machine-key state file alone is insufficient. This keeps
 its retry loop from replacing an operator's pending enrollment flow.
 Tailscale reachability to the Incus host does not grant host or project authority.

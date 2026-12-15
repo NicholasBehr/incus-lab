@@ -2,7 +2,7 @@
 set -euo pipefail
 [[ -f /etc/incus-backup-synthetic-host-lab ]]
 work=/run/hostlab-borg-interruption
-dropin=/run/systemd/system/incus-backup.service.d/upload-test.conf
+dropin=/run/systemd/system/backup-guests.service.d/upload-test.conf
 [[ ! -e $work && ! -e $dropin ]]
 mkdir -m 700 "$work"
 real_borg=$(command -v borg)
@@ -27,7 +27,7 @@ chmod 700 "$work/borg"
 mkdir -p "$(dirname "$dropin")"
 printf '[Service]\nEnvironment=PATH=%s:/run/current-system/sw/bin:/run/current-system/sw/sbin\n' "$work" >"$dropin"
 systemctl daemon-reload
-systemctl start --no-block incus-backup.service
+systemctl start --no-block backup-guests.service
 for _ in {1..600}; do
   [[ -e $work/upload-started ]] && break
   sleep 0.1
@@ -40,16 +40,16 @@ journal=$(find /var/lib/incus-backup/journals -path '*/prod-hostlab-app-*/state.
 journal=$(find /var/lib/incus-backup/journals -path '*/prod-hostlab-app-*/state.json' -exec sh -c 'test "$(jq -r .phase "$1")" = resumed && printf "%s\n" "$1"' sh {} \;)
 [[ -n $journal && $(printf '%s\n' "$journal" | wc -l) == 1 ]]
 point=$(jq -r .recovery_point "$journal")
-systemctl kill --kill-whom=all --signal=SIGKILL incus-backup.service
+systemctl kill --kill-whom=all --signal=SIGKILL backup-guests.service
 for _ in {1..100}; do
-  [[ $(systemctl show incus-backup.service -p ActiveState --value) != deactivating ]] && break
+  [[ $(systemctl show backup-guests.service -p ActiveState --value) != deactivating ]] && break
   sleep 0.1
 done
 [[ $(jq -r .phase "$journal") == resumed ]]
 [[ $(incus list --project prod --format json | jq -r '.[] | select(.name == "hostlab-app") | .status') == Running ]]
 cleanup
-systemctl reset-failed incus-backup.service
-systemctl start incus-backup.service
+systemctl reset-failed backup-guests.service
+systemctl start backup-guests.service
 [[ $(jq -r .phase "$journal") == cleaned && $(jq -r .recovery_point "$journal") == "$point" ]]
 incus exec hostlab-app --project prod -- rm /persist-data/upload-test
 printf 'killed in-flight upload replayed the same recovery point and cleaned snapshots; service stayed running\n'

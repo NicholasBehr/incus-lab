@@ -86,7 +86,7 @@ pools are available and healthy; investigate device or pool errors separately.
 After boot, log in locally as `admin`:
 
 ```sh
-sudo service-enroll enroll tailscale
+sudo enroll-service enroll tailscale
 ```
 
 Follow the authorization URL for the declared `tag:incus-host`, approve the node if
@@ -96,7 +96,7 @@ without a collision suffix. Its identity survives reboots in persistent state.
 Enable MagicDNS and HTTPS certificates in the tailnet, then:
 
 ```sh
-sudo systemctl restart incus-tailscale.service
+sudo systemctl restart service-tailscale-activate.service service-tailscale-serve.service
 sudo journalctl -u incus-tailscale.service
 tailscale serve status
 ```

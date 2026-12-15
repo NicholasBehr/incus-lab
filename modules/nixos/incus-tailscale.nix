@@ -3,20 +3,22 @@
 {
   # TLS terminates in Incus; Serve only transports the original TCP stream.
   virtualisation.incus.preseed.config."core.https_address" = "127.0.0.1:8443";
-  networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 443 ];
+  services.serviceTailscale = {
+    tcpForwards."443" = "tcp://127.0.0.1:8443";
+    upstreamServices = [ "incus-tailscale.service" ];
+  };
 
   systemd.services.incus-tailscale = {
-    description = "Install Tailscale HTTPS certificate in Incus and configure TCP forwarding";
+    description = "Install and renew the Tailscale HTTPS certificate in Incus";
     wants = [ "network-online.target" ];
     requires = [
-      "tailscaled.service"
+      "service-tailscale-activate.service"
       "incus.service"
       "incus-preseed.service"
     ];
     after = [
       "network-online.target"
-      "tailscaled.service"
-      "tailscaled-set.service"
+      "service-tailscale-activate.service"
       "incus-preseed.service"
     ];
     path = [
@@ -29,6 +31,9 @@
     enableStrictShellChecks = true;
     script = builtins.readFile ./scripts/incus-tailscale.sh;
     serviceConfig = {
+      ExecStartPre = "${
+        pkgs.callPackage ../../packages/enroll-service/package.nix { }
+      }/bin/enroll-service status tailscale";
       Type = "oneshot";
       RuntimeDirectory = "incus-tailscale";
       RuntimeDirectoryMode = "0700";

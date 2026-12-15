@@ -32,7 +32,7 @@ Before checking, format Nix files and Rust code:
 
 ```sh
 nix fmt "path:$PWD"
-cargo fmt --manifest-path packages/service-deploy/Cargo.toml
+cargo fmt --manifest-path packages/deploy-guest/Cargo.toml
 ```
 
 For a fast focused check of T3 guest assertions and the Rust deploy CLI, run:
@@ -41,7 +41,7 @@ For a fast focused check of T3 guest assertions and the Rust deploy CLI, run:
 nix build \
   "path:$PWD#checks.x86_64-linux.formatting" \
   "path:$PWD#checks.x86_64-linux.rust-formatting" \
-  "path:$PWD#checks.x86_64-linux.service-deploy-clippy" \
+  "path:$PWD#checks.x86_64-linux.deploy-guest-clippy" \
   "path:$PWD#checks.x86_64-linux.t3code-guest" \
   --no-link --print-build-logs
 ```

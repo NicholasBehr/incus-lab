@@ -7,7 +7,6 @@
   ...
 }:
 let
-  enrollment = pkgs.callPackage ../../packages/service-enroll/package.nix { };
   app = config.services.paperless.package;
   appServices = [
     "paperless-scheduler"
@@ -25,7 +24,7 @@ in
     (modulesPath + "/virtualisation/lxc-container.nix")
     (modulesPath + "/virtualisation/lxc-image-metadata.nix")
     ../../modules/nixos/guest-persistence.nix
-    ../../modules/nixos/service-enrollment.nix
+    ../../modules/nixos/service-tailscale.nix
   ];
   boot.isContainer = true;
   # Service roots are promoted as pinned artifacts, rather than rebuilt from a
@@ -61,36 +60,20 @@ in
     secondary = true;
     guardedServices = stateServices ++ [
       "paperless-state"
-      "tailscaled"
-      "paperless-tailscale-resume"
-      "paperless-serve"
     ];
+  };
+  services.serviceTailscale = {
+    enable = true;
+    tag = "tag:app";
+    stateDirectory = "/persist/tailscale";
+    serve."/" = "http://127.0.0.1:8000";
+    upstreamServices = [ "paperless-web.service" ];
   };
   services.serviceEnrollment = {
     enable = true;
     project = null;
     service = null;
     instanceType = "container";
-    credentials.tailscale = {
-      kind = "tailscale";
-      binary = "${pkgs.tailscale}/bin/tailscale";
-      stateDir = "/persist/tailscale";
-      uid = 0;
-      gid = 0;
-      home = "/root";
-      tag = "tag:app";
-    };
-  };
-  services.tailscale = {
-    enable = true;
-    openFirewall = true;
-    useRoutingFeatures = "none";
-    disableTaildrop = true;
-    extraDaemonFlags = [ "--state=/persist/tailscale/tailscaled.state" ];
-    extraSetFlags = [
-      "--ssh=false"
-      "--accept-routes=false"
-    ];
   };
 
   services.paperless = {
@@ -179,7 +162,11 @@ in
       serviceConfig.EnvironmentFile = lib.mkAfter [ "-/run/paperless-url.env" ];
     }))
     {
-      tailscaled.preStart = "${pkgs.coreutils}/bin/install -d -m 0700 /persist/tailscale";
+      service-tailscale-serve.preStart = ''
+        fqdn=$(${config.services.tailscale.package}/bin/tailscale status --json | ${pkgs.jq}/bin/jq -er '.Self.DNSName | rtrimstr(".") | select(length > 0)')
+        printf 'PAPERLESS_URL=https://%s\nPAPERLESS_ALLOWED_HOSTS=%s,localhost,127.0.0.1\nPAPERLESS_CSRF_TRUSTED_ORIGINS=https://%s\n' "$fqdn" "$fqdn" "$fqdn" > /run/paperless-url.env
+        ${pkgs.systemd}/bin/systemctl restart paperless-web.service
+      '';
       tika.environment.JAVA_TOOL_OPTIONS = "-Xmx512m";
       paperless-state = {
         description = "Prepare guarded Paperless state and signing secret";
@@ -236,49 +223,6 @@ in
       gotenberg.serviceConfig = {
         Restart = "on-failure";
         RestartSec = "5s";
-      };
-      paperless-tailscale-resume = {
-        wantedBy = [ "multi-user.target" ];
-        requires = [ "tailscaled.service" ];
-        after = [ "tailscaled.service" ];
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          ExecStartPre = "${pkgs.coreutils}/bin/test -s /persist/tailscale/tailscaled.state";
-          ExecStart = "${enrollment}/bin/service-enroll resume tailscale";
-          Restart = "on-failure";
-          RestartSec = "30s";
-        };
-      };
-      paperless-serve = {
-        wantedBy = [ "multi-user.target" ];
-        requires = [
-          "tailscaled.service"
-          "paperless-tailscale-resume.service"
-        ];
-        wants = [ "paperless-web.service" ];
-        after = [
-          "tailscaled.service"
-          "paperless-tailscale-resume.service"
-        ];
-        path = [
-          pkgs.tailscale
-          pkgs.jq
-          pkgs.coreutils
-        ];
-        script = ''
-          fqdn=$(tailscale status --json | jq -er '.Self.DNSName | rtrimstr(".") | select(length > 0)')
-          # Derive the canonical URL from this guest's enrolled identity.
-          printf 'PAPERLESS_URL=https://%s\nPAPERLESS_ALLOWED_HOSTS=%s,localhost,127.0.0.1\nPAPERLESS_CSRF_TRUSTED_ORIGINS=https://%s\n' "$fqdn" "$fqdn" "$fqdn" > /run/paperless-url.env
-          ${pkgs.systemd}/bin/systemctl restart paperless-web.service
-          tailscale serve --bg --https=443 http://127.0.0.1:8000
-        '';
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          Restart = "on-failure";
-          RestartSec = "30s";
-        };
       };
     }
   ];

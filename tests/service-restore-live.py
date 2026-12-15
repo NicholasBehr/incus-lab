@@ -28,13 +28,13 @@ def run(*args, good=True, **kwargs):
 
 def main():
     assert Path('/etc/incus-backup-synthetic-host-lab').is_file()
-    assert run('hostname', '-s').strip() == 'incus-backup-lab'
+    assert run('hostname', '-s').strip() == 'backup-guests-lab'
     package, container, vm, probe = map(Path, sys.argv[1:])
-    executable = package / 'bin/.service-deploy-wrapped'
-    wrapper = (package / 'bin/service-deploy').read_text()
+    executable = package / 'bin/.deploy-guest-wrapped'
+    wrapper = (package / 'bin/deploy-guest').read_text()
     os.environ['PATH'] = re.search(r"export PATH='([^']+)'", wrapper)[1] + ':' + os.environ['PATH']
     assert executable.is_file()
-    config = Path('/etc/service-deployment.json')
+    config = Path('/etc/deploy-guest.json')
     marker = Path('/var/lib/incus-backup/journals/.lifecycle')
     assert not config.exists() and not marker.exists()
     work = Path(tempfile.mkdtemp(prefix='service-restore-live-', dir='/var/tmp'))
@@ -48,7 +48,7 @@ def main():
         definition.parent.mkdir(parents=True)
         definition.write_text('''{
           schema = 1; instance_type = "%s"; profile = "default";
-          root_size = "4GiB"; persist_size = "512MiB"; persist_data_size = "512MiB";
+          root_size = "4GiB"; volumes = { persist = { pool = "fast"; size = "512MiB"; }; persist-data = { pool = "fast"; size = "512MiB"; }; };
           nesting = false; cpu = "1"; memory = "512MiB";
           health = [ [ "/bin/sh" "-ec" "test -f /persist/.incus-service-volume && test -f /persist-data/.incus-service-volume && test -s /persist/identity" ] ];
         }''' % instance_type)
@@ -67,11 +67,11 @@ def main():
     # A new format gets a fresh synthetic repository; do not mix historical captures.
     run('borg', 'init', '--encryption=repokey')
     for fixture in ['hostlab-restore-container', 'hostlab-restore-virtual-machine']:
-        dropin = Path(f'/run/systemd/system/incus-backup-service@{fixture}.service.d/restore-repository.conf')
+        dropin = Path(f'/run/systemd/system/backup-guests-service@{fixture}.service.d/restore-repository.conf')
         dropin.parent.mkdir(parents=True, exist_ok=True)
         dropin.write_text('[Service]\nEnvironment="BORG_REPO=' + os.environ['BORG_REPO'] + '"\n')
     run('systemctl', 'daemon-reload')
-    incus_binary, backup_binary = shutil.which('incus'), shutil.which('incus-backup')
+    incus_binary, backup_binary = shutil.which('incus'), shutil.which('backup-guests')
     assert incus_binary and backup_binary
 
     def incus(*args, **kwargs):
@@ -106,15 +106,14 @@ def main():
                 if not data:
                     break
                 output += data
-                for prompt in [b'Select service: ', b'Select backup: ']:
+                for prompt in [b'Select service: ', b'Select recovery point: ']:
                     if prompt in output and prompt not in sent:
                         os.write(master, b'1\n')
                         sent.add(prompt)
-                if b"to confirm: " in output and 'confirmation' not in sent:
-                    phrase = re.search(rb"Type '([^']+)' to confirm:", output)[1]
+                if b"[y/N]" in output and 'confirmation' not in sent:
                     if before_confirm:
                         before_confirm()
-                    os.write(master, phrase + b'\n' if answer else b'cancel\n')
+                    os.write(master, b'yes\n' if answer else b'no\n')
                     sent.add('confirmation')
             if child.poll() is not None and not ready:
                 break
@@ -188,21 +187,21 @@ def main():
         guest('setfacl', '-m', 'u:1235:r', '/persist/metadata')
         original_acl = guest('getfacl', '-np', '/persist/metadata')
         before_map = query(f'instances/{name}')['config'].get('volatile.idmap.current')
-        run('systemctl', 'start', f'incus-backup-service@{name}.service')
-        points = [p for p in json.loads(run(backup_binary, 'catalog')) if p['manifest']['instance'] == name and p['manifest']['recovery_metadata']['configuration_revision'] == revision]
+        run('systemctl', 'start', f'backup-guests-service@{name}.service')
+        points = [p for p in json.loads(run(backup_binary, 'history', '--json')) if p['manifest']['instance'] == name and p['manifest']['recovery_metadata']['configuration_revision'] == revision]
         assert len(points) == 1 and points[0]['image_retained']
         assert points[0]['manifest']['schema_version'] == 2
         assert points[0]['manifest']['recovery_metadata']['image_archive'].endswith(image)
         archive = points[0]['archive']
         assert len(incus('image', 'list', '--format', 'json')) > 0
-        args = ['restore', 'prod', name, archive]
+        args = ['recover', 'prod', name, archive]
         output = run(executable, *args, '--plan')
         assert 'local Incus image' in output and revision in output
-        code, output = terminal(['restore', 'prod', name, '--plan'])
+        code, output = terminal(['recover', 'prod', name, '--plan'])
         assert code == 0 and archive in output
-        assert 'terminal confirmation' in run(executable, *args, good=False)
+        assert 'terminal' in run(executable, *args, good=False)
         code, output = terminal(args, answer=False)
-        assert code != 0 and 'cancelled' in output and not marker.exists()
+        assert code != 0 and 'declined' in output and not marker.exists()
         # Incompatible schema changes and recent writes must remain in the retained original.
         guest('sqlite3', '/persist-data/records.sqlite', 'ALTER TABLE records RENAME COLUMN value TO migrated_value; DELETE FROM records WHERE id=999;')
         guest('sh', '-ec', 'echo post-backup >/persist/recent-write')
@@ -238,11 +237,18 @@ def main():
         assert guest('getfacl', '-np', '/persist/metadata') == original_acl
         guest('sh', '-ec', 'test ! -e /persist/recent-write; test ! -e /root/root-excluded-sentinel')
         print(f'PASS {instance_type}: rollback, exact off-host image, ownership/ACLs, SQLite, mmap, sparse files and fenced retained originals', flush=True)
-        # Delete only this fresh canonical fixture to exercise discovery/restoration after loss.
-        mutate('stop', name, '--timeout', '120')
-        mutate('delete', name)
-        for role, pool in [('persist', 'fast'), ('persist-data', 'bulk')]:
-            mutate('storage', 'volume', 'delete', pool, f'{name}-{role}')
+        # Remove the complete service after its final stopped backup, including
+        # fenced originals and their retained volumes, then reconstruct it.
+        code, output = terminal(['remove', 'prod', name], answer=False)
+        assert code != 0 and 'declined' in output and not marker.exists()
+        code, output = terminal(['remove', 'prod', name])
+        assert code == 0 and not marker.exists(), output
+        assert not any(i['name'] == name or i['name'] == retained[0]['name'] for i in query('instances?recursion=1'))
+        for pool in ('fast','bulk'):
+            assert not any(v['name'].startswith(name+'-') or v['name'].startswith(retained[0]['name']+'-')
+                           for v in query(f'storage-pools/{pool}/volumes/custom?recursion=1'))
+        assert not any(json.loads(p.read_text()).get('service') == name for p in Path('/var/lib/incus-backup/restores').glob('*.json'))
+        print(f'PASS {instance_type}: approved removal cleans canonical and fenced retained resources, preserving Borg recovery', flush=True)
         mutate('image', 'delete', image)
         assert 'new instance' in run(executable, *args, '--plan')
         code, output = terminal(args)
@@ -251,6 +257,39 @@ def main():
         print(f'PASS {instance_type}: recreation after instance, volume and local image loss', flush=True)
         last = (args, name)
 
+    # Inject deletion failure after the final backup/root removal. The durable
+    # inventory must support reviewed cleanup without guessing volume ownership.
+    shims = work / 'removal-bin'
+    shims.mkdir()
+    shim = shims / 'incus'
+    shim.write_text('#!/bin/sh\ncase " $* " in *" storage volume delete "*) exit 86;; esac\nexec '+incus_binary+' "$@"\n')
+    shim.chmod(0o755)
+    original_path = os.environ['PATH']
+    os.environ['PATH'] = str(shims)+':'+original_path
+    code, output = terminal(['remove','prod',last[1]])
+    assert code != 0 and marker.exists(), output
+    record = json.loads(marker.read_text())
+    intent = next(change['change']['before'] for change in record['resource_changes'] if change['change']['resource']=='remove' and change['phase']=='intent')
+    approved = json.loads(intent)
+    assert approved['name'] == last[1] and approved['project']=='prod'
+    assert len(approved['volumes']) == 2
+    assert not any(i['name']==last[1] for i in query('instances?recursion=1'))
+    assert 'lifecycle' in run(backup_binary,'run',last[1],'--yes',good=False)
+    os.environ['PATH'] = original_path
+    # Operator reconciliation takes the same filesystem lock; the durable
+    # lifecycle block stays present until every approved resource is absent.
+    for volume in approved['volumes'].values():
+        run('flock','--exclusive','/var/lib/incus-backup/journals/.lock',incus_binary,
+            '--force-local','--project','prod','storage','volume','delete',volume['pool'],volume['name'])
+    for evidence in approved['evidence']:
+        Path(evidence).unlink()
+    for pool in ('fast','bulk'):
+        assert not any(v['name'].startswith(last[1]+'-') for v in query(f'storage-pools/{pool}/volumes/custom?recursion=1'))
+    resolve()
+    code, output = terminal(last[0])
+    assert code == 0 and not marker.exists(), output
+    print('PASS: interrupted removal retains exact inventory and backup; reviewed cleanup and Borg reconstruction leave no removal resources or lifecycle block',flush=True)
+
     # A failed copy must leave the new guest stopped, retain the old state and
     # block captures through the real durable lifecycle journal. Keep for inspection.
     shims = work / 'bin'
@@ -258,11 +297,16 @@ def main():
     cp = shims / 'cp'
     cp.write_text('#!/bin/sh\nexit 86\n')
     cp.chmod(0o755)
+    # Keep the copy fault ahead of the supervisor package's normal pinned PATH.
+    # Its raw executable still holds the real lifecycle lock and durable marker.
+    supervisor = shims / 'backup-guests'
+    supervisor.write_text('#!/bin/sh\nexec '+str(Path(backup_binary).with_name('.backup-guests-wrapped'))+' "$@"\n')
+    supervisor.chmod(0o755)
     os.environ['PATH'] = f"{shims}:{os.environ['PATH']}"
     code, output = terminal(last[0])
     assert code != 0 and marker.exists()
     assert query(f'instances/{last[1]}')['status'] == 'Stopped'
-    assert 'lifecycle' in run(backup_binary, 'run-service', last[1], good=False)
+    assert 'lifecycle' in run(backup_binary, 'run', '--yes', last[1], good=False)
     print('PASS: failed copy retains stopped destination, fenced original and durable lifecycle block; inspect/discard this synthetic outer VM', flush=True)
 
 

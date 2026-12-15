@@ -39,7 +39,7 @@ For a request to deploy and then remove a disposable test guest, choose an
 available test-project image and an unused task-specific name after inspecting
 the remote. The operator need not supply a production build artifact or name
 unless their request calls for a particular image or guest. Use the remote
-Incus CLI, not the local Incus socket or production `service-deploy` runbook.
+Incus CLI, not the local Incus socket or production `deploy-guest` runbook.
 
 Inspect existing names before creation. You may stop and remove resources
 created for the current task, or resources the user explicitly named for

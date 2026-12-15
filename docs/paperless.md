@@ -60,11 +60,14 @@ CLI provisions and validates both independent volumes on `fast`, initializes the
 markers, then checks all application services and loopback HTTP health. Health does
 not depend on enrolling a Tailscale identity or creating an administrator.
 
-In the operator's host-local guest console:
+In the Incus UI, select project `prod`, open the instance's **Terminal** as root,
+then enroll and check its credentials:
 
 ```sh
-service-enroll enroll tailscale
-systemctl restart paperless-tailscale-resume paperless-serve
+enroll-service list
+enroll-service enroll tailscale
+enroll-service status
+systemctl restart service-tailscale-activate service-tailscale-serve
 paperless-manage createsuperuser
 tailscale serve status
 ```
@@ -81,26 +84,25 @@ units, and never appears in Git, the image, or the Nix store.
 
 ### Enrollment troubleshooting
 
-Automatic resume must only run `tailscale up` for an existing node identity. A
+Automatic activation only runs `tailscale up` for an existing node identity. A
 machine-key state file can exist before enrollment completes; it is not evidence
-of an enrolled node. `service-enroll resume` checks `HaveNodeKey` and the backend
+of an enrolled node. The shared Tailscale activation helper checks `HaveNodeKey` and the backend
 state first and leaves pending interactive login/device approval unchanged.
 
-On an older image whose enrollment link is approved but the terminal keeps
-waiting, the resume retry loop may be replacing the pending login. In the
-operator's guest console, interrupt the waiting command, then run:
+To retry enrollment from the operator's guest console, interrupt the waiting
+command and run:
 
 ```sh
-systemctl stop paperless-tailscale-resume
-service-enroll enroll tailscale
+systemctl stop service-tailscale-activate
+enroll-service enroll tailscale
 # Open and approve the new link; wait for the command to finish successfully.
-systemctl restart paperless-tailscale-resume paperless-serve
-service-enroll status tailscale
+systemctl restart service-tailscale-activate service-tailscale-serve
+enroll-service status tailscale
 tailscale status --json | jq '{BackendState, Health, Self: (.Self | {Online, DNSName, Tags})}'
 ```
 
-Stopping resume does not stop `tailscaled` or remove its persisted identity. If
-enrollment still waits with resume stopped, inspect `tailscaled` logs and the
+Stopping activation leaves `tailscaled` available with its persisted identity. If
+enrollment still waits, inspect `tailscaled` logs and the
 Tailscale admin console for device approval, tag authorization or connectivity
 errors. Do not repeatedly log out or delete the state file to diagnose this.
 
@@ -122,7 +124,7 @@ shared through `lib/package-updates.nix`; Tika's distribution is pinned in
 `guests/paperless/tika.nix`.
 
 Rehearse ingestion and migrations with synthetic data, then rotate through
-`service-deploy rotate` on the operator's host. The fresh verified off-host backup
+`deploy-guest rotate` on the operator's host. The fresh verified off-host backup
 must include **both** owned volumes at one quiesced recovery point. The CLI snapshots
 both volumes with the same pre-upgrade point while the instance is stopped, retains
 the previous root, rebuilds, and checks health. A missing volume, wrong source,
@@ -143,13 +145,13 @@ only after inspection.
 ## Verification
 
 Build `paperless-container-image` and `paperless-container-metadata`; run the
-`paperless-guest`, service-deploy checks and source/workflow checks. Use only the
+`paperless-guest`, deploy-guest checks and source/workflow checks. Use only the
 restricted `lab-test` remote for agent deployments. For application and dependency
 upgrades, rehearse directly in the Incus host's `test` project through `lab-test:`;
 no nested host is needed. Use a task-specific non-ephemeral container with bounded
 CPU, memory and root storage, `user.service.project=test`, and two independent
 test-owned volumes on `fast`. Attach them at `/persist` and `/persist-data`, then
-run `service-enroll initialize` in the guest to initialize the volume markers.
+run `guest-state prepare --initialize` in the guest to initialize the volume markers.
 Do not enroll a production Tailscale identity. Seed synthetic documents on the
 previous release, stop the test guest normally, rebuild its root with the new
 image while retaining both volumes, and run `verify` below. Inspect and remove
@@ -175,7 +177,7 @@ increase the development guest's memory if needed.
 
 For real host lifecycle and backup validation, use
 [the synthetic backup lab](backup-testing.md), with enough `fast`
-pool space for the larger Paperless root. The generic `service-deploy-live.py`
+pool space for the larger Paperless root. The generic `deploy-guest-live.py`
 fixture accepts `guests/paperless/deployment.nix` and checks both volume snapshots
 and retained files, targeted Borg backup, and failed/stale backup refusal.
 

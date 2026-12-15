@@ -49,9 +49,9 @@ cimage=$(incus image list --project prod --format json | jq -r '.[] | select(any
 vimage=$(incus image list --project prod --format json | jq -r '.[] | select(any(.aliases[]; .name == "hostlab-vm")) | .fingerprint')
 cd /root/incus-lab
 bash tests/hostlab-setup.sh "$cimage"
-cargo build --locked --manifest-path packages/incus-backup/Cargo.toml --examples
-runner=$(systemctl show incus-backup.service -p ExecStart --value | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
-capture=/root/incus-lab/packages/incus-backup/target/debug/examples/capture-hostlab
+cargo build --locked --manifest-path packages/backup-guests/Cargo.toml --examples
+runner=$(systemctl show backup-guests.service -p ExecStart --value | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
+capture=/root/incus-lab/packages/backup-guests/target/debug/examples/capture-hostlab
 ```
 
 Setup refuses existing instances or credentials. It creates `hostlab-app` and
@@ -78,9 +78,11 @@ bash tests/hostlab-cleanup.sh
 bash tests/hostlab-crash.sh "$runner" "$capture"
 bash tests/hostlab-backend-failures.sh "$runner"
 bash tests/hostlab-upload-interruption.sh
-bash tests/hostlab-commit-interruption.sh "$capture" packages/incus-backup/target/debug/examples/interrupt-archive-hostlab
+bash tests/hostlab-commit-interruption.sh "$capture" packages/backup-guests/target/debug/examples/interrupt-archive-hostlab
 bash tests/hostlab-full-restore.sh container "$cimage" tests/guest-storage-probe.py
 bash tests/hostlab-full-restore.sh virtual-machine "$vimage" tests/guest-storage-probe.py
+python3 tests/hostlab-backup-removal.py "$runner"
+python3 tests/hostlab-backup-cli.py "$runner"
 bash tests/hostlab-timers.sh
 bash tests/hostlab-reboot.sh prepare "$capture"
 ```
@@ -108,6 +110,14 @@ configuration is restored. Retention integration tests cover similarly named
 historical services and other-host/project exclusion. Append-only SSH tests
 check retained segments and denied repository deletion, not a false assumption
 that logical archive deletion is impossible.
+
+The backup-removal fixture runs after both full-restore rehearsals. It deletes
+the removed VM's historical points and exclusive image using the configured
+append-only key, and tests live-service history removal without stopping the
+guest or disabling future capture. It checks declined/nonterminal/scope refusal,
+approval drift, durable failure evidence and inspected reconciliation. Shared
+images and unrelated histories survive. Committed server segments remain intact
+until a separate full-access compaction; retained archives are verified afterward.
 
 ## Built reference images
 
@@ -145,9 +155,9 @@ the task-owned outer test VM to discard the lab and its synthetic credentials.
 
 ## Interactive restore CLI acceptance
 
-Build `service-deploy` from the same checkout and copy its closure into the
-marked disposable host. Use that package's `incus-backup` for the backup unit and
-`incus-backup-service@` template as well, so new captures include image escrow and
+Build `deploy-guest` from the same checkout and copy its closure into the
+marked disposable host. Use that package's `backup-guests` for the backup unit and
+`backup-guests-service@` template as well, so new captures include image escrow and
 structured configuration. After `hostlab-setup.sh`, run:
 
 ```sh
@@ -157,7 +167,8 @@ python3 tests/service-restore-live.py SERVICE_DEPLOY_PACKAGE "$cimage" "$vimage"
 This uses a private synthetic Git repository and recovery credentials from the
 existing synthetic lab. It initializes a fresh encrypted `restore-cli-*` repository
 and points only its two fixture backup units at that repository. It creates
-separate immutable fixture images and pinned container/VM deployment definitions. It checks catalog discovery, interactive
+separate immutable fixture images and pinned container/VM deployment definitions. It checks final backup and removal of container/VM services and their fenced
+retained originals, reconstruction after deletion, catalog discovery, interactive
 selection, plan-only inspection, refusal without terminal approval, cancellation,
 configuration drift after approval, a verified pre-restore backup, rollback into
 fresh volumes, import of the exact missing image from Borg, and reconstruction
@@ -178,3 +189,7 @@ fresh encrypted synthetic repository: container and VirtioFS VM rollback,
 recreation after instance/volume/image loss, and failed-copy blocking. Container
 recovery used different isolated idmaps. This is historical evidence; rerun the
 suite after changing recovery behavior.
+
+The CLI fixture validates read-only scoped plans, terminal and unattended approval,
+source/repository drift refusal, production-only discovery, metadata versus payload
+verification, exact service retention, and configured append-only credential use.

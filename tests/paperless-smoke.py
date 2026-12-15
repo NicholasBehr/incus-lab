@@ -14,7 +14,7 @@ import requests
 from PIL import Image, ImageDraw, ImageFont
 
 assert Path('/run/paperless-disposable-test').is_file(), 'disposable fixture marker required'
-identity = json.loads(subprocess.check_output(['/run/current-system/sw/bin/service-enroll', 'identity']))
+identity = json.loads(subprocess.check_output(['/run/current-system/sw/bin/guest-state', 'identity']))
 assert identity['project'] == 'test' or (
     identity == {'project': 'prod', 'name': 'deploy-fixture'}
     and Path('/run/paperless-synthetic-hostlab').is_file()

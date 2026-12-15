@@ -12,8 +12,9 @@ let
   home = "/var/lib/t3code";
   server = pkgs.callPackage ./package.nix { };
   codex = pkgs.callPackage ./codex.nix { };
-  enrollment = pkgs.callPackage ../../packages/service-enroll/package.nix { };
-  checkMount = "${enrollment}/bin/service-enroll prepare";
+  checkMount = "${
+    pkgs.callPackage ../../packages/guest-state/package.nix { }
+  }/bin/guest-state status";
   persistentDirectories = [
     {
       directory = "${home}/.t3/userdata";
@@ -64,7 +65,7 @@ in
     (modulesPath + "/virtualisation/lxc-container.nix")
     (modulesPath + "/virtualisation/lxc-image-metadata.nix")
     ../../modules/nixos/guest-persistence.nix
-    ../../modules/nixos/service-enrollment.nix
+    ../../modules/nixos/service-tailscale.nix
   ];
 
   boot.isContainer = true;
@@ -89,7 +90,7 @@ in
     pkgs.gh
     pkgs.rustToolchain
     pkgs.incus
-    pkgs.tailscale
+    config.services.tailscale.package
   ];
 
   # gh authentication and Git HTTPS authentication are separate. Keep the
@@ -115,16 +116,7 @@ in
     enable = true;
     interfaces.tailscale0.allowedTCPPorts = [ 443 ];
   };
-  services.tailscale = {
-    enable = true;
-    openFirewall = true;
-    useRoutingFeatures = "none";
-    disableTaildrop = true;
-    extraSetFlags = [
-      "--ssh=false"
-      "--accept-routes=false"
-    ];
-  };
+
   services.incusGuestPersistence = {
     enable = true;
     identityFromIncus = true;
@@ -133,10 +125,14 @@ in
     instanceType = "container";
     guardedServices = [
       "t3code"
-      "tailscaled"
-      "t3code-tailscale-resume"
-      "t3code-serve"
     ];
+  };
+  services.serviceTailscale = {
+    enable = true;
+    tag = "tag:t3";
+    stateDirectory = "/var/lib/tailscale";
+    serve."/" = "http://127.0.0.1:3773";
+    upstreamServices = [ "t3code.service" ];
   };
   services.serviceEnrollment = {
     enable = true;
@@ -144,15 +140,7 @@ in
     service = null;
     instanceType = "container";
     credentials = {
-      tailscale = {
-        kind = "tailscale";
-        binary = "${pkgs.tailscale}/bin/tailscale";
-        stateDir = "/var/lib/tailscale";
-        uid = 0;
-        gid = 0;
-        home = "/root";
-        tag = "tag:t3";
-      };
+
       codex = {
         kind = "codex";
         binary = "${codex}/bin/codex";
@@ -319,45 +307,6 @@ in
         "/run/tailscale"
         "/dev/incus"
       ];
-    };
-  };
-
-  systemd.services.t3code-serve = {
-    description = "Configure T3 Code Tailscale Serve";
-    wantedBy = [ "multi-user.target" ];
-    requires = [ "t3code.service" ];
-    wants = [ "t3code-tailscale-resume.service" ];
-    after = [
-      "t3code-tailscale-resume.service"
-      "t3code.service"
-    ];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-      ExecStartPre = "${pkgs.tailscale}/bin/tailscale serve reset";
-      ExecStart = "${pkgs.tailscale}/bin/tailscale serve --bg --https=443 http://127.0.0.1:3773";
-      Restart = "on-failure";
-      RestartSec = "30s";
-      TimeoutStartSec = "30s";
-    };
-  };
-
-  # tailscaled loads its persisted key on boot, but the NixOS module only runs
-  # `tailscale up` automatically when an auth key file is supplied. Resume an
-  # existing identity without storing an enrollment key in the image.
-  systemd.services.t3code-tailscale-resume = {
-    description = "Resume persisted T3 Code Tailscale identity";
-    wantedBy = [ "multi-user.target" ];
-    requires = [ "tailscaled.service" ];
-    after = [ "tailscaled.service" ];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-      ExecStartPre = "${pkgs.coreutils}/bin/test -s /var/lib/tailscale/tailscaled.state";
-      ExecStart = "${enrollment}/bin/service-enroll resume tailscale";
-      Restart = "on-failure";
-      RestartSec = "30s";
-      TimeoutStartSec = "45s";
     };
   };
 

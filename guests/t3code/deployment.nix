@@ -1,17 +1,20 @@
-# Data only: service-deploy reads this file from the image's exact Git revision.
+# Data only: deploy-guest reads this file from the image's exact Git revision.
 {
   schema = 1;
   instance_type = "container";
   profile = "default";
   root_size = "64GiB";
-  persist_size = "32GiB";
+  volumes.persist = {
+    pool = "fast";
+    size = "32GiB";
+  };
   nesting = true;
   cpu = "2";
   memory = "4GiB";
   health = [
     [
-      "/run/current-system/sw/bin/service-enroll"
-      "prepare"
+      "/run/current-system/sw/bin/guest-state"
+      "status"
     ]
     [
       "/run/current-system/sw/bin/systemctl"

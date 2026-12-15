@@ -4,7 +4,7 @@ set -euo pipefail
 runner=$1 capture=$2
 root=/var/lib/incus-backup/journals
 for fault in before-stop after-stop after-snapshot-1 after-snapshot-2 before-start after-start; do
-  point="incus-backup-crash-$fault-$$"
+  point="backup-guests-crash-$fault-$$"
   if HOSTLAB_CAPTURE_FAULT="$fault" "$capture" hostlab-app "$root" "$point"; then
     echo 'fault did not interrupt capture' >&2; exit 1
   else
@@ -13,8 +13,8 @@ for fault in before-stop after-stop after-snapshot-1 after-snapshot-2 before-sta
   journal="$root/prod-hostlab-app-$point/state.json"
   phase=$(jq -r .phase "$journal")
   if [[ $phase == quiescing ]]; then
-    if systemctl start incus-backup.service; then echo 'partial capture accepted' >&2; exit 1; fi
-    "$runner" abandon-capture "$point"
+    if systemctl start backup-guests.service; then echo 'partial capture accepted' >&2; exit 1; fi
+    "$runner" abandon-capture hostlab-app "$point"
     [[ $(jq -r .phase "$journal") == abandoned ]]
     # Explicitly remove only this test's rejected snapshots after proving recovery.
     for pool_role in fast:persist bulk:persist-data; do
@@ -26,7 +26,7 @@ for fault in before-stop after-stop after-snapshot-1 after-snapshot-2 before-sta
     done
   else
     [[ $phase == snapshotted ]]
-    systemctl start incus-backup.service
+    systemctl start backup-guests.service
     [[ $(jq -r .phase "$journal") == cleaned ]]
   fi
   [[ $(incus list --project prod --format json | jq -r '.[] | select(.name == "hostlab-app") | .status') == Running ]]
@@ -48,7 +48,7 @@ kill "$child"
 # marker must continue blocking backups until an explicit reconciliation.
 operation=$(jq -r .id "$root/.lifecycle")
 if "$runner" resolve-lifecycle wrong-id; then exit 1; fi
-if systemctl start incus-backup.service; then echo 'orphan lifecycle accepted' >&2; exit 1; fi
+if systemctl start backup-guests.service; then echo 'orphan lifecycle accepted' >&2; exit 1; fi
 for _ in {1..100}; do
   if "$runner" resolve-lifecycle "$operation"; then break; fi
   sleep 0.1

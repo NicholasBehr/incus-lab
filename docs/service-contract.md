@@ -19,7 +19,9 @@ Add the guest to the fixed choice list and output mapping in `build-guest.yml`.
 
 Import `modules/nixos/guest-persistence.nix`, declare the project, name, instance
 type and all services needing persistence in `guardedServices`. Import
-`modules/nixos/service-enrollment.nix` and declare the required credentials.
+`modules/nixos/service-tailscale.nix`, declare its tag/state path/Serve routes,
+and declare additional credentials through `serviceEnrollment`. The shared
+module is used on the host too; `guest-state` remains guest-only.
 The reference container and VM under `examples/` show the minimum composition;
 T3 demonstrates impermanence mappings and packaged skills.
 
@@ -48,7 +50,7 @@ an entire home to preserve a few application directories.
 
 ## Credential enrollment
 
-Hosts and guests bundle the shared Rust `service-enroll` command through
+Hosts and guests bundle the shared Rust `enroll-service` command through
 `services.serviceEnrollment`. Declare provider kind, executable, persistent state
 directory, UID/GID, home and non-secret scope settings. For guests, the declaration
 must match the guarded service identity. Hosts declare `instanceType = "host"`, a hostname,
@@ -61,15 +63,15 @@ its state directory must be `HOME/.config/gh`. Host Tailscale declarations expli
 preserve SSH, DNS and netfilter policy; guest defaults keep SSH disabled.
 Never include credentials in Nix, images, arguments or logs.
 
-For runtime identity, `service-enroll prepare` validates mounts and markers and
+For runtime identity, `guest-state prepare` validates mounts and markers and
 sets the hostname before startup. `identity` displays the resolved name/project;
-`resume tailscale` restores an enrolled identity using that name and the declared
-tag. `initialize` creates markers only on correctly mounted guest volumes containing
+the shared Tailscale module activates an enrolled identity using that name and the
+declared tag. `prepare --initialize` creates markers only on correctly mounted guest volumes containing
 no files or links; empty bootstrap directories are allowed.
 The guest API supplies only local metadata; it requires no host management
 credential and is hidden from the T3 service namespace.
 
-The operator invokes `service-enroll list`, `status`, or `enroll NAME` locally
+The operator invokes `enroll-service list`, `status`, or `enroll NAME` locally
 on the host or through a host-local guest console. Enrollment requires a terminal
 and runs the provider's native login as the declared account. It validates the volume, directory owner
 and privacy before login, then checks provider status. Existing valid credentials
@@ -82,22 +84,26 @@ project is insufficient. Verification requires access to `test` and explicit
 denial of `prod` and `default`. Revocation and server-side permissions remain
 operator tasks. Add providers only when needed, with disposable login and root
 rotation coverage. Static secret files may use systemd credentials where supported.
-The host's Borg provider generates persistent local passphrase and distinct SSH
-keys; an explicit terminal-only recovery display lets the operator copy the
-passphrase and Borg key export to 1Password after repository creation. SSH keys
+The host's Borg provider generates a persistent passphrase and an append-only SSH
+key. `backup-guests recovery-export` lets the operator copy the passphrase and
+Borg key export to 1Password in a private terminal after repository creation.
+Full-access recovery/maintenance credentials stay separate. SSH keys
 can be reissued through the provider account. This is a local handoff, not
 automatic escrow or proof of recovery.
 The backup repository and pinned server host key are configured separately.
 
 ## Deployment definition
 
-For `service-deploy`, add a standalone, data-only `guests/<kind>/deployment.nix`
+For `deploy-guest`, add a standalone, data-only `guests/<kind>/deployment.nix`
 using T3's schema. The CLI reads it from the imported image's exact Git revision
 and evaluates it in restricted mode. Declare sizing, profile, nesting and health
-checks as argv arrays. Containers support `/persist` plus optional `/persist-data`
-on `fast` (`persist_data_size` in the deployment definition);
-unsupported topologies fail closed. Keep lifecycle behavior in the shared Rust
-package, not service-specific host shell scripts.
+checks as argv arrays. Declare `volumes.persist = { pool = "fast"; size = "32GiB"; };`
+and optional `volumes.persist-data` with its own `pool` (`fast` or `bulk`) and
+`size`. Deployment supports containers with either canonical layout; arbitrary
+mounts and changes to the set of roles fail closed. Keep lifecycle behavior in
+the shared Rust package, not service-specific host shell scripts. Rotation
+prints storage changes and capacity, then asks for approval in the same command. Every owned volume belongs
+to the same pre-upgrade snapshot/recovery set and off-host backup.
 
 Enable `services.serviceDeployment` on the host with repository, checkout and
 unprivileged fetch account. Every CLI mutation runs synchronously through the

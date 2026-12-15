@@ -5,14 +5,19 @@
   # uses incusbr0, so the same artifact has no access to the real coordinator.
   profile = "home-assistant";
   root_size = "16GiB";
-  persist_size = "16GiB";
+  volumes = {
+    persist = {
+      pool = "fast";
+      size = "16GiB";
+    };
+  };
   nesting = false;
   cpu = "2";
   memory = "2GiB";
   health = [
     [
-      "/run/current-system/sw/bin/service-enroll"
-      "prepare"
+      "/run/current-system/sw/bin/guest-state"
+      "status"
     ]
     [
       "/run/current-system/sw/bin/systemctl"

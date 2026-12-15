@@ -1,13 +1,18 @@
 { nixpkgs, pkgs }:
 let
-  runner = pkgs.writeShellScriptBin "incus-backup" ''
+  runner = pkgs.writeShellScriptBin "backup-guests" ''
     echo fixture
   '';
   configured = nixpkgs.lib.nixosSystem {
     system = "x86_64-linux";
     modules = [
-      ../modules/nixos/incus-backup.nix
+      ../modules/nixos/backup-guests.nix
       {
+        fileSystems."/persist" = {
+          device = "fast/host/persist";
+          fsType = "zfs";
+          neededForBoot = true;
+        };
         services.incusBackup = {
           enable = true;
           package = runner;
@@ -26,15 +31,16 @@ let
   };
   disabled = nixpkgs.lib.nixosSystem {
     system = "x86_64-linux";
-    modules = [ ../modules/nixos/incus-backup.nix ];
+    modules = [ ../modules/nixos/backup-guests.nix ];
   };
-  service = configured.config.systemd.services.incus-backup;
-  timer = configured.config.systemd.timers.incus-backup;
-  targetService = configured.config.systemd.services."incus-backup-service@";
-  verifyService = configured.config.systemd.services.incus-backup-verify;
-  verifyTimer = configured.config.systemd.timers.incus-backup-verify;
+  service = configured.config.systemd.services.backup-guests;
+  timer = configured.config.systemd.timers.backup-guests;
+  targetService = configured.config.systemd.services."backup-guests-service@";
+  maintainService = configured.config.systemd.services.backup-guests-maintain;
+  verifyService = configured.config.systemd.services.backup-guests-verify;
+  verifyTimer = configured.config.systemd.timers.backup-guests-verify;
 in
-assert service.serviceConfig.ExecStart == "${runner}/bin/incus-backup run";
+assert service.serviceConfig.ExecStart == "${runner}/bin/backup-guests run --yes";
 assert builtins.elem "borg-passphrase:/var/lib/incus-backup-credentials/passphrase"
   service.serviceConfig.LoadCredential;
 assert builtins.elem "repository:/var/lib/incus-backup-credentials/repository"
@@ -42,14 +48,14 @@ assert builtins.elem "repository:/var/lib/incus-backup-credentials/repository"
 assert nixpkgs.lib.hasPrefix "/nix/store/" service.environment.BORG_PASSCOMMAND;
 assert builtins.elem "incus.service" service.requires;
 assert builtins.elem "/persist" service.unitConfig.RequiresMountsFor;
-assert targetService.serviceConfig.ExecStart == "${runner}/bin/incus-backup run-service %i";
+assert targetService.serviceConfig.ExecStart == "${runner}/bin/backup-guests run %i --yes";
 assert targetService.serviceConfig.LoadCredential == service.serviceConfig.LoadCredential;
 assert targetService.environment == service.environment;
 assert targetService.path == service.path;
 assert timer.timerConfig.OnCalendar == "*-*-* 03:17:00";
 assert timer.timerConfig.Persistent;
-assert timer.timerConfig.Unit == "incus-backup.service";
-assert verifyService.serviceConfig.ExecStart == "${runner}/bin/incus-backup verify";
+assert timer.timerConfig.Unit == "backup-guests.service";
+assert verifyService.serviceConfig.ExecStart == "${runner}/bin/backup-guests verify";
 assert verifyService.serviceConfig.LoadCredential == service.serviceConfig.LoadCredential;
 assert service.environment.BORG_REPO_FILE == "%d/repository";
 assert !(service.environment ? BORG_REPO);
@@ -61,13 +67,16 @@ assert verifyService.environment.BORG_PASSCOMMAND == service.environment.BORG_PA
 assert verifyService.environment.BORG_RSH == service.environment.BORG_RSH;
 assert verifyTimer.timerConfig.OnCalendar == "Sat *-*-* 04:19:00";
 assert verifyTimer.timerConfig.Persistent;
-assert verifyTimer.timerConfig.Unit == "incus-backup-verify.service";
-assert !(disabled.config.systemd.timers ? incus-backup);
-assert !(disabled.config.systemd.timers ? incus-backup-verify);
+assert verifyTimer.timerConfig.Unit == "backup-guests-verify.service";
+assert !(disabled.config.systemd.timers ? backup-guests);
+assert !(disabled.config.systemd.timers ? backup-guests-verify);
+assert maintainService.path == service.path;
+assert maintainService.requires == service.requires;
+assert maintainService.unitConfig.RequiresMountsFor == service.unitConfig.RequiresMountsFor;
 assert
-  configured.config.systemd.services.incus-backup-maintain.serviceConfig.LoadCredential
+  configured.config.systemd.services.backup-guests-maintain.serviceConfig.LoadCredential
   == service.serviceConfig.LoadCredential;
 assert
-  configured.config.systemd.services.incus-backup-maintain.serviceConfig.ExecStart
-  == "${runner}/bin/incus-backup prune";
+  configured.config.systemd.services.backup-guests-maintain.serviceConfig.ExecStart
+  == "${runner}/bin/backup-guests prune --yes";
 true

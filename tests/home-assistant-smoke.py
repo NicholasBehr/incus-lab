@@ -27,7 +27,7 @@ CLIENT = BASE + "/"
 PROOF = Path("/persist/home-assistant-smoke.json")
 assert Path("/run/home-assistant-disposable-test").is_file(), "test marker required"
 identity = json.loads(subprocess.check_output([
-    "/run/current-system/sw/bin/service-enroll", "identity",
+    "/run/current-system/sw/bin/guest-state", "identity",
 ]))
 assert identity["project"] == "test", "test project only"
 assert sys.argv[1] in ("seed", "verify")

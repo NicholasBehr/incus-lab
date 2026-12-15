@@ -12,7 +12,7 @@
     ../../modules/nixos/base.nix
     ../../modules/nixos/persistence.nix
     ../../modules/nixos/incus.nix
-    ../../modules/nixos/incus-backup.nix
+    ../../modules/nixos/backup-guests.nix
     ../../modules/nixos/tailscale.nix
     ../../modules/nixos/incus-tailscale.nix
   ];

@@ -27,16 +27,6 @@
         stateDir = "/home/admin/.config/gh";
         gitCredentialHelper = true;
       };
-      tailscale = {
-        kind = "tailscale";
-        binary = "${pkgs.tailscale}/bin/tailscale";
-        home = "/var/lib/tailscale";
-        stateDir = "/var/lib/tailscale";
-        hostname = config.networking.hostName;
-        tag = "tag:incus-host";
-        tailscaleSSH = true;
-        netfilterMode = "off";
-      };
     };
   };
   systemd.tmpfiles.rules = [

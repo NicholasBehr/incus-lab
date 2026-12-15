@@ -74,9 +74,10 @@
           }
         );
       pkgs = import nixpkgs { inherit system overlays; };
-      backupPackage = pkgs.callPackage ./packages/incus-backup/package.nix { };
-      serviceDeployPackage = pkgs.callPackage ./packages/service-deploy/package.nix { };
-      serviceEnrollPackage = pkgs.callPackage ./packages/service-enroll/package.nix { };
+      backupPackage = pkgs.callPackage ./packages/backup-guests/package.nix { };
+      serviceDeployPackage = pkgs.callPackage ./packages/deploy-guest/package.nix { };
+      guestStatePackage = pkgs.callPackage ./packages/guest-state/package.nix { };
+      serviceEnrollPackage = pkgs.callPackage ./packages/enroll-service/package.nix { };
       paperlessPackage = pkgs.callPackage ./guests/paperless/package.nix {
         inherit pyproject-nix uv2nix pyproject-build-systems;
       };
@@ -116,6 +117,10 @@
       referenceVm = mkSystem {
         inherit system;
         modules = [ ./examples/reference-vm.nix ];
+      };
+      deploymentFixture = mkSystem {
+        inherit system;
+        modules = [ ./tests/deploy-guest-guest.nix ];
       };
       backupLab = mkSystem {
         inherit system;
@@ -159,9 +164,10 @@
       packages.${system} = {
         disko = disko.packages.${system}.disko;
         inherit (pkgs) sbctl;
-        incus-backup = backupPackage;
-        service-enroll = serviceEnrollPackage;
-        service-deploy = serviceDeployPackage;
+        backup-guests = backupPackage;
+        enroll-service = serviceEnrollPackage;
+        guest-state = guestStatePackage;
+        deploy-guest = serviceDeployPackage;
         paperless-ngx = paperlessPackage;
         paperless-container-image = paperless.config.system.build.tarball;
         paperless-container-metadata = paperless.config.system.build.metadata;
@@ -175,6 +181,8 @@
         reference-container-metadata = referenceContainer.config.system.build.metadata;
         reference-vm-image = referenceVm.config.system.build.repartImage;
         reference-vm-metadata = referenceVm.config.system.build.metadata;
+        deployment-fixture-image = deploymentFixture.config.system.build.tarball;
+        deployment-fixture-metadata = deploymentFixture.config.system.build.metadata;
         backup-lab-image = backupLab.config.system.build.repartImage;
         backup-lab-metadata = backupLab.config.system.build.metadata;
         incus-lab-vm-system = vmHost.config.system.build.toplevel;
@@ -242,9 +250,10 @@
             host = hosts.incus-lab;
           };
           pkgs.runCommand "home-assistant-guest" { } "touch $out";
-        incus-backup = backupPackage;
-        service-enroll = serviceEnrollPackage;
-        service-deploy = serviceDeployPackage;
+        backup-guests = backupPackage;
+        enroll-service = serviceEnrollPackage;
+        guest-state = guestStatePackage;
+        deploy-guest = serviceDeployPackage;
         t3code-server = t3codeServer;
         t3code-codex = t3codeCodex;
         t3code-guest =
@@ -253,8 +262,8 @@
             guest = t3code;
           };
           pkgs.runCommand "t3code-guest" { } "touch $out";
-        incus-backup-plan = pkgs.runCommand "incus-backup-plan" { nativeBuildInputs = [ pkgs.jq ]; } ''
-          bash ${./tests/incus-backup-plan.sh} ${backupPackage}/bin/incus-backup
+        backup-guests-plan = pkgs.runCommand "backup-guests-plan" { nativeBuildInputs = [ pkgs.jq ]; } ''
+          bash ${./tests/backup-guests-plan.sh} ${backupPackage}/bin/backup-guests
           touch "$out"
         '';
         rust-formatting =
@@ -265,29 +274,38 @@
               ];
             }
             ''
-              cd ${./packages/incus-backup}
+              cd ${./packages/service-support}
               cargo fmt --check
-              cd ${./packages/service-enroll}
+              cd ${./packages/guest-state}
               cargo fmt --check
-              cd ${./packages/service-deploy}
+              cd ${./packages/backup-guests}
+              cargo fmt --check
+              cd ${./packages/enroll-service}
+              cargo fmt --check
+              cd ${./packages/deploy-guest}
               cargo fmt --check
               touch "$out"
             '';
         rust-clippy = backupPackage.overrideAttrs (old: {
           nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rustToolchain ];
-          preBuild = "cargo clippy --all-targets --locked --offline -- -D warnings";
+          preBuild = "cargo clippy --manifest-path backup-guests/Cargo.toml --all-targets --locked --offline -- -D warnings";
         });
-        service-enroll-clippy = serviceEnrollPackage.overrideAttrs (old: {
+        enroll-service-clippy = serviceEnrollPackage.overrideAttrs (old: {
           nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rustToolchain ];
-          preBuild = "cargo clippy --all-targets --locked --offline -- -D warnings";
+          preBuild = "cargo clippy --manifest-path enroll-service/Cargo.toml --all-targets --locked --offline -- -D warnings";
         });
-        service-deploy-clippy = serviceDeployPackage.overrideAttrs (old: {
+        guest-state-clippy = guestStatePackage.overrideAttrs (old: {
           nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rustToolchain ];
-          preBuild = "cargo clippy --manifest-path service-deploy/Cargo.toml --all-targets --locked --offline -- -D warnings";
+          preBuild = "cargo clippy --manifest-path guest-state/Cargo.toml --all-targets --locked --offline -- -D warnings";
+        });
+        deploy-guest-clippy = serviceDeployPackage.overrideAttrs (old: {
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rustToolchain ];
+          preBuild = "cargo clippy --manifest-path deploy-guest/Cargo.toml --all-targets --locked --offline -- -D warnings";
         });
         network-policy = import ./tests/network-policy.nix { inherit pkgs; };
         incus-management = import ./tests/incus-management.nix { inherit pkgs; };
         guest-persistence = import ./tests/guest-persistence.nix { inherit pkgs; };
+        service-tailscale = import ./tests/service-tailscale.nix { inherit pkgs; };
         exclusive-virtiofs = import ./tests/exclusive-virtiofs.nix { inherit pkgs backupLab; };
         backup-timer =
           assert import ./tests/backup-timer.nix { inherit nixpkgs pkgs; };
@@ -326,7 +344,6 @@
         '';
         shellcheck = pkgs.runCommand "shell-analysis" { nativeBuildInputs = [ pkgs.shellcheck ]; } ''
           shellcheck --shell=bash ${./modules/nixos/scripts/incus-tailscale.sh}
-          shellcheck --shell=bash ${./modules/nixos/scripts/check-service-mount.sh}
           shellcheck --shell=bash ${self}/tests/*.sh
           touch "$out"
         '';

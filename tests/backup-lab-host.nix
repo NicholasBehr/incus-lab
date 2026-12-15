@@ -10,13 +10,13 @@
   imports = [
     (modulesPath + "/virtualisation/incus-virtual-machine.nix")
     ../modules/nixos/incus.nix
-    ../modules/nixos/incus-backup.nix
+    ../modules/nixos/backup-guests.nix
     ../modules/nixos/networking/incus.nix
     ../hosts/incus-lab/incus.nix
   ];
 
   networking = {
-    hostName = "incus-backup-lab";
+    hostName = "backup-guests-lab";
     hostId = "bacc001a";
     nftables.enable = true;
   };
@@ -68,9 +68,9 @@
     };
     # Tests provision credentials and explicitly trigger each unit.
     timers = {
-      incus-backup.wantedBy = lib.mkForce [ ];
-      incus-backup-verify.wantedBy = lib.mkForce [ ];
-      incus-backup-maintain.wantedBy = lib.mkForce [ ];
+      backup-guests.wantedBy = lib.mkForce [ ];
+      backup-guests-verify.wantedBy = lib.mkForce [ ];
+      backup-guests-maintain.wantedBy = lib.mkForce [ ];
     };
   };
 
@@ -85,6 +85,7 @@
       findutils
       gcc
       jq
+      python3
       rustc
       zfs
     ];
@@ -93,7 +94,7 @@
   services = {
     incusBackup = {
       enable = true;
-      package = pkgs.callPackage ../packages/incus-backup/package.nix { };
+      package = pkgs.callPackage ../packages/backup-guests/package.nix { };
       repository = "ssh://borg@10.78.0.3/./repo";
       passphraseFile = "/root/borg-passphrase";
       sshKeyFile = "/root/borg-backup-key";

@@ -1,10 +1,16 @@
-# Restore a service
+# Recover a service
 
-## Interactive CLI
+`deploy-guest recover` handles local ZFS recovery and off-host Borg archives,
+including reconstruction after deleting the instance, its volumes or its host.
+`recover prod --list` prints a unified newest-first overview; `recover prod NAME`
+opens the picker. A local `pre-upgrade-*` or `pre-rollback-*` point requires its
+complete canonical volume set and retained image. Detached or incomplete local
+points remain visible for inspection. Borg points use separate operator recovery
+credentials. Explicit point selection never substitutes a different recovery point.
 
-Run `service-deploy restore prod` as the operator on the Incus host. The picker
-lists services from authenticated Borg metadata, including deleted services and
-backups from another host, then lists their recovery points newest first. Select
+Run `deploy-guest recover prod` as the operator on the Incus host. The picker
+combines retained local ZFS points and authenticated Borg metadata, including
+deleted services and backups from another host, newest first. Select
 the source host carefully when the same service name occurs more than once.
 The CLI restores the original service name; it does not clone a production
 identity into `test` or run two copies of a Tailscale identity.
@@ -16,28 +22,29 @@ the unattended runner's append-only credentials. Configure Borg's normal
 Keep passphrases and private keys out of command arguments, shell history and
 recorded terminals. Preserve these environment variables when invoking sudo;
 credential file paths must be readable by root. Borg and SSH are bundled with
-`service-deploy`.
+`deploy-guest`.
 
 ```sh
-sudo --preserve-env=BORG_REPO,BORG_PASSCOMMAND,BORG_RSH service-deploy restore prod
+sudo --preserve-env=BORG_REPO,BORG_PASSCOMMAND,BORG_RSH deploy-guest recover prod
 ```
 
 For a repeatable selection or inspection without mutation:
 
 ```sh
 sudo --preserve-env=BORG_REPO,BORG_PASSCOMMAND,BORG_RSH \
-  service-deploy restore prod SERVICE ARCHIVE --plan
+  deploy-guest recover prod SERVICE ARCHIVE --plan
 ```
 
-`incus-backup catalog` prints the same recovery catalog as JSON. Catalog discovery
+`backup-guests history --json` prints Borg recovery points as JSON. Catalog discovery
 checks manifests and image references; it is not a full data verification. Apply
 runs Borg data checks on the selected data archive and any downloaded image
 archive before changing an existing instance. An independently validated local
 image can also be used when the off-host image copy is missing. The plan shows
-the capture time, revision, image source,
-volume destinations, retained resource names and data-loss warning. Apply always
-requires the exact terminal confirmation phrase; piped input is refused. That
-confirmation acknowledges fencing the original identity on **all other hosts**.
+the capture time, revision, image source, volume destinations, retained resource
+names and data-loss warning. Apply displays pool availability and asks one yes/no
+question. Piped input is
+refused; `--yes-data-loss` explicitly approves noninteractive recovery. That
+approval acknowledges fencing the original identity on **all other hosts**.
 The CLI can stop the local original, but cannot fence a lost or disconnected host.
 
 The matching root comes from the local Incus image store or its separately
@@ -61,10 +68,14 @@ through its host-local systemd unit. The lifecycle lock checks that backup again
 the current UUID and volumes. The worker rechecks the approved configuration,
 profile, pools, volumes and image before mutation. It verifies and extracts the
 selected recovery set into private disk staging and validates volume identity
-markers. No application starts on empty or partially restored volumes.
+markers. No application starts on empty or partially restored volumes. Borg
+recovery needs disk space for this `/var/tmp` staging copy and fresh destination
+volumes while retaining any existing data. Local same-pool recovery instead uses
+ZFS clones; its capacity calculation is described in [deployment](deployment.md).
 
 The old service is gracefully stopped and retained with `boot.autostart=false`
-and every NIC masked by a `none` device. Its volumes are renamed and reattached;
+and every NIC masked by a `none` device. Its volumes are renamed `RETAINED_INSTANCE-persist` /
+`RETAINED_INSTANCE-persist-data` and reattached;
 unattached volumes with the original canonical names are also retained. Fresh
 canonical volumes and an instance from the selected image receive the restored
 data. Container volume idmaps are passed to Incus for UID/GID and ACL translation
@@ -101,8 +112,7 @@ container-only; VM support here is limited to recovery of an existing declaratio
 
 Reconstruct the host from Git when needed. Schema 2 service data archives contain
 persistence and structured recovery metadata, and reference a separate verified
-image archive. This revision requires a fresh Borg repository and does not read
-previous archive formats. Recover repository access, passphrase/key material and
+image archive. Recover repository access, passphrase/key material and
 the declarative source revision from their independent recovery locations. Do not
 place real production credentials or identities in a test project.
 

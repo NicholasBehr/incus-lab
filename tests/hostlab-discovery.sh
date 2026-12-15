@@ -16,7 +16,7 @@ cleanup() {
   incus delete "$bad" --force --project prod 2>/dev/null || true
   incus delete "$other" --force --project test 2>/dev/null || true
   incus storage volume delete fast "$name-persist" --project prod 2>/dev/null || true
-  systemctl reset-failed incus-backup.service || true
+  systemctl reset-failed backup-guests.service || true
 }
 trap cleanup EXIT
 incus init "$image" "$name" --project prod -c limits.memory=256MiB
@@ -35,12 +35,12 @@ fi
 incus launch "$image" "$other" --project test -c limits.memory=256MiB
 plan=$(mktemp)
 trap 'rm -f "$plan"; cleanup' EXIT
-if "$runner" plan >"$plan"; then echo 'invalid ephemeral service was accepted' >&2; exit 1; fi
+if "$runner" run --plan >"$plan"; then echo 'invalid ephemeral service was accepted' >&2; exit 1; fi
 jq -e --arg name "$name" --arg bad "$bad" --arg other "$other" '
   ([.instances[] | select(.name == $name) | .volumes | length] == [1]) and
   ([.instances[] | select(.name == $bad) | .violations[] | contains("ephemeral")] | any) and
   all(.instances[]; .name != $other)' "$plan" >/dev/null
-if systemctl start incus-backup.service; then echo 'partial failure was hidden' >&2; exit 1; fi
+if systemctl start backup-guests.service; then echo 'partial failure was hidden' >&2; exit 1; fi
 journal=$(find /var/lib/incus-backup/journals -path "*/prod-$name-*/state.json" | sort | tail -1)
 [[ -n $journal && $(jq -r .phase "$journal") == cleaned ]]
 [[ $(incus list --project prod --format json | jq -r --arg name "$bad" '.[] | select(.name == $name) | .status') == Running ]]

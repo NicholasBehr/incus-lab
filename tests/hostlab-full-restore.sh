@@ -62,7 +62,7 @@ provision
 incus exec "$name" --project prod -- python3 /root/probe.py seed
 incus exec "$name" --project prod -- setfacl -m u:1235:r /persist/metadata
 incus exec "$name" --project prod -- getfacl -n /persist/metadata >"$work/acl"
-systemctl start incus-backup.service
+systemctl start backup-guests.service
 journal=$(find /var/lib/incus-backup/journals -path "*/prod-$name-*/state.json" | sort | tail -1)
 [[ -n $journal && $(jq -r .phase "$journal") == cleaned ]]
 point=$(jq -r .recovery_point "$journal")

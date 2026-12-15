@@ -73,8 +73,8 @@ exec "$INCUS_REAL" "$@"
         shutil.copyfile(root / ("server1." + suffix), root / ("candidate." + suffix))
     integration()
     assert not (root / "incus.log").exists()
-    assert (root / "serve.log").read_text().strip() == "serve --bg --tcp=443 tcp://127.0.0.1:8443"
-    print("PASS unchanged certificate avoids replacement; raw TCP Serve arguments preserved", flush=True)
+    assert not (root / "serve.log").exists(), "certificate renewal must not configure Serve"
+    print("PASS unchanged certificate avoids replacement; Serve remains owned by the shared module", flush=True)
     for suffix in ["crt", "key"]:
         shutil.copyfile(root / ("server2." + suffix), root / ("candidate." + suffix))
     integration()
