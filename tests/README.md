@@ -1,14 +1,17 @@
 # Regression tests
 
 Run `nix flake check --no-update-lock-file --print-build-logs` on x86_64 Linux.
-CI runs static checks, Rust lint, and Rust builds and tests as timed steps
-in one job. The final step runs the complete flake check,
-reusing those results from the Nix store and covering new checks automatically.
-The job summary lists elapsed seconds per step, including dependency downloads.
-On failure, the console shows up to the last 100 lines (32 KiB) and the full
-Nix logs are available in the failure artifact for one day. The guest build
-workflow requires successful main CI for the same commit. CI uses no production
-credentials.
+CI validates the flake outputs and builds every x86_64 flake check. Paperless
+runs in a separate job so its dependency builds can overlap with the host,
+other guest, and Rust checks. Both jobs select from the same flake check list,
+so new checks are included automatically.
+
+The job summaries show wall time and the slowest Nix activities. The
+`ci-timings-*` artifacts include start offsets and durations for individual
+builds and substitutions, which can overlap. On failure, the console shows up
+to the last 100 lines (32 KiB), and detailed logs are retained for one day.
+The guest build workflow requires successful main CI for the same commit.
+CI uses no production credentials.
 
 | Checks | Regression protected |
 | --- | --- |
