@@ -1178,8 +1178,13 @@ mod tests {
             instance_type: "container".into(),
             profile: "default".into(),
             root_size: "2GiB".into(),
-            persist_size: "1GiB".into(),
-            persist_data_size: None,
+            volumes: BTreeMap::from([(
+                "persist".into(),
+                Volume {
+                    pool: "fast".into(),
+                    size: "1GiB".into(),
+                },
+            )]),
             nesting: false,
             cpu: "1".into(),
             memory: "256MiB".into(),

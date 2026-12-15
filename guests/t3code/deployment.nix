@@ -4,7 +4,10 @@
   instance_type = "container";
   profile = "default";
   root_size = "64GiB";
-  persist_size = "32GiB";
+  volumes.persist = {
+    pool = "fast";
+    size = "32GiB";
+  };
   nesting = true;
   cpu = "2";
   memory = "4GiB";

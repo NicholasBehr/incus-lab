@@ -48,7 +48,7 @@ def main():
         definition.parent.mkdir(parents=True)
         definition.write_text('''{
           schema = 1; instance_type = "%s"; profile = "default";
-          root_size = "4GiB"; persist_size = "512MiB"; persist_data_size = "512MiB";
+          root_size = "4GiB"; volumes = { persist = { pool = "fast"; size = "512MiB"; }; persist-data = { pool = "fast"; size = "512MiB"; }; };
           nesting = false; cpu = "1"; memory = "512MiB";
           health = [ [ "/bin/sh" "-ec" "test -f /persist/.incus-service-volume && test -f /persist-data/.incus-service-volume && test -s /persist/identity" ] ];
         }''' % instance_type)

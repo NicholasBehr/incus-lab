@@ -117,6 +117,10 @@
         inherit system;
         modules = [ ./examples/reference-vm.nix ];
       };
+      deploymentFixture = mkSystem {
+        inherit system;
+        modules = [ ./tests/service-deploy-guest.nix ];
+      };
       backupLab = mkSystem {
         inherit system;
         modules = [
@@ -175,6 +179,8 @@
         reference-container-metadata = referenceContainer.config.system.build.metadata;
         reference-vm-image = referenceVm.config.system.build.repartImage;
         reference-vm-metadata = referenceVm.config.system.build.metadata;
+        deployment-fixture-image = deploymentFixture.config.system.build.tarball;
+        deployment-fixture-metadata = deploymentFixture.config.system.build.metadata;
         backup-lab-image = backupLab.config.system.build.repartImage;
         backup-lab-metadata = backupLab.config.system.build.metadata;
         incus-lab-vm-system = vmHost.config.system.build.toplevel;

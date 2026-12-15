@@ -94,10 +94,13 @@ The backup repository and pinned server host key are configured separately.
 For `service-deploy`, add a standalone, data-only `guests/<kind>/deployment.nix`
 using T3's schema. The CLI reads it from the imported image's exact Git revision
 and evaluates it in restricted mode. Declare sizing, profile, nesting and health
-checks as argv arrays. Containers support `/persist` plus optional `/persist-data`
-on `fast` (`persist_data_size` in the deployment definition);
-unsupported topologies fail closed. Keep lifecycle behavior in the shared Rust
-package, not service-specific host shell scripts.
+checks as argv arrays. Declare `volumes.persist = { pool = "fast"; size = "32GiB"; };`
+and optional `volumes.persist-data` with its own `pool` (`fast` or `bulk`) and
+`size`. Deployment supports containers with either canonical layout; arbitrary
+mounts and changes to the set of roles fail closed. Keep lifecycle behavior in
+the shared Rust package, not service-specific host shell scripts. Review a
+storage plan before approving quota or pool changes. Every owned volume belongs
+to the same pre-upgrade snapshot/recovery set and off-host backup.
 
 Enable `services.serviceDeployment` on the host with repository, checkout and
 unprivileged fetch account. Every CLI mutation runs synchronously through the

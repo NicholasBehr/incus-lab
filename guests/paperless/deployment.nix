@@ -4,8 +4,16 @@
   instance_type = "container";
   profile = "default";
   root_size = "16GiB";
-  persist_size = "16GiB";
-  persist_data_size = "100GiB";
+  volumes = {
+    persist = {
+      pool = "fast";
+      size = "16GiB";
+    };
+    persist-data = {
+      pool = "fast";
+      size = "100GiB";
+    };
+  };
   nesting = false;
   cpu = "2";
   memory = "4GiB";

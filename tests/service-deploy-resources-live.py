@@ -50,7 +50,7 @@ def main():
     definition = definitions / "deployment.nix"
     definition.write_text('''{
       schema = 1; instance_type = "container"; profile = "default";
-      root_size = "2GiB"; persist_size = "2GiB"; persist_data_size = "2GiB";
+      root_size = "2GiB"; volumes = { persist = { pool = "fast"; size = "2GiB"; }; persist-data = { pool = "fast"; size = "2GiB"; }; };
       nesting = false; cpu = "1"; memory = "256MiB"; health = [ [ "/bin/true" ] ];
     }''')
     run("git", "init", repo)
@@ -58,7 +58,10 @@ def main():
     run("git", "-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=Fixture",
         "-c", "user.email=fixture@invalid", "commit", "-m", "Synthetic resource targets")
     revision = run("git", "-C", repo, "rev-parse", "HEAD").strip()
-    run("chown", "-R", account, repo, work / "home")
+    origin = work / "origin.git"
+    run("git", "clone", "--bare", repo, origin)
+    run("git", "-C", repo, "remote", "add", "origin", origin)
+    run("chown", "-R", account, repo, origin, work / "home")
     config.write_text(json.dumps({"repository": "synthetic/fixture", "checkout": str(repo),
                                   "fetch_user": account}))
     incus_binary, backup_binary = shutil.which("incus"), shutil.which("incus-backup")
@@ -79,12 +82,23 @@ def main():
     def query(path):
         return json.loads(run(incus_binary, "--force-local", "query", f"/1.0/{path}?project={project}"))
 
+    def storage_approval():
+        plan = json.loads(run(executable, "plan", project, name, image, env=env))
+        return ["--approve-storage", plan["approval"]] if plan["plan"]["from"] != plan["plan"]["to"] else []
+
     def rotate(*flags, good=True):
-        return run(executable, "rotate", project, name, image, *flags, env=env, good=good)
+        inspection = subprocess.run([str(executable), "plan", project, name, image],
+                                    env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if inspection.returncode:
+            assert not good, inspection.stdout
+            return inspection.stdout
+        plan = json.loads(inspection.stdout)
+        approval = ["--approve-storage", plan["approval"]] if plan["plan"]["from"] != plan["plan"]["to"] else []
+        return run(executable, "rotate", project, name, image, *approval, *flags, env=env, good=good)
 
     def terminal(answer):
         master, slave = pty.openpty()
-        child = subprocess.Popen([str(executable), "rotate", project, name, image],
+        child = subprocess.Popen([str(executable), "rotate", project, name, image, *storage_approval()],
                                  stdin=slave, stdout=slave, stderr=slave, env=env)
         os.close(slave)
         output = b""
@@ -150,7 +164,7 @@ def main():
                "-c", "limits.cpu=2", "-c", "limits.memory=512MiB", "-d", "root,size=1GiB")
         for role in ["persist", "persist-data"]:
             mutate("storage", "volume", "create", "fast", f"{name}-{role}", "--type", "filesystem",
-                   "zfs.block_mode=false", "size=1GiB")
+                   "zfs.block_mode=false", "zfs.use_refquota=false", "size=1GiB")
             mutate("config", "device", "add", name, role, "disk", "pool=fast",
                    f"source={name}-{role}", f"path=/{role}")
         mutate("start", name)
@@ -188,7 +202,7 @@ def main():
         ''')
         (work / "drift").touch()
         output = rotate("--yes-resources", good=False)
-        assert "approved resource plan or instance identity changed" in output, output
+        assert "current plan's approval token" in output, output
         assert query(f"instances/{name}")["status"] == "Running"
         record = resolve()
         assert "resource_changes" not in record
@@ -211,8 +225,8 @@ def main():
         for role in ["persist", "persist-data"]:
             assert query(f"storage-pools/fast/volumes/custom/{name}-{role}")["config"]["size"] == "2GiB"
         record = json.loads(marker.read_text())
-        assert len(record["resource_changes"]) == 10, record
-        assert [event["phase"] for event in record["resource_changes"]] == ["applying", "applied"] * 5
+        assert len(record["resource_changes"]) == 6, record
+        assert [event["phase"] for event in record["resource_changes"]] == ["applying", "applied"] * 3
         assert "lifecycle" in run(backup_binary, "with-lock", "--", "/bin/true", good=False)
         resolve()
         (work / "fail-rebuild").unlink()
@@ -221,14 +235,14 @@ def main():
 
         # Identical limits require no confirmation; real rebuild preserves both volumes.
         output = rotate()
-        assert "Rotated prod/resource-fixture" in output, output
+        assert "Completed rotate for prod/resource-fixture" in output, output
         assert not marker.exists()
         incus("exec", name, "--", "sh", "-ec",
               "test ! -e /root/root-only; grep -qx original /persist/retained; grep -qx documents /persist-data/retained")
         print("PASS: no-mismatch rotation completes with fresh Borg backup and retained data", flush=True)
 
         # Shrinkage and invalid topology fail before another backup or stop.
-        mutate("storage", "volume", "set", "fast", f"{name}-persist-data", "size=3GiB")
+        mutate("config", "device", "set", name, "root", "size=3GiB")
         assert "storage shrink refused" in rotate("--yes-resources", good=False)
         assert not marker.exists() and query(f"instances/{name}")["status"] == "Running"
         print("PASS: storage shrink is refused even with --yes-resources", flush=True)

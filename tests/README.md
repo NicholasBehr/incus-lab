@@ -96,3 +96,19 @@ It removes successful fixtures; on failure,
 inspect retained resources and the exact journal before resolving/retrying.
 Do not run another lifecycle test concurrently. Allow enough memory or temporary
 swap for NixOS VM tests; this test uses the CLI's own lifecycle locking.
+
+For storage lifecycle changes, additionally build `deployment-fixture-image` and
+`deployment-fixture-metadata`, then run the dedicated reusable two-volume fixture
+inside the same marked disposable nested host:
+
+```sh
+SERVICE_DEPLOY_TEST_PROJECT=prod python3 tests/service-deploy-storage-live.py SERVICE_DEPLOY_PACKAGE ROOTFS_TAR_XZ METADATA_TAR_XZ tests/service-deploy-definition.nix
+```
+
+This verifies pool capacity reporting, stale approval refusal, in-place quota
+growth, fast-to-bulk relocation, native corruption rejection and paired root/data
+rollback. Newer writes are read from retained snapshots before explicit removal.
+Cleanup is asserted after success and an inspected failed-copy recovery: no
+leftover temporary mounts/directories, restore volumes, fixture resources,
+configuration, account or lifecycle failure marker. Unexpected failures preserve
+resources for inspection; discard the task-owned outer lab after collecting logs.

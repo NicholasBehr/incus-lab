@@ -31,7 +31,7 @@ def main():
     assert Path("/etc/incus-backup-synthetic-host-lab").is_file(), "disposable host only"
     package, rootfs, metadata, definition = map(Path, sys.argv[1:])
     kind = definition.parent.name
-    roles = ["persist"] + (["persist-data"] if "persist_data_size" in definition.read_text() else [])
+    roles = ["persist"] + (["persist-data"] if "persist-data" in definition.read_text() else [])
     project = os.environ.get("SERVICE_DEPLOY_TEST_PROJECT", "test")
     assert project in ("prod", "test")
     config = Path("/etc/service-deployment.json")
@@ -74,8 +74,7 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
     guest_dir = repo / "guests" / kind
     guest_dir.mkdir(parents=True)
     guest_spec = definition.read_text()
-    for field, size in {"root_size": "8GiB", "persist_size": "1GiB",
-                        "persist_data_size": "1GiB", "memory": "2GiB"}.items():
+    for field, size in {"root_size": "8GiB", "size": "1GiB", "memory": "2GiB"}.items():
         guest_spec = re.sub(rf'\b{field}\s*=\s*"[^"]+";', f'{field} = "{size}";', guest_spec)
     (guest_dir / "deployment.nix").write_text(guest_spec)
     run("git", "init", repo)

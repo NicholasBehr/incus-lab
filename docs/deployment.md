@@ -141,16 +141,16 @@ captured by this targeted job. Disposable `test` services remain outside backups
 
 The retained old image and verified backup form the recovery pair automatically;
 there is no separate recovery-approval flag. Rotation validates the instance,
-exclusive volume, old image/revision and absence of instance snapshots. It stops gracefully, creates and verifies a non-expiring
-persistence snapshot, rebuilds the root, starts the guest and checks application
-health. It preserves canonical devices. No forced shutdown or
+exclusive volumes, old image/revision and absence of instance snapshots. It stops gracefully, creates and verifies a non-expiring
+snapshot of every owned persistence volume at that stopped application point,
+rebuilds the root, starts the guest and checks application
+health. It preserves declared canonical devices. No forced shutdown or
 automatic data rollback occurs. A failed command leaves the shared durable lifecycle
 marker; backups and further lifecycle work remain blocked. A backup failure before
 the lifecycle starts leaves the root unchanged; any pending backup journal must
 be reconciled before retrying.
 
-Before backup, rotation compares CPU, RAM, root quota and each persistent-volume
-quota against the target image revision's `deployment.nix`. A mismatch prints
+Before backup, rotation compares CPU, RAM and root quota against the target image revision's `deployment.nix`. A mismatch prints
 current and requested values and asks `Apply these changes and rotate? [y/N]`.
 Only `y` or `yes` approves; declining aborts before backup or shutdown. Without a
 terminal, a mismatch fails unless the operator explicitly supplies
@@ -158,9 +158,9 @@ terminal, a mismatch fails unless the operator explicitly supplies
 it never bypasses backup, identity, topology or storage checks.
 
 CPU counts and RAM limits can increase or decrease while the guest is stopped.
-Disk quotas can only grow; shrinking, missing/unlimited disk quotas, CPU pinning,
-pool/source changes and mount-topology changes require separate operator work.
-The `fast` pool must have free bytes covering the sum of requested quota growth;
+Root quotas can only grow; shrinking, missing/unlimited root quotas and CPU
+pinning require separate operator work. Persistence quotas and placement use the
+storage plan below. The `fast` pool must cover requested root quota growth;
 this is a point-in-time capacity check, not a reservation of future usage. Keep
 headroom for snapshots, rebuilds and other services.
 
@@ -185,13 +185,89 @@ its exact ID. Repair the interrupted operation before starting another deploymen
 sudo incus-backup resolve-lifecycle OPERATION_ID
 ```
 
-The CLI supports guarded containers with `/persist` and an optional exclusive
-`/persist-data` filesystem volume, both on `fast`. Declare `persist_data_size`
-in the deployment definition to provision the second volume. Both are validated
-and captured under the same stopped pre-upgrade recovery point. VM,
-bulk-secondary and custom-device deployment are refused until their complete
-lifecycle is implemented. Existing manually provisioned guests need an explicit
-migration to the CLI's provenance/device contract; it does not silently adopt them.
+## Declare and change storage
+
+The image's exact source revision declares each owned volume independently:
+
+```nix
+volumes = {
+  persist = { pool = "fast"; size = "32GiB"; };
+  persist-data = { pool = "fast"; size = "2TB"; };
+};
+```
+
+`persist` is mandatory and stays on `fast`; `persist-data` is optional and may
+use `fast` or `bulk`. Sizes are positive integers with decimal or binary units;
+`2TB` is 2,000,000,000,000 bytes, while `2TiB` is 2,199,023,255,552 bytes.
+The guest must guard both mounts when both are declared. Canonical active volume
+names are always `NAME-persist` and `NAME-persist-data`. Production volumes are
+independent filesystem volumes, never dependent on instance deletion.
+
+Build and import the revision containing the new placement/quota, then review:
+
+```sh
+sudo service-deploy plan prod NAME NEW_IMAGE_FINGERPRINT
+sudo service-deploy rotate prod NAME NEW_IMAGE_FINGERPRINT --approve-storage PLAN_APPROVAL
+# Add --yes-resources last only when also approving CPU/RAM/root changes.
+```
+
+The plan prints current/desired pools and quotas, per-pool total/used/available
+bytes, estimated transfer space plus 64 MiB free headroom per pool, and an
+approval token tied to the instance/root and storage layout. Changed plans
+require new approval. Capacity is rechecked under the shared lifecycle lock.
+Cross-pool estimates use uncompressed logical allocation including snapshots;
+they are estimates, not reservations against concurrent unrelated writes.
+Creating empty filesystem volumes, in-place quota changes, and same-pool ZFS
+clones do not require free space equal to their quotas. Shrinking below current
+allocation including snapshots is refused. Incus/ZFS must also accept the quota.
+
+Growth happens in place and creates no retained duplicate volume. Cross-pool
+relocation copies the stopped volume and its snapshot history, checks the
+replicated snapshot GUID and uses native `zfs diff` to verify the destination
+head matches the quiesced source snapshot, then switches its device.
+The temporary read-only verification mount must unmount successfully before
+cutover. Failed copies remain unattached for inspection; after resolving the
+failure, explicitly remove the reviewed failed destination before retrying.
+The old source is renamed `NAME-ROLE-retained-OPERATION_ID`; it is unattached and
+excluded from backup discovery. Keep it through verification/recovery, then
+explicitly remove only the reviewed retained resources under the lifecycle lock.
+The CLI never deletes retained volumes automatically. Temporary restore volumes
+use `NAME-ROLE-restore-OPERATION_ID`; failures preserve them for inspection.
+
+## Explicit paired rollback
+
+After resolving any failed lifecycle operation by its exact ID, select a complete
+pre-upgrade recovery point and review both the data-loss window and retained
+root/layout:
+
+```sh
+sudo service-deploy plan-rollback prod NAME PRE_UPGRADE_POINT
+sudo service-deploy rollback prod NAME PRE_UPGRADE_POINT --approve-data-loss PLAN_APPROVAL
+```
+
+Rollback requires matching recovery metadata on **every** owned volume, the
+retained source image/revision, and a fresh verified production backup before
+changing anything. It accepts a running or stopped guest. It copies the selected
+snapshots using native ZFS copies and verifies same-pool clone origins. It keeps
+the current volumes under retained names, restores canonical devices and their
+recorded pools/quotas, rebuilds the matching root, and checks application health.
+Same-pool recovery requires native ZFS clones and verifies their origin; it does
+not require a second full allocation. Cross-pool recovery requires transfer space.
+Later writes remain on the retained volumes; no failed upgrade automatically
+rolls back data or deletes newer snapshots.
+
+Incus/ZFS provides checksummed replication and copy-on-write clones; Borg archives
+receive authenticated data verification. No separate content-hash database or
+per-backup filesystem scan is introduced. The pairing information lives in the
+existing Incus snapshot descriptions and instance configuration; interrupted
+operations use the existing lifecycle journal. Off-host recovery when local
+snapshots are unavailable follows [the restore procedure](restore.md).
+
+The CLI supports guarded containers with `/persist` and optional `/persist-data`.
+VM deployment, arbitrary devices, and adding/removing persistence roles require
+separate complete lifecycle support; they are refused. All volumes in a declared
+service are handled together; this does not expand backup discovery to external
+mounts or unattached storage.
 
 ## Update the Incus host
 
@@ -227,6 +303,15 @@ Git contains the service definition (`guests/<kind>/deployment.nix`), package pi
 and lock file. The build adds the source revision to the image metadata so even
 identical roots from different commits have distinct fingerprints.
 
+Inside the guest, `/persist` holds application configuration, databases, secrets,
+Tailscale identity and the existing volume identity marker. `/persist-data` holds
+service-owned files and its volume identity marker. Both volume trees are
+archived together. Backup-generated metadata is added beside them in the Borg
+archive, not written into either guest volume: `manifest.json`,
+`config/instance.yaml`, `config/expanded.yaml` and `config/volumes.json`. These
+record the recovery point, root revision/image, devices, volume properties,
+ownership mappings, external dependencies and native snapshot GUIDs.
+
 Incus holds imported images, fingerprint, source revision/repository/kind properties,
 instance configuration and devices. Each imported image keeps a service alias
 containing its UTC creation timestamp, making image age
@@ -234,12 +319,14 @@ visible in `incus image list`. Age alone does not make an image safe to delete:
 retain the current and previous root images through the recovery window. Check
 instances' `volatile.base_image`, their recorded `user.service.previous-image`,
 and the paired backup/recovery snapshot before removing any image.
-`user.service.revision` advances only after
-health checks pass. `volatile.base_image` identifies the current root. The instance
+`user.service.revision` records the installed
+root after rebuild even if boot/health fails, so explicit recovery can validate
+its provenance. `volatile.base_image` identifies the current root. The instance
 records the latest recovery point, verified off-host backup point and previous
 fingerprint; each recovery snapshot's description records its paired source
-revision and image. Keep these images and
-snapshots until their recovery window closes. The CLI never expires or prunes them.
+revision, image, all volume roles/pools/quotas and verified backup point. Keep
+these images, snapshots and retained source volumes until their recovery window
+closes. The CLI never expires or prunes them.
 
 Downloads, workflow responses, checksums and evaluated service definitions live
 only in a private temporary directory under `/var/tmp` and are removed on normal
@@ -247,6 +334,10 @@ success or failure. A killed process can leave temporary files to remove after
 inspection. There is no separate deployment manifest or persistent artifact cache.
 The existing lifecycle/recovery journals remain necessary for interrupted work;
 the backup archive's recovery manifest remains necessary for restoration.
+Host backup journals, lifecycle failure records, Borg security state and backup
+credentials live outside the service volumes and are excluded from service
+archives. Keep Borg recovery credentials separately from the host's append-only
+credential.
 
 New verified service backups retain their exact immutable build image in a
 separate encrypted image archive, allowing recovery after total host/storage loss.

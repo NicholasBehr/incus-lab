@@ -10,6 +10,64 @@ NixOS Incus host with ZFS storage, replaceable guest roots, Tailscale access and
 service persistence backups. Production operations are performed by the operator;
 agents receive Incus credentials restricted to `test`.
 
+## Service deployment flow
+
+1. Declare the guest and its `guests/<kind>/deployment.nix`: root/resources,
+   health checks, mandatory `/persist` on `fast`, and optional `/persist-data`
+   on `fast` or `bulk`, each with its own quota. Merge the revision to `main`.
+2. Run **Build guest** for that service on `main`. On the Incus host, import
+   its GitHub Actions run ID; the CLI verifies provenance and checksums and
+   prints a local image alias:
+   ```sh
+   sudo service-deploy import prod RUN_ID
+   ```
+3. Create a new instance, then enroll its credentials from the guest console:
+   ```sh
+   sudo service-deploy create prod NAME IMAGE
+   sudo incus --force-local exec NAME --project prod -- service-enroll enroll tailscale
+   ```
+   Creation provisions independent volumes, initializes mount identity markers
+   and checks application health. Follow the service guide for other credentials.
+4. For an existing service, import the next image and inspect its deployment plan:
+   ```sh
+   sudo service-deploy plan prod NAME IMAGE
+   sudo service-deploy rotate prod NAME IMAGE --approve-storage PLAN_APPROVAL
+   ```
+   The plan shows current/desired volume pools and quotas, free capacity and
+   estimated transfer space. Supply its approval token when storage changes;
+   omit the flag when storage is unchanged. CPU/RAM/root changes also require
+   terminal confirmation, or explicit `--yes-resources` as the final argument.
+   Rotation verifies a fresh off-host backup of every owned volume and the
+   immutable build image, takes paired local ZFS snapshots, applies approved
+   changes, rebuilds the root and checks health under the shared lifecycle lock.
+   Quota growth happens in place; pool moves use native ZFS replication.
+5. Verify the application, identity and data before cleaning up retained images,
+   snapshots or volumes. Active volumes keep `NAME-persist` and
+   `NAME-persist-data`; replaced volumes use `NAME-ROLE-retained-OPERATION_ID`.
+   Remove only reviewed resources, explicitly through `incus-backup with-lock`.
+
+`IMAGE` accepts a local alias or full fingerprint. These deployment commands
+support containers; backup and off-host restore also support VirtioFS VMs.
+Use `test` with separate identities and storage for disposable rehearsals.
+
+For local paired root/data rollback, review the selected snapshot set and
+explicitly approve replacing current data. Newer writes remain in retained volumes:
+
+```sh
+sudo service-deploy plan-rollback prod NAME PRE_UPGRADE_POINT
+sudo service-deploy rollback prod NAME PRE_UPGRADE_POINT --approve-data-loss PLAN_APPROVAL
+```
+
+For off-host Borg recovery, use `sudo service-deploy restore prod` with separate
+recovery credentials; `restore prod NAME ARCHIVE --plan` inspects a specific
+recovery point. A failed lifecycle operation blocks further work: inspect and
+repair the instance, volumes and journal, then resolve its exact operation ID
+with `sudo incus-backup resolve-lifecycle OPERATION_ID`. No failed upgrade
+automatically rolls back data or deletes retained resources.
+
+See [deployment](docs/deployment.md), [backup](docs/backup.md) and
+[restore](docs/restore.md) for the complete procedures and credential setup.
+
 ## Operator guides
 
 - [Install the host](docs/installation.md), [Secure Boot](docs/secure-boot.md),
