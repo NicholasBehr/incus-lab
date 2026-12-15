@@ -1,0 +1,86 @@
+//! All backup operations are production-only; the sole optional scope is NAME.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Scope {
+    pub name: Option<String>,
+    pub plan: bool,
+    pub yes: bool,
+    pub verify: bool,
+    pub json: bool,
+}
+
+pub fn scope(action: &str, args: &[String]) -> Result<Scope, String> {
+    let mut result = Scope {
+        name: None,
+        plan: false,
+        yes: false,
+        verify: false,
+        json: false,
+    };
+    let mut positional = Vec::new();
+    for arg in args {
+        let flag = match (action, arg.as_str()) {
+            ("run" | "prune", "--plan") => Some(&mut result.plan),
+            ("run" | "prune", "--yes") => Some(&mut result.yes),
+            ("history", "--verify") => Some(&mut result.verify),
+            ("history", "--json") => Some(&mut result.json),
+            _ if arg.starts_with('-') => return Err(format!("unsupported {action} option: {arg}")),
+            _ => None,
+        };
+        if let Some(flag) = flag {
+            if *flag {
+                return Err(format!("duplicate option: {arg}"));
+            }
+            *flag = true;
+        } else {
+            positional.push(arg.as_str());
+        }
+    }
+    if positional.len() > 1 {
+        return Err(format!(
+            "usage: backup-guests {action} [NAME]; backups always target prod"
+        ));
+    }
+    if let Some(name) = positional.first() {
+        if !super::name_is_safe(name) {
+            return Err("invalid service name".into());
+        }
+        result.name = Some((*name).into());
+    }
+    if result.plan && result.yes {
+        return Err("--plan and --yes are mutually exclusive".into());
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn parse(action: &str, args: &[&str]) -> Result<Scope, String> {
+        scope(
+            action,
+            &args.iter().map(|s| (*s).into()).collect::<Vec<_>>(),
+        )
+    }
+    #[test]
+    fn scopes_and_approval_are_explicit_and_fail_closed() {
+        for action in ["run", "history", "prune"] {
+            assert!(parse(action, &[]).is_ok());
+            assert_eq!(
+                parse(action, &["app"]).unwrap().name.as_deref(),
+                Some("app")
+            );
+            for args in [vec!["../app"], vec!["app", "extra"], vec!["prod", "app"]] {
+                assert!(parse(action, &args).is_err());
+            }
+        }
+        for action in ["run", "prune"] {
+            assert!(parse(action, &["--plan"]).unwrap().plan);
+            assert!(parse(action, &["--yes", "app"]).unwrap().yes);
+            assert!(parse(action, &["--plan", "--yes"]).is_err());
+            assert!(parse(action, &["--yes", "--yes"]).is_err());
+            assert!(parse(action, &["--verify"]).is_err());
+        }
+        assert!(parse("history", &["--json", "--verify"]).unwrap().verify);
+        assert!(parse("history", &["--yes"]).is_err());
+    }
+}

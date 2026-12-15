@@ -84,7 +84,7 @@ Borg recovery with verified matching provenance.
 A failed lifecycle operation blocks further work: inspect and repair the instance,
 volumes and journal, then resolve its exact operation ID with
 `sudo backup-guests resolve-lifecycle OPERATION_ID`. No failed upgrade automatically
-rolls back data. `backup-guests prune-dry-run` previews Borg and local snapshot
+rolls back data. `backup-guests prune --plan` previews Borg and local snapshot
 retention; `prune` removes managed snapshots whose paired backup is no longer
 retained in Borg. ZFS holds/clone dependencies are reported and preserved.
 Retention applies independently to every historical service in Borg, including
@@ -149,33 +149,34 @@ routes; the module owns the shared startup units.
 
 ### backup-guests
 
-This is the host's Incus/ZFS capture, Borg archive and lifecycle-lock backend.
-Its public commands are listed here; [backup operations](docs/backup.md) explains
-credentials, interruption recovery and retention. Repository commands need the
-Borg environment; the configured systemd units supply credentials automatically.
-For a manual backup or verification, choose the appropriate unit:
-
-```sh
-sudo systemctl start backup-guests.service              # All services
-sudo systemctl start backup-guests-service@NAME.service # One service
-sudo systemctl start backup-guests-verify.service       # Verify repository data
-```
+All service operations in `backup-guests` target **production (`prod`) only**.
+There is no project argument. The host's configured append-only credentials are
+used automatically unless an explicit Borg environment is supplied. Recovery
+export and full-access compaction retain their separate credential boundaries.
+`deploy-guest` still takes `PROJECT` because it also manages disposable `test` guests.
 
 | Command | Purpose |
 | --- | --- |
-| `plan` | Inspect production backup discovery and contract violations as JSON. |
-| `run` | Back up all production services and finish or resume eligible pending work. |
-| `run-service NAME` | Run the same backup pipeline for one production service. |
-| `verify` | Verify encrypted Borg repository data without repair. |
+| `run [NAME]` | Preview discovered services, volumes, pool capacity, contract violations and pending captures; ask yes/no, then back up all production services or one named service. `--plan` inspects without running; `--yes` approves unattended execution. |
+| `history [NAME]` | List historical Borg recovery points, including removed services and source hosts, and check manifests and image references. `--verify` checks actual archived data and referenced images; `--json` provides structured output. Plain listing does not claim data verification. |
+| `prune [NAME]` | Preview Borg retention and matching managed local snapshot cleanup, then ask yes/no. `--plan` inspects without deletion; `--yes` approves unattended maintenance. Selection is this host's history, including removed services. |
+| `remove NAME` | Preview and confirm removal of this host's service history and images no remaining recovery point references. `--yes-data-loss` approves noninteractive deletion. Later compaction reclaims storage; guest data and future backups remain enabled. |
+| `verify` | Verify the whole encrypted Borg repository without repair; also used by the scheduled verification unit. |
 | `recovery-export` | Display the enrolled Borg recovery record in a private, unrecorded host terminal for independent storage; does not restore guest data. |
-| `catalog` | List historical service recovery points and referenced images as JSON. |
-| `remove PROJECT NAME` | Preview and confirm removal of this host's `prod` service history and images no remaining recovery point references. Uses the configured append-only key; `--yes-data-loss` approves noninteractive deletion. Archives disappear immediately; later compaction reclaims storage. Guest data and future backups remain enabled. |
-| `prune-dry-run` | Preview Borg retention and matching managed local snapshot cleanup. |
-| `prune` | Apply Borg retention and remove expired managed local snapshots; report ZFS dependencies. Server-side compaction reclaims deleted Borg segments. |
-| `compact` | Reclaim pruned segments using full-access maintenance credentials; normally scheduled at BorgBase, separate from the host's append-only key. |
-| `abandon-capture POINT` | Abandon an inspected incomplete capture; preserve its snapshots and avoid restoring data. |
-| `with-lock -- COMMAND [ARGS...]` | Run a reviewed lifecycle operation synchronously under the shared backup lock. `--require-backup NAME UNIX_NANOSECONDS` before `--` also requires a fresh verified backup. `--backup-stopped NAME` is used by removal to capture a stopped service under this lock. |
-| `resolve-lifecycle ID` | Acknowledge an inspected, reconciled failed operation. This clears its block; it does not repair or roll back the service. |
+
+`run` and `prune` require a terminal unless `--plan` or `--yes` is supplied.
+Their systemd units explicitly use `--yes`; the targeted template runs
+`run NAME --yes`. For local ZFS and Borg recovery together, use
+`deploy-guest recover prod --list` or its interactive picker.
+
+Advanced maintenance and interruption recovery:
+
+| Command | Purpose |
+| --- | --- |
+| `compact` | Reclaim logically deleted segments using explicitly supplied full-access maintenance credentials; normally scheduled at BorgBase. |
+| `abandon-capture NAME POINT` | Abandon an inspected incomplete production capture; safely resume an originally running guest and preserve partial snapshots for inspection. |
+| `with-lock -- COMMAND [ARGS...]` | Run a reviewed lifecycle operation synchronously under the shared lock. `--require-backup NAME UNIX_NANOSECONDS` requires a fresh verified backup; `--backup-stopped NAME` captures a stopped service before removal. |
+| `resolve-lifecycle ID` | Acknowledge an inspected, reconciled failed operation. Clears its block; does not repair or roll back the service. |
 
 ## Operator guides
 

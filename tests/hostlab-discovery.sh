@@ -35,7 +35,7 @@ fi
 incus launch "$image" "$other" --project test -c limits.memory=256MiB
 plan=$(mktemp)
 trap 'rm -f "$plan"; cleanup' EXIT
-if "$runner" plan >"$plan"; then echo 'invalid ephemeral service was accepted' >&2; exit 1; fi
+if "$runner" run --plan >"$plan"; then echo 'invalid ephemeral service was accepted' >&2; exit 1; fi
 jq -e --arg name "$name" --arg bad "$bad" --arg other "$other" '
   ([.instances[] | select(.name == $name) | .volumes | length] == [1]) and
   ([.instances[] | select(.name == $bad) | .violations[] | contains("ephemeral")] | any) and

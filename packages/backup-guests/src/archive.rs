@@ -129,6 +129,7 @@ pub struct BorgClient {
     pub(crate) environment: BTreeMap<String, String>,
 }
 
+#[derive(PartialEq, Eq)]
 pub struct Retention {
     pub reports: Vec<String>,
     pub retained: Vec<Manifest>,
@@ -282,7 +283,7 @@ impl BorgClient {
         Ok(self.repository_inventory(false)?.1.into_keys().collect())
     }
 
-    pub(crate) fn repository_inventory(
+    pub fn repository_inventory(
         &self,
         checkpoints: bool,
     ) -> Result<(String, BTreeMap<String, String>), String> {
@@ -331,12 +332,20 @@ impl BorgClient {
 
     /// Discover historical service series from authenticated repository metadata.
     /// Validate every selected archive before any destructive command is issued.
-    pub fn prune(&self, host: &str, dry_run: bool) -> Result<Retention, String> {
-        if !safe_name(host) {
-            return Err("unsafe retention host".into());
+    pub fn prune(
+        &self,
+        host: &str,
+        only: Option<&str>,
+        dry_run: bool,
+    ) -> Result<Retention, String> {
+        if !safe_name(host) || only.is_some_and(|name| !safe_name(name)) {
+            return Err("unsafe retention host/service".into());
         }
         let archives = self.repository_archives()?;
-        let namespace = format!("{host}--prod--");
+        let namespace = match only {
+            Some(name) => format!("{host}--prod--{name}--"),
+            None => format!("{host}--prod--"),
+        };
         let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut manifests = BTreeMap::new();
         for archive in archives.iter().filter(|name| name.starts_with(&namespace)) {
@@ -347,6 +356,9 @@ impl BorgClient {
             .map_err(|error| format!("retention manifest: {error}"))?;
             crate::recovery::validate_manifest(&manifest, archive)
                 .map_err(|error| format!("invalid retention manifest {archive}: {error}"))?;
+            if only.is_some_and(|name| manifest.instance != name) {
+                continue;
+            }
             let prefix = format!("{host}--prod--{}--backup-guests-", manifest.instance);
             groups.entry(prefix).or_default().insert(archive.clone());
             manifests.insert(archive.clone(), manifest);
@@ -411,7 +423,7 @@ impl BorgClient {
             let actual = self
                 .repository_archives()?
                 .into_iter()
-                .filter(|name| name.starts_with(&namespace))
+                .filter(|name| groups.keys().any(|prefix| name.starts_with(prefix)))
                 .collect::<BTreeSet<_>>();
             if actual != retained {
                 return Err(
@@ -571,6 +583,25 @@ impl BorgClient {
         if archived_manifest != *manifest {
             return Err("archived manifest differs from the recovery point".into());
         }
+        Ok(())
+    }
+
+    /// Verify a recovery point without extracting its contents to disk.
+    /// Image verification is separate so shared image archives can be checked once.
+    pub fn verify_recovery_point(
+        &self,
+        point: &crate::recovery::RecoveryPoint,
+    ) -> Result<(), String> {
+        crate::recovery::validate_manifest(&point.manifest, &point.archive)?;
+        self.verify_archive(&point.archive, &point.manifest, Path::new("/"))?;
+        self.run(
+            &[
+                "check",
+                "--verify-data",
+                &format!("{}::{}", self.repository, point.archive),
+            ],
+            None,
+        )?;
         Ok(())
     }
 

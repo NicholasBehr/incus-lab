@@ -38,7 +38,7 @@ EOF_WRAPPER
   systemctl daemon-reload
   if [[ $mode == stop ]]; then
     [[ $phase == quiescing && $status == Running ]]
-    "$runner" abandon-capture "$(jq -r .recovery_point "$journal")"
+    "$runner" abandon-capture hostlab-app "$(jq -r .recovery_point "$journal")"
   else
     [[ $phase == snapshotted && $status == Stopped ]]
     systemctl start backup-guests.service

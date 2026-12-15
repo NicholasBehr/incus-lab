@@ -14,7 +14,7 @@ for fault in before-stop after-stop after-snapshot-1 after-snapshot-2 before-sta
   phase=$(jq -r .phase "$journal")
   if [[ $phase == quiescing ]]; then
     if systemctl start backup-guests.service; then echo 'partial capture accepted' >&2; exit 1; fi
-    "$runner" abandon-capture "$point"
+    "$runner" abandon-capture hostlab-app "$point"
     [[ $(jq -r .phase "$journal") == abandoned ]]
     # Explicitly remove only this test's rejected snapshots after proving recovery.
     for pool_role in fast:persist bulk:persist-data; do

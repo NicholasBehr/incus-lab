@@ -201,7 +201,7 @@ Inspect the marker and reconcile the service before clearing it:\n"
         } else {
             message.push_str("Inspect the affected instances, persistent volumes, snapshots and backup journals.\n");
             message.push_str("  sudo incus list --all-projects\n");
-            message.push_str("  sudo backup-guests plan\n");
+            message.push_str("  sudo backup-guests run --plan\n");
         }
         message.push_str("After inspection and any needed repair, clear this marker with:\n");
         message.push_str(&format!("  sudo backup-guests resolve-lifecycle {id}\n"));

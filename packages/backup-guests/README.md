@@ -27,19 +27,23 @@ helpers. They are not production entry points. `capture-hostlab` has explicit
 fault-injection points used to test durable state transitions; the production
 binary has no environment-controlled crash hooks.
 
-Production root rotation uses `run-service NAME` through the credential-bearing
+Production root rotation uses `run NAME --yes` through the credential-bearing
 `backup-guests-service@NAME.service` template, then
 `with-lock --require-backup NAME UNIX_NANOSECONDS -- COMMAND`. The latter checks
 the existing cleaned journal against the current instance UUID and volume set
-before starting a lifecycle command. Scheduled `run` still covers all services.
+before starting a lifecycle command. Scheduled `run --yes` still covers all services.
 
-`catalog` lists historical production recovery points as JSON. New captures escrow
+`history [NAME]` lists historical production recovery points; `--json` provides
+structured output and `--verify` checks archived contents and referenced images.
+All service operations implicitly target `prod`; there is no project argument.
+`run [NAME]` and `prune [NAME]` preview and ask once, with `--plan` for inspection
+and `--yes` for systemd or explicitly approved automation. New captures escrow
 the exact immutable Incus image in a separate encrypted archive before data backup
 completion. `deploy-guest recover prod` provides selection, planning, confirmation
 and locked recovery using this package’s verified archive APIs. Image archives are
 not selected by per-service pruning.
 
-`remove prod NAME` explicitly forgets this host's selected service history after
+`remove NAME` explicitly forgets this host's selected service history after
 preview and confirmation, using the append-only key. It removes only images no
 remaining managed recovery point references. Borg checks the approved native
 archive IDs under its exclusive delete lock; compaction is separate. The existing

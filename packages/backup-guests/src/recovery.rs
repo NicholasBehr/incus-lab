@@ -223,6 +223,11 @@ impl BorgClient {
             )?)
             .map_err(|e| e.to_string())?;
             validate_manifest(&manifest, archive)?;
+            // Delimiters may occur inside a service name. Only authenticated
+            // manifest classification decides whether this is production history.
+            if manifest.project != "prod" {
+                continue;
+            }
             let retained = archives.contains(&manifest.recovery_metadata.image_archive);
             result.push(RecoveryPoint {
                 archive: archive.clone(),

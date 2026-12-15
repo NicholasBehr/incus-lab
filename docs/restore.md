@@ -35,7 +35,7 @@ sudo --preserve-env=BORG_REPO,BORG_PASSCOMMAND,BORG_RSH \
   deploy-guest recover prod SERVICE ARCHIVE --plan
 ```
 
-`backup-guests catalog` prints Borg recovery points as JSON. Catalog discovery
+`backup-guests history --json` prints Borg recovery points as JSON. Catalog discovery
 checks manifests and image references; it is not a full data verification. Apply
 runs Borg data checks on the selected data archive and any downloaded image
 archive before changing an existing instance. An independently validated local

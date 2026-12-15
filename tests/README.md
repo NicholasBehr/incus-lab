@@ -129,3 +129,8 @@ fixtures. It tests the configured append-only credential, native logical archive
 and exclusive-image deletion, shared-image preservation, live and removed guest
 history, confirmation/drift/failure cleanup, future capture and separate
 full-access compaction. Committed segment bytes must survive append-only removal.
+
+`hostlab-backup-cli.py RUNNER` runs only on the disposable marked backup host. It
+checks scoped backup and retention approvals, inspection without mutation,
+approval drift, history metadata versus full data/image verification, and scheduled
+noninteractive execution using the configured append-only identity.

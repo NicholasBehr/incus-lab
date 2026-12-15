@@ -40,7 +40,7 @@ let
   verifyService = configured.config.systemd.services.backup-guests-verify;
   verifyTimer = configured.config.systemd.timers.backup-guests-verify;
 in
-assert service.serviceConfig.ExecStart == "${runner}/bin/backup-guests run";
+assert service.serviceConfig.ExecStart == "${runner}/bin/backup-guests run --yes";
 assert builtins.elem "borg-passphrase:/var/lib/incus-backup-credentials/passphrase"
   service.serviceConfig.LoadCredential;
 assert builtins.elem "repository:/var/lib/incus-backup-credentials/repository"
@@ -48,7 +48,7 @@ assert builtins.elem "repository:/var/lib/incus-backup-credentials/repository"
 assert nixpkgs.lib.hasPrefix "/nix/store/" service.environment.BORG_PASSCOMMAND;
 assert builtins.elem "incus.service" service.requires;
 assert builtins.elem "/persist" service.unitConfig.RequiresMountsFor;
-assert targetService.serviceConfig.ExecStart == "${runner}/bin/backup-guests run-service %i";
+assert targetService.serviceConfig.ExecStart == "${runner}/bin/backup-guests run %i --yes";
 assert targetService.serviceConfig.LoadCredential == service.serviceConfig.LoadCredential;
 assert targetService.environment == service.environment;
 assert targetService.path == service.path;
@@ -78,5 +78,5 @@ assert
   == service.serviceConfig.LoadCredential;
 assert
   configured.config.systemd.services.backup-guests-maintain.serviceConfig.ExecStart
-  == "${runner}/bin/backup-guests prune";
+  == "${runner}/bin/backup-guests prune --yes";
 true

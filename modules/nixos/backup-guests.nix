@@ -68,7 +68,8 @@ let
     serviceConfig = {
       Type = "oneshot";
       User = "root";
-      ExecStart = if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests run";
+      ExecStart =
+        if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests run --yes";
       LoadCredential = borgCredentials;
       StateDirectory = "incus-backup";
       StateDirectoryMode = "0700";
@@ -203,7 +204,8 @@ in
           serviceConfig = {
             Type = "oneshot";
             User = "root";
-            ExecStart = if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests prune";
+            ExecStart =
+              if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests prune --yes";
             LoadCredential = borgCredentials;
             StateDirectory = "incus-backup";
             StateDirectoryMode = "0700";
@@ -217,7 +219,7 @@ in
           description = "Back up one production service before root rotation";
           serviceConfig = backupService.serviceConfig // {
             ExecStart =
-              if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests run-service %i";
+              if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests run %i --yes";
           };
         };
         backup-guests-verify = {

@@ -110,7 +110,7 @@ impl Recovery {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalSnapshot {
     pub intent: SnapshotIntent,
     pub record: Option<Recovery>,

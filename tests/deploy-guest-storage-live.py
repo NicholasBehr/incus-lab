@@ -60,7 +60,7 @@ def main():
         # while retaining the synthetic unit's credential/environment settings.
         unit, count = re.subn(r"(?m)^ExecStart=.*\n", "", unit)
         assert count >= 1
-        unit += f"\n[Service]\nExecStart={backup}/bin/backup-guests run-service %i\n"
+        unit += f"\n[Service]\nExecStart={backup}/bin/backup-guests run %i --yes\n"
         template.write_text(unit)
         run("systemctl", "daemon-reload")
         systemctl = fake / "systemctl"

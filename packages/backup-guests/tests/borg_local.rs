@@ -275,7 +275,7 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
     point.project = "prod".into();
     let stage = stage(&root, &point);
     let mut expected = Vec::new();
-    for service in ["deleted-service", "deleted-service-extra"] {
+    for service in ["deleted-service", "deleted-service--extra"] {
         for index in 1..=3 {
             let mut manifest: Manifest =
                 serde_json::from_slice(&fs::read(stage.join("manifest.json")).unwrap()).unwrap();
@@ -331,7 +331,30 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
         .unwrap()
         .with_environment("BORG_PASSPHRASE", PASSPHRASE)
         .with_environment("BORG_BASE_DIR", root.join("borg-state").to_str().unwrap());
-    let preview = client.prune("testhost", true).unwrap();
+    let scoped = client
+        .prune("testhost", Some("deleted-service"), true)
+        .unwrap();
+    assert_eq!(scoped.retained.len(), 2);
+    assert!(scoped
+        .retained
+        .iter()
+        .all(|m| m.instance == "deleted-service"));
+    let committed = client
+        .prune("testhost", Some("deleted-service"), false)
+        .unwrap();
+    assert_eq!(committed.retained, scoped.retained);
+    let names = String::from_utf8(borg(&["list", "--short", repo], &root, None).stdout).unwrap();
+    assert_eq!(
+        names
+            .lines()
+            .filter(|n| n.starts_with("testhost--prod--deleted-service--extra--"))
+            .count(),
+        3
+    );
+    assert!(!names
+        .lines()
+        .any(|n| n == "testhost--prod--deleted-service--backup-guests-123-2"));
+    let preview = client.prune("testhost", None, true).unwrap();
     let mut preview_names: Vec<_> = preview
         .retained
         .iter()
@@ -344,8 +367,8 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
         .collect();
     preview_names.sort();
     let before = borg(&["list", "--short", repo], &root, None);
-    assert_eq!(String::from_utf8(before.stdout).unwrap().lines().count(), 9);
-    let committed = client.prune("testhost", false).unwrap();
+    assert_eq!(String::from_utf8(before.stdout).unwrap().lines().count(), 8);
+    let committed = client.prune("testhost", None, false).unwrap();
     let mut committed_names: Vec<_> = committed
         .retained
         .iter()
@@ -378,7 +401,7 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
             .success()
     );
     let before = borg(&["list", "--short", repo], &root, None).stdout;
-    assert!(client.prune("testhost", false).is_err());
+    assert!(client.prune("testhost", None, false).is_err());
     assert_eq!(borg(&["list", "--short", repo], &root, None).stdout, before);
     fs::remove_dir_all(root).unwrap();
 }
@@ -481,7 +504,42 @@ fn retained_image_is_shared_verified_and_required_for_recovery() {
     .success());
     let catalog = client.recovery_catalog().unwrap();
     assert_eq!(catalog.len(), 1);
+    // A test service can contain the production delimiter in its name. The
+    // catalog must use the manifest's project rather than substring membership.
+    let mut test_manifest = catalog[0].manifest.clone();
+    test_manifest.project = "test".into();
+    test_manifest.instance = "fixture--prod--extra".into();
+    for volume in &mut test_manifest.volumes {
+        volume.source = format!(
+            "{}-{}",
+            test_manifest.instance,
+            volume.mount.trim_start_matches('/')
+        );
+    }
+    fs::write(
+        stage.join("manifest.json"),
+        serde_json::to_vec(&test_manifest).unwrap(),
+    )
+    .unwrap();
+    let test_archive = format!(
+        "{repo}::testhost--test--fixture--prod--extra--{}",
+        test_manifest.recovery_point
+    );
+    assert!(borg(
+        &["create", &test_archive, "manifest.json"],
+        &root,
+        Some(&stage)
+    )
+    .status
+    .success());
+    fs::write(
+        stage.join("manifest.json"),
+        serde_json::to_vec(&catalog[0].manifest).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(client.recovery_catalog().unwrap().len(), 1);
     assert_eq!(catalog[0].archive, archive);
+    client.verify_recovery_point(&catalog[0]).unwrap();
     assert!(catalog[0].image_retained);
     assert_eq!(
         catalog[0].manifest.recovery_metadata.image_archive,
@@ -510,7 +568,7 @@ fn retained_image_is_shared_verified_and_required_for_recovery() {
         fs::read(restored_image.join("image.rootfs")).unwrap(),
         payload
     );
-    client.prune("testhost", false).unwrap();
+    client.prune("testhost", None, false).unwrap();
     assert_eq!(client.retained_image(&fingerprint).unwrap(), record);
     fs::write(image.join("image.rootfs"), "corrupt").unwrap();
     assert!(check_image_files(&image, &record).is_err());

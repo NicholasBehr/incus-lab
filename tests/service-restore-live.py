@@ -188,7 +188,7 @@ def main():
         original_acl = guest('getfacl', '-np', '/persist/metadata')
         before_map = query(f'instances/{name}')['config'].get('volatile.idmap.current')
         run('systemctl', 'start', f'backup-guests-service@{name}.service')
-        points = [p for p in json.loads(run(backup_binary, 'catalog')) if p['manifest']['instance'] == name and p['manifest']['recovery_metadata']['configuration_revision'] == revision]
+        points = [p for p in json.loads(run(backup_binary, 'history', '--json')) if p['manifest']['instance'] == name and p['manifest']['recovery_metadata']['configuration_revision'] == revision]
         assert len(points) == 1 and points[0]['image_retained']
         assert points[0]['manifest']['schema_version'] == 2
         assert points[0]['manifest']['recovery_metadata']['image_archive'].endswith(image)
@@ -274,7 +274,7 @@ def main():
     assert approved['name'] == last[1] and approved['project']=='prod'
     assert len(approved['volumes']) == 2
     assert not any(i['name']==last[1] for i in query('instances?recursion=1'))
-    assert 'lifecycle' in run(backup_binary,'run-service',last[1],good=False)
+    assert 'lifecycle' in run(backup_binary,'run',last[1],'--yes',good=False)
     os.environ['PATH'] = original_path
     # Operator reconciliation takes the same filesystem lock; the durable
     # lifecycle block stays present until every approved resource is absent.
@@ -306,7 +306,7 @@ def main():
     code, output = terminal(last[0])
     assert code != 0 and marker.exists()
     assert query(f'instances/{last[1]}')['status'] == 'Stopped'
-    assert 'lifecycle' in run(backup_binary, 'run-service', last[1], good=False)
+    assert 'lifecycle' in run(backup_binary, 'run', '--yes', last[1], good=False)
     print('PASS: failed copy retains stopped destination, fenced original and durable lifecycle block; inspect/discard this synthetic outer VM', flush=True)
 
 

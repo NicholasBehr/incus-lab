@@ -35,7 +35,7 @@ def main():
                       BORG_PASSCOMMAND='cat /root/borg-passphrase',
                       BORG_RSH='ssh -i /root/borg-hostlab-key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/borg-known-hosts',
                       BORG_BASE_DIR='/var/cache/incus-backup/borg')
-    original = json.loads(run(backup, 'catalog'))[0]['manifest']
+    original = json.loads(run(backup, 'history', '--json'))[0]['manifest']
     os.environ['BORG_REPO'] = repo
     run('borg', 'init', '--encryption=repokey')
     # Pruning uses the same append-only SSH authorization as scheduled maintenance.
@@ -103,11 +103,11 @@ def main():
     listing = run(deploy, 'recover', 'prod', name, '--list')
     assert 'local snapshots; incomplete or detached' in listing and 'Borg' in listing
     assert listing.count('pre-upgrade-2 |') == 1, listing
-    preview = run(backup, 'prune-dry-run')
+    preview = run(backup, 'prune', '--plan')
     assert 'would prune local snapshot' in preview and 'ZFS dependencies' in preview
     assert 'pre-upgrade-2' in preview and snapshots('bulk', f'{name}-persist-data') == before
     assert len(json.loads(run('borg', 'list', '--json'))['archives']) == 3
-    output = run(backup, 'prune')
+    output = run(backup, 'prune', '--yes')
     assert 'pruned local snapshot' in output and not marker.exists()
     assert snapshots('bulk', f'{name}-persist-data') == {'pre-upgrade-1', 'pre-upgrade-3'}
     assert snapshots('bulk', retained) == {'pre-upgrade-1', 'pre-upgrade-3'}
@@ -127,9 +127,9 @@ def main():
     shim.chmod(0o755)
     previous_path = os.environ['PATH']
     os.environ['PATH'] = f'{shims}:{previous_path}'
-    failure = run(backup, 'prune', good=False)
+    failure = run(backup, 'prune', '--yes', good=False)
     assert marker.exists() and 'resolve-lifecycle' in failure
-    assert 'resolve-lifecycle' in run(backup, 'prune', good=False)
+    assert 'resolve-lifecycle' in run(backup, 'prune', '--yes', good=False)
     os.environ['PATH'] = previous_path
     run(backup, 'resolve-lifecycle', json.loads(marker.read_text())['id'])
     # Exercise the scheduled runner with the same native tools and Incus
@@ -138,14 +138,15 @@ def main():
     assert not dropin.exists()
     dropin.parent.mkdir(parents=True, exist_ok=True)
     dropin.write_text('[Unit]\nRequires=incus.service\nAfter=incus.service\nRequiresMountsFor=/var/lib/incus\n'
-                      '[Service]\nExecStart=\nExecStart=' + str(backup) + ' prune\n'
+                      '[Service]\nExecStart=\nExecStart=' + str(backup) + ' prune --yes\n'
                       'Environment="BORG_REPO=' + repo + '"\n'
                       'Environment="PATH=' + previous_path + '"\n')
     run('systemctl', 'daemon-reload')
     run('systemctl', 'start', 'backup-guests-maintain.service')
     assert run('systemctl', 'show', 'backup-guests-maintain.service', '-p', 'Result', '--value').strip() == 'success'
     dropin.unlink()
-    dropin.parent.rmdir()
+    if not any(dropin.parent.iterdir()):
+        dropin.parent.rmdir()
     run('systemctl', 'daemon-reload')
     assert snapshots('fast', f'{name}-persist') == {'pre-upgrade-1', 'pre-upgrade-3', 'manual-review'}
     assert not marker.exists()
@@ -160,7 +161,7 @@ def main():
     archives = json.loads(run('borg', 'list', '--json'))['archives']
     retained_names = {archive['name'] for archive in archives}
     assert len(retained_names) == 2
-    run(backup, 'prune')
+    run(backup, 'prune', '--yes')
     assert {archive['name'] for archive in json.loads(run('borg', 'list', '--json'))['archives']} == retained_names
     assert not marker.exists()
     print('PASS: removed service retains its policy-selected Borg history with no remaining local resources', flush=True)

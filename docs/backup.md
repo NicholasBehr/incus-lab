@@ -87,17 +87,27 @@ See [Borg environment variables](https://borgbackup.readthedocs.io/en/1.4.4/usag
 
 ## Capture, upload and cleanup
 
-`backup-guests plan` prints a read-only JSON plan and exits unsuccessfully for
-contract violations. Discovery uses Incus's structured API, explicit `prod`
-scope, and argument arrays. It validates canonical volume names, actual pool
-type, filesystem content, exclusivity, independence from instance deletion,
-allowed pool placement, and explicit VirtioFS without unsafe caching for VMs.
-An invalid service is reported and untouched; independent valid services may
-still complete, but the overall run reports failure.
+All service commands are production-only: `backup-guests` never accepts a
+project argument or captures `test` guests. `run [NAME]`, `history [NAME]`,
+`prune [NAME]`, `remove NAME` and `abandon-capture NAME POINT` use this boundary.
+Explicitly supplied repository credentials override the configured host append-only
+credentials for repository operations; `compact` always requires explicit credentials.
 
-`backup-guests run-service NAME` uses the same pipeline for exactly one production
-service. The credential-bearing `backup-guests-service@NAME.service` template calls
-it for `deploy-guest rotate`; scheduled backups still call `run` for all services.
+`backup-guests run [NAME]` prints its plan, including volume mappings, pool
+resources, contract violations and pending captures, then asks one yes/no question.
+`--plan` prints read-only JSON without loading Borg credentials or capturing data;
+contract violations produce a failing exit status. `--yes` approves unattended
+execution. Noninteractive execution without either flag is refused. Discovery and
+source identity are rechecked under the shared lock after approval; capacity is
+checked again before capture. Discovery validates canonical names, ZFS filesystem
+volumes, exclusive independent attachments, allowed pools and explicit VirtioFS
+without unsafe caching. Invalid services remain untouched; independent valid
+services may complete, with a failing overall result.
+
+The credential-bearing `backup-guests-service@NAME.service` template calls
+`run NAME --yes` for targeted deployment backups. The scheduled unit calls
+`run --yes` for all production services. Interactive operators can invoke the
+binary directly without choosing a systemd unit or supplying backup credentials.
 
 Each data archive and its referenced image archive form a complete recovery set for one service. Scheduled runs capture
 services sequentially, not at one shared instant. A targeted run adds a new archive
@@ -174,10 +184,21 @@ archive references it. Interrupted image uploads can be retried without publishi
 a successful data recovery point; a committed image without a data reference is
 safe to keep.
 
-`backup-guests catalog` discovers production services and historical recovery points
+`backup-guests history [NAME]` discovers production services and historical recovery points
 from Borg without requiring a surviving instance. It includes image-retention
 status, but does not run full data verification. See the interactive
 [restore command](restore.md).
+
+`history` checks manifest structure and image-record identity, and reports missing
+or invalid references. It includes removed services and source hosts; `NAME` is an
+exact service-name filter across those hosts. `--json` emits the shared Borg
+recovery catalog used by `deploy-guest recover`. `--verify` additionally checks
+each selected data archive's allowed file layout and encrypted data, and each
+referenced image's encrypted data. Shared images are verified once per invocation.
+Failures identify the affected points and return a nonzero exit status; ordinary
+listing explicitly says that data has not been verified. This does not replace a
+whole-repository `verify`, which also covers archives outside the selected history.
+Local ZFS points are included in `deploy-guest recover prod --list`.
 
 ## Interruption and lifecycle recovery
 
@@ -191,7 +212,7 @@ status, but does not run full data verification. See the interactive
 | `abandoning` | Retry the explicitly requested abandonment after checking identity. |
 | `abandoned` | Rejected capture; snapshots remain for operator inspection. |
 
-After inspecting an ambiguous capture, `backup-guests abandon-capture POINT`
+After inspecting an ambiguous capture, `backup-guests abandon-capture NAME POINT`
 resumes an originally running service only after identity and attachment checks,
 and marks that point abandoned. It never combines partial snapshots, deletes
 those snapshots, or restores data. After that inspection, `prune` may remove the abandoned snapshots when no matching
@@ -199,7 +220,9 @@ Borg archive remains; native holds and clone dependencies are preserved. Corrupt
 and changed identities require manual investigation.
 
 Use `backup-guests with-lock -- /path/to/reviewed-upgrade-script` for root changes
-and data migrations. It rejects pending captures, durably records the lifecycle
+and data migrations. This generic supervisor does not load backup credentials for
+arbitrary child commands; reviewed Borg commands must receive an explicit Borg
+environment. It rejects pending captures, durably records the lifecycle
 operation, and passes its lock to the child. Successful exit clears the marker.
 Failure, a missing executable, supervisor death, or host reboot leaves the marker
 and blocks new captures and maintenance. Inspect the operation and service
@@ -221,7 +244,7 @@ invoke another backup command while holding the lock.
 To explicitly forget a service's backup history, run on the host:
 
 ```sh
-sudo backup-guests remove prod NAME
+sudo backup-guests remove NAME
 ```
 
 This is separate from `deploy-guest remove`, which preserves Borg history. The
@@ -252,8 +275,13 @@ server-side compaction, using separate full-access credentials, later reclaims
 the deleted segments. Inspect unexpected deletions before compaction.
 
 `backup-guests verify` runs Borg `check --verify-data` without repair. The weekly
-verification unit does the same. `prune-dry-run` reports per-service retention;
-`prune` keeps 7 daily, 4 weekly, 12 monthly and 3 yearly points according to
+verification unit does the same. `prune [NAME]` previews per-service retention
+and local cleanup, asks yes/no, and then applies it. `--plan` only previews;
+`--yes` approves unattended execution. The approved Borg inventory and native
+retention decisions and local snapshot inventory are rechecked before mutation.
+A named prune selects exactly that service on this host, including its retained
+volume copies; other services remain untouched. Retention keeps 7 daily, 4 weekly,
+12 monthly and 3 yearly points per service according to
 [Borg 1 retention semantics](https://borgbackup.readthedocs.io/en/stable/usage/prune.html).
 It discovers historical services from repository manifests, so a
 deleted service still has a retention series even after all its local volumes
@@ -263,7 +291,7 @@ for retained recovery points and remaining local snapshots are a cache.
 Exact archive-prefix membership
 is checked before mutation, and other hosts/projects are excluded. Invalid or
 ambiguous manifests fail closed. Mutation requires no pending captures or
-lifecycle operation and a full data check. The maintenance unit runs prune
+lifecycle operation and a full data check. The maintenance unit runs `prune --yes`
 with the append-only backup key. After Borg commits retention, it lists the
 remaining archives and reconciles managed local service snapshots against that
 exact host/service/recovery-point set. Lifecycle snapshot descriptions bind them
@@ -272,7 +300,7 @@ capture snapshots. This includes copies on unattached retained volumes, without
 adding those volumes to backup capture. Unknown or malformed managed metadata
 fails closed before pruning; unrelated manual/root/test snapshots are excluded.
 
-`prune-dry-run` uses Borg's own retention decisions to preview both stores.
+`prune --plan` uses Borg's own retention decisions to preview both stores.
 Actual cleanup verifies native snapshot GUIDs and deletes through Incus without
 force. ZFS holds, clone dependencies and deferred destruction are reported and
 preserved; remove reviewed dependent resources before a later prune. Retained

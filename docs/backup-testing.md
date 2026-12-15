@@ -82,6 +82,7 @@ bash tests/hostlab-commit-interruption.sh "$capture" packages/backup-guests/targ
 bash tests/hostlab-full-restore.sh container "$cimage" tests/guest-storage-probe.py
 bash tests/hostlab-full-restore.sh virtual-machine "$vimage" tests/guest-storage-probe.py
 python3 tests/hostlab-backup-removal.py "$runner"
+python3 tests/hostlab-backup-cli.py "$runner"
 bash tests/hostlab-timers.sh
 bash tests/hostlab-reboot.sh prepare "$capture"
 ```
@@ -188,3 +189,7 @@ fresh encrypted synthetic repository: container and VirtioFS VM rollback,
 recreation after instance/volume/image loss, and failed-copy blocking. Container
 recovery used different isolated idmaps. This is historical evidence; rerun the
 suite after changing recovery behavior.
+
+The CLI fixture validates read-only scoped plans, terminal and unattended approval,
+source/repository drift refusal, production-only discovery, metadata versus payload
+verification, exact service retention, and configured append-only credential use.
