@@ -81,6 +81,7 @@ bash tests/hostlab-upload-interruption.sh
 bash tests/hostlab-commit-interruption.sh "$capture" packages/backup-guests/target/debug/examples/interrupt-archive-hostlab
 bash tests/hostlab-full-restore.sh container "$cimage" tests/guest-storage-probe.py
 bash tests/hostlab-full-restore.sh virtual-machine "$vimage" tests/guest-storage-probe.py
+python3 tests/hostlab-backup-removal.py "$runner"
 bash tests/hostlab-timers.sh
 bash tests/hostlab-reboot.sh prepare "$capture"
 ```
@@ -108,6 +109,14 @@ configuration is restored. Retention integration tests cover similarly named
 historical services and other-host/project exclusion. Append-only SSH tests
 check retained segments and denied repository deletion, not a false assumption
 that logical archive deletion is impossible.
+
+The backup-removal fixture runs after both full-restore rehearsals. It deletes
+the removed VM's historical points and exclusive image using the configured
+append-only key, and tests live-service history removal without stopping the
+guest or disabling future capture. It checks declined/nonterminal/scope refusal,
+approval drift, durable failure evidence and inspected reconciliation. Shared
+images and unrelated histories survive. Committed server segments remain intact
+until a separate full-access compaction; retained archives are verified afterward.
 
 ## Built reference images
 

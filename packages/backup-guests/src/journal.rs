@@ -226,6 +226,15 @@ Inspect the marker and reconcile the service before clearing it:\n"
     }
 
     pub fn begin_lifecycle(&self, id: &str, command: &[String]) -> Result<(), String> {
+        self.begin_lifecycle_with_details(id, command, serde_json::Value::Null)
+    }
+
+    pub fn begin_lifecycle_with_details(
+        &self,
+        id: &str,
+        command: &[String],
+        details: serde_json::Value,
+    ) -> Result<(), String> {
         self.require_no_lifecycle()?;
         let mut file = OpenOptions::new()
             .write(true)
@@ -235,7 +244,7 @@ Inspect the marker and reconcile the service before clearing it:\n"
             .map_err(|e| e.to_string())?;
         serde_json::to_writer_pretty(
             &mut file,
-            &serde_json::json!({"id": id, "command": command}),
+            &serde_json::json!({"id": id, "command": command, "details": details}),
         )
         .map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;

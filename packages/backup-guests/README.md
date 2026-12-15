@@ -8,13 +8,16 @@ with the [service contract](../../docs/service-contract.md) and
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
+cargo clippy --lib --bins --locked -- -D warnings
+cargo test --lib --bins --locked
 ```
 
 Local integration tests create encrypted disposable Borg repositories and
 exercise archive verification, recovery after commit, and retention. Borg 1
 must be available. Nix checks provide the pinned Borg and Rust toolchain.
+Use `nix build "path:$PWD#checks.x86_64-linux.rust-clippy" --no-link`
+from the repository root for all targets and integration tests; this also supplies
+the private adapter for the pinned Borg API.
 Live ZFS/Incus tests run only on the synthetic host documented in
 [backup testing](../../docs/backup-testing.md). See the
 [backup regression guide](../../docs/backup-testing.md) for validation.
@@ -35,3 +38,9 @@ the exact immutable Incus image in a separate encrypted archive before data back
 completion. `deploy-guest recover prod` provides selection, planning, confirmation
 and locked recovery using this package’s verified archive APIs. Image archives are
 not selected by per-service pruning.
+
+`remove prod NAME` explicitly forgets this host's selected service history after
+preview and confirmation, using the append-only key. It removes only images no
+remaining managed recovery point references. Borg checks the approved native
+archive IDs under its exclusive delete lock; compaction is separate. The existing
+lifecycle journal records the approved inventory and blocks work after failure.

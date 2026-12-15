@@ -85,6 +85,7 @@
       findutils
       gcc
       jq
+      python3
       rustc
       zfs
     ];

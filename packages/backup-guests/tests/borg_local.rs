@@ -584,3 +584,168 @@ fn recovery_refuses_symlinked_configuration_before_extracting() {
     assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn removal_is_exact_append_only_and_checks_approval_under_native_borg_lock() {
+    use backup_guests::recovery::ImageRecord;
+    use backup_guests::removal::Removal;
+    use std::collections::BTreeMap;
+    use std::process::Stdio;
+    let root = root();
+    fs::create_dir(&root).unwrap();
+    let repository = root.join("repo");
+    let repo = repository.to_str().unwrap();
+    assert!(borg(
+        &["init", "--encryption=repokey", "--append-only", repo],
+        &root,
+        None
+    )
+    .status
+    .success());
+    let client = BorgClient::new(repo)
+        .unwrap()
+        .with_environment("BORG_PASSPHRASE", PASSPHRASE)
+        .with_environment("BORG_BASE_DIR", root.join("borg-state").to_str().unwrap());
+    let image = |label: &str| {
+        let directory = root.join(label);
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("image.tar.xz");
+        fs::write(&path, label).unwrap();
+        let hash = Command::new("sha256sum").arg(path).output().unwrap();
+        let fingerprint = String::from_utf8(hash.stdout)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        client
+            .retain_exported_image(
+                &directory,
+                &ImageRecord {
+                    schema_version: 1,
+                    fingerprint: fingerprint.clone(),
+                    instance_type: "container".into(),
+                    properties: BTreeMap::new(),
+                    files: vec!["image.tar.xz".into()],
+                },
+            )
+            .unwrap();
+        fingerprint
+    };
+    let shared = image("shared");
+    let exclusive = image("exclusive");
+    let stage = stage(&root, &journal());
+    let original: Manifest =
+        serde_json::from_slice(&fs::read(stage.join("manifest.json")).unwrap()).unwrap();
+    let add = |host: &str, project: &str, name: &str, point: &str, image: &str| {
+        let mut manifest = original.clone();
+        manifest.host = host.into();
+        manifest.project = project.into();
+        manifest.instance = name.into();
+        manifest.recovery_point = format!("backup-guests-{point}");
+        manifest.recovery_metadata.root_image = image.into();
+        manifest.recovery_metadata.image_archive =
+            backup_guests::recovery::image_archive(image).unwrap();
+        for volume in &mut manifest.volumes {
+            volume.source = format!("{name}-{}", volume.mount.trim_start_matches('/'));
+            volume.snapshot = manifest.recovery_point.clone();
+        }
+        let archive = format!("{host}--{project}--{name}--{}", manifest.recovery_point);
+        fs::write(
+            stage.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(borg(
+            &["create", &format!("{repo}::{archive}"), "manifest.json"],
+            &root,
+            Some(&stage)
+        )
+        .status
+        .success());
+        archive
+    };
+    let first = add("testhost", "prod", "fixture", "first", &shared);
+    let second = add("testhost", "prod", "fixture", "second", &exclusive);
+    let other = add("testhost", "prod", "fixture-other", "other", &shared);
+    let foreign = add("otherhost", "prod", "fixture", "foreign", &shared);
+    let test = add("testhost", "test", "fixture", "test", &shared);
+    let unknown = format!("{repo}::testhost--default--fixture--backup-guests-forged");
+    assert!(
+        borg(&["create", &unknown, "manifest.json"], &root, Some(&stage))
+            .status
+            .success()
+    );
+    let before = borg(&["list", "--short", repo], &root, None).stdout;
+    assert!(client.plan_removal("testhost", "prod", "fixture").is_err());
+    assert_eq!(borg(&["list", "--short", repo], &root, None).stdout, before);
+    assert!(borg(&["delete", &unknown], &root, None).status.success());
+    let checkpoint = format!("{repo}::{first}.checkpoint");
+    assert!(borg(
+        &["create", &checkpoint, "manifest.json"],
+        &root,
+        Some(&stage)
+    )
+    .status
+    .success());
+    assert!(client.plan_removal("testhost", "prod", "fixture").is_err());
+    assert!(borg(&["delete", &checkpoint], &root, None).status.success());
+    assert!(client.plan_removal("testhost", "test", "fixture").is_err());
+    assert!(client.plan_removal("testhost", "prod", "missing").is_err());
+    let approved = client.plan_removal("testhost", "prod", "fixture").unwrap();
+    assert_eq!(approved.points.len(), 2);
+    assert_eq!(approved.images.len(), 1);
+    // A new reference added after approval must be caught inside the delete
+    // transaction itself, not only by the Rust preflight.
+    let new_owner = add("otherhost", "prod", "new-owner", "new", &exclusive);
+    let guard = std::env::var("BORG_REMOVE_HELPER")
+        .expect("run Borg adapter integration through the Nix check");
+    let mut child = Command::new(guard)
+        .arg("delete")
+        .arg(repo)
+        .args(approved.points.keys())
+        .args(&approved.images)
+        .env("BORG_PASSPHRASE", PASSPHRASE)
+        .env("BORG_BASE_DIR", root.join("borg-state"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), &approved).unwrap();
+    let denied = child.wait_with_output().unwrap();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("changed after approval"));
+    assert!(client.remove_archives(&approved).is_err());
+    let current = client.plan_removal("testhost", "prod", "fixture").unwrap();
+    assert!(current.images.is_empty());
+    let mut segments = Vec::new();
+    for directory in fs::read_dir(repository.join("data")).unwrap() {
+        for file in fs::read_dir(directory.unwrap().path()).unwrap() {
+            let path = file.unwrap().path();
+            segments.push((path.clone(), fs::read(path).unwrap()));
+        }
+    }
+    client.remove_archives(&current).unwrap();
+    let listing = String::from_utf8(borg(&["list", "--short", repo], &root, None).stdout).unwrap();
+    assert!(!listing.lines().any(|name| name == first || name == second));
+    for name in [&other, &foreign, &test, &new_owner] {
+        assert!(listing.lines().any(|line| line == name));
+    }
+    for (path, bytes) in segments {
+        assert_eq!(
+            fs::read(path).unwrap(),
+            bytes,
+            "append-only removal rewrote committed data"
+        );
+    }
+    let last_reference: Removal = client
+        .plan_removal("otherhost", "prod", "new-owner")
+        .unwrap();
+    assert_eq!(last_reference.images.len(), 1);
+    client.remove_archives(&last_reference).unwrap();
+    assert!(client.retained_image(&exclusive).is_err());
+    assert!(client.retained_image(&shared).is_ok());
+    client.verify_data().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

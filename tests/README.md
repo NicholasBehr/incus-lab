@@ -122,3 +122,10 @@ project survive. An injected deletion failure must block maintenance until the
 operation ID is inspected/resolved; retry and fixture cleanup are verified.
 After all local fixture resources are removed, pruning must still retain the
 same policy-selected Borg history for the removed service.
+
+Run `python3 tests/hostlab-backup-removal.py BACKUP_GUESTS_BINARY` after both
+`hostlab-full-restore.sh` rehearsals and before intentionally failing recovery
+fixtures. It tests the configured append-only credential, native logical archive
+and exclusive-image deletion, shared-image preservation, live and removed guest
+history, confirmation/drift/failure cleanup, future capture and separate
+full-access compaction. Committed segment bytes must survive append-only removal.

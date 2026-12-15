@@ -96,11 +96,18 @@ impl Manifest {
 struct RepositoryList {
     archives: Vec<ArchiveEntry>,
     encryption: Encryption,
+    repository: RepositoryIdentity,
 }
 
 #[derive(Deserialize)]
 struct ArchiveEntry {
     name: String,
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct RepositoryIdentity {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -119,7 +126,7 @@ struct Item {
 
 pub struct BorgClient {
     pub(crate) repository: String,
-    environment: BTreeMap<String, String>,
+    pub(crate) environment: BTreeMap<String, String>,
 }
 
 pub struct Retention {
@@ -272,24 +279,42 @@ impl BorgClient {
     }
 
     pub(crate) fn repository_archives(&self) -> Result<Vec<String>, String> {
+        Ok(self.repository_inventory(false)?.1.into_keys().collect())
+    }
+
+    pub(crate) fn repository_inventory(
+        &self,
+        checkpoints: bool,
+    ) -> Result<(String, BTreeMap<String, String>), String> {
         let version =
             String::from_utf8(self.run(&["--version"], None)?).map_err(|e| e.to_string())?;
         if !version.starts_with("borg 1.") {
             return Err("Borg 1.x is required by this archive adapter".into());
         }
-        let listed: RepositoryList =
-            serde_json::from_slice(&self.run(&["list", "--json", &self.repository], None)?)
-                .map_err(|e| format!("parse Borg repository listing: {e}"))?;
+        let mut args = vec!["list", "--json"];
+        if checkpoints {
+            args.push("--consider-checkpoints");
+        }
+        args.push(&self.repository);
+        let listed: RepositoryList = serde_json::from_slice(&self.run(&args, None)?)
+            .map_err(|e| format!("parse Borg repository listing: {e}"))?;
         if !listed.encryption.mode.starts_with("repokey")
             && !listed.encryption.mode.starts_with("keyfile")
         {
             return Err("unencrypted Borg repository rejected".into());
         }
-        Ok(listed
-            .archives
-            .into_iter()
-            .map(|entry| entry.name)
-            .collect())
+        let mut archives = BTreeMap::new();
+        for entry in listed.archives {
+            if !crate::recovery::fingerprint(&entry.id)
+                || archives.insert(entry.name, entry.id).is_some()
+            {
+                return Err("invalid or duplicate Borg archive identity".into());
+            }
+        }
+        if !crate::recovery::fingerprint(&listed.repository.id) {
+            return Err("invalid Borg repository ID".into());
+        }
+        Ok((listed.repository.id, archives))
     }
 
     /// Check reachability and encryption before a service is stopped.

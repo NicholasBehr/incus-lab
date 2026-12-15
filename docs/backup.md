@@ -218,6 +218,39 @@ invoke another backup command while holding the lock.
 
 ## Verification and retention
 
+To explicitly forget a service's backup history, run on the host:
+
+```sh
+sudo backup-guests remove prod NAME
+```
+
+This is separate from `deploy-guest remove`, which preserves Borg history. The
+backup command works whether the guest is live or removed, scopes selection to
+the current host and `prod`, and shows every selected recovery archive and any
+image archive no remaining managed recovery point references. References from
+other services, hosts and projects protect shared images. An absent service
+history or invalid/incomplete recovery metadata is refused before deletion.
+
+The command asks one yes/no question; `--yes-data-loss` explicitly approves a
+noninteractive deletion. It uses the configured append-only credentials unless
+an explicit Borg repository environment is supplied. No guest is stopped or
+deleted, and a live service will acquire new history on its next backup. Local
+snapshot caches are reconciled by the next `prune`.
+
+After confirmation, repository data is verified. The approved repository ID and
+complete archive-ID inventory are rechecked under Borg's exclusive delete lock
+before native multi-archive deletion, protecting against concurrent new image
+references and archive replacement. The pinned Borg adapter adds only this
+approval check; Borg owns deletion, transactions and append-only semantics.
+The existing host lifecycle lock excludes capture and maintenance. Failures or
+interruptions leave the approved inventory in the existing lifecycle journal;
+inspect committed history and resolve its exact operation ID before retrying.
+
+Logical deletion immediately removes archives from the catalog. It does not
+compact, delete the repository or create separate deletion markers. Scheduled
+server-side compaction, using separate full-access credentials, later reclaims
+the deleted segments. Inspect unexpected deletions before compaction.
+
 `backup-guests verify` runs Borg `check --verify-data` without repair. The weekly
 verification unit does the same. `prune-dry-run` reports per-service retention;
 `prune` keeps 7 daily, 4 weekly, 12 monthly and 3 yearly points according to

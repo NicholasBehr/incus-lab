@@ -650,6 +650,90 @@ fn maintenance(action: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn remove_history(project: &str, service: &str, yes: bool) -> Result<(), String> {
+    use std::io::{self, Write};
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("backup removal requires root on the host".into());
+    }
+    if project != PROJECT || !name_is_safe(service) {
+        return Err("usage: backup-guests remove prod NAME [--yes-data-loss]".into());
+    }
+    removal_repository()?;
+    let borg = BorgClient::new(&borg_repository()?)?;
+    let store = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))?;
+    store.require_no_lifecycle()?;
+    if store
+        .pending()?
+        .iter()
+        .any(|p| !matches!(p.phase, Phase::Cleaned | Phase::Abandoned))
+    {
+        return Err("backup removal refused while recovery points are pending".into());
+    }
+    let plan = borg.plan_removal(&host_name()?, project, service)?;
+    println!(
+        "Remove Borg history for {}/{}/{}",
+        plan.host, project, service
+    );
+    println!("Repository ID: {}", plan.repository_id);
+    println!("{} recovery archives:", plan.points.len());
+    for archive in plan.points.keys() {
+        println!("  {archive}");
+    }
+    println!(
+        "{} image archives with no remaining managed references:",
+        plan.images.len()
+    );
+    for image in &plan.images {
+        println!("  {image}");
+    }
+    println!("Archives disappear from the catalog immediately. Later compaction reclaims their storage.\nShared images, other service histories and guest data remain. A live service will be backed up again; local snapshot caches are reconciled by prune.");
+    if !yes {
+        if unsafe { libc::isatty(0) != 1 || libc::isatty(1) != 1 } {
+            return Err(
+                "backup removal requires an interactive terminal or --yes-data-loss".into(),
+            );
+        }
+        print!("Delete this backup history? [y/N] ");
+        io::stdout().flush().map_err(|e| e.to_string())?;
+        let mut answer = String::new();
+        io::stdin()
+            .read_line(&mut answer)
+            .map_err(|e| e.to_string())?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            return Err("operation declined; backup history unchanged".into());
+        }
+    }
+    let id = format!(
+        "lifecycle-remove-backups-{}-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos(),
+        std::process::id()
+    );
+    store.inherit_lock()?;
+    store.begin_lifecycle_with_details(
+        &id,
+        &[
+            "backup-guests".into(),
+            "remove".into(),
+            project.into(),
+            service.into(),
+        ],
+        serde_json::to_value(&plan).map_err(|e| e.to_string())?,
+    )?;
+    if let Err(error) = borg.remove_archives(&plan) {
+        return Err(format!("{error}\n{}", store.lifecycle_guidance(&id)));
+    }
+    store.resolve_lifecycle(&id)?;
+    println!(
+        "Removed {} recovery archives and {} unreferenced images; compaction remains separate.",
+        plan.points.len(),
+        plan.images.len()
+    );
+    Ok(())
+}
+
 fn abandon(point: &str) -> Result<(), String> {
     let store = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))?;
     let journals = store.pending()?;
@@ -738,6 +822,18 @@ fn removal_repository() -> Result<(), String> {
 
 fn main() {
     let args: Vec<_> = std::env::args().collect();
+    if args.get(1).is_some_and(|s| s == "remove") {
+        let result = if args.len() == 4 || (args.len() == 5 && args[4] == "--yes-data-loss") {
+            remove_history(&args[2], &args[3], args.len() == 5)
+        } else {
+            Err("usage: backup-guests remove PROJECT NAME [--yes-data-loss]".into())
+        };
+        if let Err(error) = result {
+            eprintln!("backup-guests: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.len() == 2 && args[1] == "recovery-export" {
         if let Err(error) = credential_recovery::export() {
             eprintln!("backup-guests: {error}");
@@ -948,7 +1044,7 @@ fn main() {
             "plan" | "run" | "verify" | "prune" | "prune-dry-run" | "compact"
         )
     {
-        eprintln!("usage: backup-guests <recovery-export|catalog|plan|run|verify|prune|prune-dry-run|compact|abandon-capture POINT|resolve-lifecycle ID|run-service INSTANCE|with-lock [--require-backup INSTANCE UNIX_NANOSECONDS] -- COMMAND [ARGS...]>");
+        eprintln!("usage: backup-guests <remove PROJECT NAME [--yes-data-loss]|recovery-export|catalog|plan|run|verify|prune|prune-dry-run|compact|abandon-capture POINT|resolve-lifecycle ID|run-service INSTANCE|with-lock [--require-backup INSTANCE UNIX_NANOSECONDS] -- COMMAND [ARGS...]>");
         std::process::exit(2);
     }
     if matches!(args[1].as_str(), "prune" | "prune-dry-run" | "compact") {

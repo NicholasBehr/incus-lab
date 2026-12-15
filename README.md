@@ -169,6 +169,7 @@ sudo systemctl start backup-guests-verify.service       # Verify repository data
 | `verify` | Verify encrypted Borg repository data without repair. |
 | `recovery-export` | Display the enrolled Borg recovery record in a private, unrecorded host terminal for independent storage; does not restore guest data. |
 | `catalog` | List historical service recovery points and referenced images as JSON. |
+| `remove PROJECT NAME` | Preview and confirm removal of this host's `prod` service history and images no remaining recovery point references. Uses the configured append-only key; `--yes-data-loss` approves noninteractive deletion. Archives disappear immediately; later compaction reclaims storage. Guest data and future backups remain enabled. |
 | `prune-dry-run` | Preview Borg retention and matching managed local snapshot cleanup. |
 | `prune` | Apply Borg retention and remove expired managed local snapshots; report ZFS dependencies. Server-side compaction reclaims deleted Borg segments. |
 | `compact` | Reclaim pruned segments using full-access maintenance credentials; normally scheduled at BorgBase, separate from the host's append-only key. |
