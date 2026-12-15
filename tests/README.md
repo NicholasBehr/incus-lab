@@ -1,10 +1,24 @@
 # Regression tests
 
 Run `nix flake check --no-update-lock-file --print-build-logs` on x86_64 Linux.
-CI validates the flake outputs and builds every x86_64 flake check. Paperless
-runs in a separate job so its dependency builds can overlap with the host,
-other guest, and Rust checks. Both jobs select from the same flake check list,
-so new checks are included automatically.
+CI validates the flake outputs and evaluates the expected outputs of every
+x86_64 flake check. Checks named after a guest configuration, with an optional
+hyphenated suffix, share a build job. The reference checks share a job, and
+everything else runs in core. New checks enter the plan automatically.
+
+An optional public Cachix cache lets the planner skip a group when all of its
+expected outputs have verifiable cache metadata. Build jobs use Nix substitution
+for available paths and build the rest. Missing configuration, unavailable
+outputs, or verification errors schedule the group for a normal build. Only
+pushes to `main` publish results.
+
+To enable the cache, set the repository Actions variables `CI_NIX_CACHE_NAME`
+and `CI_NIX_CACHE_PUBLIC_KEY` to the public Cachix cache name and signing key.
+Use a cache dedicated to this repository. In GitHub, restrict the
+`ci-cache-publish` environment to the branch `main`, then add the cache-scoped
+`CI_NIX_CACHE_WRITE_TOKEN` as an environment secret there. This keeps the token
+behind GitHub’s branch restriction. Configure the Cachix upstream to include
+`cache.nixos.org` to avoid uploading paths already available there.
 
 The job summaries show wall time and the slowest Nix activities. The
 `ci-timings-*` artifacts include start offsets and durations for individual

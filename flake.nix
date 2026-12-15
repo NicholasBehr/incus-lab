@@ -173,10 +173,29 @@
           type = "container";
         };
 
+      # Guest checks follow the guest's configuration name, with optional suffixes.
+      # Prefer the longest match when one guest name is a prefix of another.
+      lib.ciCheckGroups =
+        let
+          inherit (nixpkgs) lib;
+          guests = builtins.attrNames (removeAttrs self.nixosConfigurations (builtins.attrNames hosts)) ++ [
+            "reference"
+          ];
+          prefixes = builtins.sort (a: b: builtins.stringLength a > builtins.stringLength b) guests;
+          checkNames = builtins.attrNames self.checks.${system};
+          groupFor =
+            name: lib.findFirst (guest: name == guest || lib.hasPrefix "${guest}-" name) "core" prefixes;
+        in
+        builtins.groupBy groupFor checkNames;
+
+      lib.ciCheckOutputs = builtins.mapAttrs (
+        _: check: map (output: check.${output}.outPath) check.outputs
+      ) self.checks.${system};
+
       formatter.${system} = pkgs.nixfmt;
       packages.${system} = {
         disko = disko.packages.${system}.disko;
-        inherit (pkgs) sbctl;
+        inherit (pkgs) cachix sbctl;
         backup-guests = backupPackage;
         enroll-service = serviceEnrollPackage;
         guest-state = guestStatePackage;

@@ -12,13 +12,69 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CI_CACHE_NAME: ${{ vars.CI_NIX_CACHE_NAME }}
+  CI_CACHE_PUBLIC_KEY: ${{ vars.CI_NIX_CACHE_PUBLIC_KEY }}
+
 jobs:
+  plan:
+    name: Plan checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_builds: ${{ steps.plan.outputs.has_builds }}
+      cache_enabled: ${{ steps.plan.outputs.cache_enabled }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Export checked-out source
+        run: |
+          # Nix/libgit2 cannot read SHA-256 repositories yet. Export the exact
+          # checked-out commit without Git metadata, preserving the lock file.
+          source_dir="$RUNNER_TEMP/nix-source"
+          mkdir -p "$source_dir"
+          git archive HEAD | tar -x -C "$source_dir"
+      - name: Evaluate check outputs
+        run: |
+          flake="path:$RUNNER_TEMP/nix-source"
+          python3 tests/ci-nix.py check-groups eval --no-update-lock-file --json "$flake#lib.ciCheckGroups" > "$RUNNER_TEMP/groups.json"
+          python3 tests/ci-nix.py check-outputs eval --no-update-lock-file --json "$flake#lib.ciCheckOutputs" > "$RUNNER_TEMP/outputs.json"
+          # Evaluation above adds the Paperless lock metadata to the Nix store.
+          python3 tests/ci-nix.py flake-evaluation flake check "$flake" --no-build --no-update-lock-file
+      - name: Select build jobs
+        id: plan
+        run: python3 tests/ci-plan.py "$RUNNER_TEMP/groups.json" "$RUNNER_TEMP/outputs.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: ci-timings-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-report/*.tsv
+          retention-days: 14
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: nix-check-failure-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-report/*.log
+          retention-days: 1
+          if-no-files-found: ignore
+
   check:
-    name: CI (${{ matrix.shard }})
+    name: CI (${{ matrix.group }})
+    needs: plan
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-publish' || 'ci-readonly' }}
+      deployment: false
+    if: needs.plan.outputs.has_builds == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        shard: [core, paperless]
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -37,24 +93,32 @@ jobs:
           git archive HEAD | tar -x -C "$source_dir"
       - name: Build and test
         env:
-          SHARD: ${{ matrix.shard }}
-        run: bash tests/ci-stage.sh "$SHARD"
-      # Paperless evaluation copies the Python lock metadata into the store.
-      # The read-only flake check needs that path to exist already.
-      - name: Validate flake outputs
-        if: matrix.shard == 'paperless'
-        run: python3 tests/ci-nix.py flake-evaluation flake check "path:$RUNNER_TEMP/nix-source" --no-build --no-update-lock-file
+          GROUP: ${{ matrix.group }}
+          CHECKS: ${{ toJSON(matrix.checks) }}
+          CI_CACHE_ENABLED: ${{ needs.plan.outputs.cache_enabled }}
+        run: bash tests/ci-stage.sh "$GROUP" "$CHECKS"
+      - name: Publish verified check outputs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.cache_enabled == 'true'
+        continue-on-error: true
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CI_NIX_CACHE_WRITE_TOKEN }}
+        run: |
+          if [[ -z "$CACHIX_AUTH_TOKEN" ]]; then
+            echo "No cache write token configured"
+            exit 0
+          fi
+          nix run "path:$RUNNER_TEMP/nix-source#cachix" --no-update-lock-file -- push "$CI_CACHE_NAME" < "$RUNNER_TEMP/check-outputs"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || failure()
         with:
-          name: ci-timings-${{ matrix.shard }}-${{ github.run_attempt }}
+          name: ci-timings-${{ matrix.group }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ci-report/*.tsv
           retention-days: 14
           if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: nix-check-failure-${{ matrix.shard }}-${{ github.run_attempt }}
+          name: nix-check-failure-${{ matrix.group }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ci-report/*.log
           retention-days: 1
           if-no-files-found: ignore
