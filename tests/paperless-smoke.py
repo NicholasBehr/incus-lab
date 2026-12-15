@@ -122,6 +122,36 @@ if mode in ('seed', 'extend'):
             assert not doc['archived_file_name']
         else:
             assert doc['archived_file_name'], doc
+    # Exercise the actual packaged parser across the configured export profiles.
+    # These calls catch conversion API changes without creating more documents.
+    assert django("""
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import pikepdf
+from paperless.models import OutputTypeChoices
+from paperless.parsers.tika import TikaDocumentParser
+profiles = (
+    (OutputTypeChoices.PDF_A, '2'),
+    (OutputTypeChoices.PDF_A1, '2'),
+    (OutputTypeChoices.PDF_A2, '2'),
+    (OutputTypeChoices.PDF_A3, '3'),
+    (OutputTypeChoices.PDF, None),
+)
+for output, part in profiles:
+    with patch('paperless.parsers.tika.OutputTypeConfig', return_value=SimpleNamespace(output_type=output)):
+        with TikaDocumentParser() as parser:
+            document = Path('/tmp/paperless-office.odt')
+            mime = 'application/vnd.oasis.opendocument.text'
+            parser.parse(document, mime)
+            assert 'LibreOffice Rechnung English document' in parser.get_text()
+            assert parser.extract_metadata(document, mime)
+            assert parser.get_page_count(document, mime) == 1
+            with pikepdf.open(parser.get_archive_path()) as pdf:
+                assert pdf.open_metadata().get('pdfaid:part') == part
+print('profiles verified')
+""") == 'profiles verified'
+    print('PASS: Tika metadata and Gotenberg PDF/A-2, PDF/A-3 and plain PDF profiles')
     for _ in range(30):
         indexed = session.get('http://127.0.0.1:8000/api/documents/', params={'query': 'Rechnung'}, timeout=10).json()['count']
         if indexed == expected_count and not list(consume.iterdir()):

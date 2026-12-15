@@ -1,6 +1,6 @@
 # Home Assistant and ZHA
 
-`home-assistant` is a native NixOS Incus container with Home Assistant **2026.5.4**
+`home-assistant` is a native NixOS Incus container with Home Assistant **2026.12.2**
 from pinned Nixpkgs, ZHA, and the official Companion app's `mobile_app` integration.
 There is no Docker, Supervisor, HACS, MQTT broker or Zigbee2MQTT. Dependencies ship
 in the immutable image; runtime pip is disabled. This native installation is

@@ -21,7 +21,7 @@
     nftables.enable = true;
   };
   time.timeZone = "Europe/Zurich";
-  system.stateVersion = "26.05";
+  system.stateVersion = "26.11";
   boot.supportedFilesystems = [ "zfs" ];
 
   virtualisation.incus.preseed = {

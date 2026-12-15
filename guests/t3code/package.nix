@@ -9,13 +9,13 @@
 
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "t3code-server";
-  version = "0.1.15";
+  version = "0.1.16";
 
   # Package the upstream Linux CLI archive intact. It contains the server,
   # web client, native modules and resource monitor.
   src = fetchurl {
     url = "https://github.com/pingdotgg/t3code/releases/download/v${finalAttrs.version}/t3-${finalAttrs.version}-linux-x64.tar.gz";
-    hash = "sha256-6oCRPN+2yCNhTKwRDchrMtx6n7M2nO2s6gKe8IQU56Q=";
+    hash = "sha256-8bp+86ZAEmz9/9Mo4t28PWNKolEYmInxCyJCpIHUE8o=";
   };
 
   sourceRoot = "t3-${finalAttrs.version}-linux-x64";

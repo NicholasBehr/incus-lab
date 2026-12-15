@@ -1,9 +1,10 @@
 {
   lib,
   rustPlatform,
+  serviceRustPlatform ? rustPlatform,
   borgbackup,
 }:
-rustPlatform.buildRustPackage {
+serviceRustPlatform.buildRustPackage {
   pname = "incus-backup";
   version = "0.1.0";
   src = lib.fileset.toSource {

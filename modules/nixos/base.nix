@@ -19,11 +19,11 @@
   services = {
     resolved.enable = true;
     openssh.enable = false;
-    journald.extraConfig = ''
-      Storage=persistent
-      SystemMaxUse=256M
-      MaxRetentionSec=14day
-    '';
+    journald.settings.Journal = {
+      Storage = "persistent";
+      SystemMaxUse = "256M";
+      MaxRetentionSec = "14day";
+    };
   };
   security.sudo.wheelNeedsPassword = true;
   users = {

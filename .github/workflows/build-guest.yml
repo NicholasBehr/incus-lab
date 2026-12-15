@@ -40,13 +40,13 @@ jobs:
             echo "No successful main CI run found for $SOURCE_REVISION" >&2
             exit 1
           fi
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
           GIT_DEFAULT_HASH: sha256
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Build the selected guest
         env:
           GUEST: ${{ inputs.guest }}
@@ -88,7 +88,7 @@ jobs:
           printf 'guest=%s\nproject=%s\npayload=%s\nmetadata=%s\n' "$GUEST" "$project" "$payload" "$header" > "$out/release.txt"
           cd "$out"
           sha256sum "$payload" "$header" source-revision.txt flake.lock release.txt > SHA256SUMS
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.guest }}-${{ github.sha }}
           path: ${{ runner.temp }}/guest

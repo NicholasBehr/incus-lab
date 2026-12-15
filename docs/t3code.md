@@ -8,7 +8,7 @@ use the instance name; every instance advertises `tag:t3`. Missing metadata,
 invalid names/projects and mismatched volume markers prevent service startup.
 
 The pinned packages are in `guests/t3code/`: T3 CLI
-0.1.15 and Codex 0.177.1. Both use complete upstream release archives; there is no
+0.1.16 and Codex 0.177.4. Both use complete upstream release archives; there is no
 Electron removal patch. Git, GitHub CLI and Incus CLI are included. Cargo,
 rustc, rustfmt and Clippy are installed directly in the guest. The repository's
 `nix develop` shell remains available when you want the repo-pinned toolchain and
@@ -17,6 +17,15 @@ Nix formatters/linters; the guest has `nix-command` and `flakes` enabled. The
 tooling setup; `incus-test` covers disposable Incus operations. Upgrade the
 T3/Codex pins together after checking provider compatibility and running the
 regression and disposable UI checks described in [tests](../tests/README.md).
+
+T3 and Codex upgrades are immutable image changes. Update their Nix pins, build
+the replacement image, and have the operator redeploy through the backup-gated
+root rotation workflow. Do not install replacement CLIs in persistent state or
+override the provider's Binary path to bypass the image's pinned version.
+
+The image installs `/etc/t3code/policy.json` with `auto` as the default execution
+level for new threads. Users can override that default; existing threads retain
+their selected mode. Policy changes take effect when the replacement image boots.
 
 ## State and access
 
@@ -123,3 +132,11 @@ that CLI remains to be exercised for all providers. GitHub authentication was no
 tested with a disposable GitHub account. These are release acceptance gaps, not
 checks implicitly satisfied by building an artifact. No production deployment
 has been performed.
+
+### Terminal shell
+
+The service account uses interactive Bash and the server receives its absolute
+path in `SHELL`. T3 uses that variable to choose the web terminal's shell; an
+inherited `nologin` shell exits as soon as the terminal opens. The shell and
+server environment are part of the immutable image. Shared dependency pins are
+documented in [dependencies](dependencies.md).

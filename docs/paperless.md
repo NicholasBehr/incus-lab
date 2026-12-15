@@ -1,8 +1,9 @@
 # Paperless-ngx
 
 `paperless` is a native NixOS Incus container using Paperless-ngx **3.6.0**,
-PostgreSQL **17.12**, Redis **8.8.4** over a Unix socket, Apache Tika **3.4.0**
-and Gotenberg **8.40.0**. System dependencies come from the pinned Nixpkgs revision.
+PostgreSQL **19.0**, Redis **8.12.2** over a Unix socket, Apache Tika **4.3.0**
+and Gotenberg **9.13.1**. Python **3.14.10** runs the application; Tika uses
+Java 25. Shared system and application pins are described in [dependencies](dependencies.md).
 There is no Docker/OCI runtime. The Python runtime uses the upstream release's
 `pyproject.toml` and `uv.lock`, including its
 CPU wheels; uv2nix and the build tools are pinned in `flake.lock`. All dependencies
@@ -105,24 +106,20 @@ errors. Do not repeatedly log out or delete the state file to diagnose this.
 
 ## Upgrade and recovery
 
-Version 3.6.0 updates Tantivy to 0.27 and rebuilds the search index at startup;
-the scheduler runs upstream's conditional reindex after database migrations and
-before application services start. Allow extra startup time for existing
-collections. Its database migrations and new index must be treated as
-incompatible with the previous root. Keep the
-previous root paired with both volumes from the verified pre-upgrade recovery
-point; restoring that pair loses subsequent writes as described below. Tika stays
-on the supported 3.x maintenance line: 3.4.0 requires Java 17 or newer and caps
-multipart attachments at 50 MB by default. Tika 4 and a PostgreSQL major upgrade
-require separate migration work.
+The fresh-setup stack uses PostgreSQL 19 and Tika 4. Paperless's parser is patched
+to stream document bytes to Tika's `/rmeta/text` and `/meta` endpoints and normalize
+Tika 4's content metadata for the application. Office conversion uses Gotenberg
+9's `nativePdfa` field and preserves authored document fields with
+`updateIndexes=false`. The complete Tika distribution,
+including its libraries and plugins, is packaged in the image. Its worker heap is
+limited to 512 MiB, with one worker and explicit task/progress timeouts.
 
 Update the exact version and source hash in `guests/paperless/package.nix`, copy the
 matching release's `pyproject.toml` and `uv.lock` into `guests/paperless/python/`, and
 refresh the frontend pnpm hash. The package build compares both Python metadata
-files against its source and refuses mismatches. Keep PostgreSQL on major version
-17 during ordinary Paperless upgrades. A PostgreSQL major change is a separate,
-rehearsed migration using `pg_upgrade` or dump/restore, not an implicit directory
-switch or initialization of a new empty cluster.
+files against its source and refuses mismatches. Conversion service versions are
+shared through `lib/package-updates.nix`; Tika's distribution is pinned in
+`guests/paperless/tika.nix`.
 
 Rehearse ingestion and migrations with synthetic data, then rotate through
 `service-deploy rotate` on the operator's host. The fresh verified off-host backup
@@ -185,7 +182,8 @@ and retained files, targeted Borg backup, and failed/stale backup refusal.
 Inside an identified disposable guest, create `/run/paperless-disposable-test`,
 push `tests/paperless-smoke.py`, and run it using the package's `pythonEnv` interpreter
 with `seed`. It checks authentication/revocation, digital PDF text, image OCR,
-LibreOffice ODT conversion, German search and consume removal. After rebuilding
+LibreOffice ODT conversion, PDF/A-2/PDF/A-3/plain PDF export profiles, Tika
+metadata, German search and consume removal. After rebuilding
 that same guest root with the same volumes, recreate the runtime marker and script
 and run `verify` to check database IDs, document hashes and removal of root-only
 state. Then run `extend` on the upgraded root to import another synthetic PDF,

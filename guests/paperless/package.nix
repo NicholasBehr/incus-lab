@@ -6,10 +6,10 @@
   fetchFromGitHub,
   fetchPnpmDeps,
   pnpmConfigHook,
-  pnpm_10_latest,
+  pnpm_10,
   nodejs,
   dart-sass,
-  python312,
+  python314,
   pyproject-nix,
   uv2nix,
   pyproject-build-systems,
@@ -47,7 +47,7 @@ let
   workspace = uv2nix.lib.workspace.loadWorkspace {
     workspaceRoot = pythonMetadata;
   };
-  pythonSet = (callPackage pyproject-nix.build.packages { python = python312; }).overrideScope (
+  pythonSet = (callPackage pyproject-nix.build.packages { python = python314; }).overrideScope (
     lib.composeManyExtensions [
       pyproject-build-systems.overlays.wheel
       (workspace.mkPyprojectOverlay { sourcePreference = "wheel"; })
@@ -85,14 +85,14 @@ let
     inherit version;
     src = src + "/src-ui";
     pnpmDeps = fetchPnpmDeps {
-      pnpm = pnpm_10_latest;
+      pnpm = pnpm_10;
       inherit (finalAttrs) pname version src;
       fetcherVersion = 3;
       hash = "sha256-U/3HtnjL/hEFFaX7961HVKrgIRO1XOanixziPvmMfEA=";
     };
     nativeBuildInputs = [
       nodejs
-      pnpm_10_latest
+      pnpm_10
       pnpmConfigHook
     ];
     NG_CLI_ANALYTICS = "false";
@@ -118,6 +118,7 @@ in
 stdenv.mkDerivation {
   pname = "paperless-ngx";
   inherit version src;
+  patches = [ ./conversion-services.patch ];
   nativeBuildInputs = [
     makeWrapper
     gettext
@@ -173,8 +174,17 @@ stdenv.mkDerivation {
   '';
   passthru = {
     inherit frontend pythonEnv tesseract5;
-    # Compatibility with the NixOS module's evaluated (overridden) v2 defaults.
-    python = python312;
+    # NixOS evaluates these defaults; our units use the locked environment's wrappers.
+    python = python314;
+    dependencies = [
+      (
+        pythonEnv
+        // {
+          pythonModule = python314;
+          requiredPythonModules = [ ];
+        }
+      )
+    ];
   };
   propagatedBuildInputs = [ ];
   meta = {

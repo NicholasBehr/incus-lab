@@ -19,9 +19,10 @@ in
   boot.isContainer = true;
   system.installer.channel.enable = false;
   system.build.tarball = lib.mkForce (
-    import ./image.nix {
+    import ../../lib/container-image.nix {
       inherit pkgs;
       system = config.system.build.toplevel;
+      name = "home-assistant-container-image";
     }
   );
   networking.hostName = "";
@@ -183,5 +184,5 @@ in
       };
     };
   };
-  system.stateVersion = "26.05";
+  system.stateVersion = "26.11";
 }

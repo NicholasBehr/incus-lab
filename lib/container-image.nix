@@ -1,10 +1,13 @@
-# Stream the closure directly into the image instead of copying the entire Nix
-# store closure into a second staging tree (important for OCR/Office packages).
-{ pkgs, system }:
+# Stream a service closure without a second staging copy or parallel compression.
+{
+  pkgs,
+  system,
+  name,
+}:
 let
   closure = pkgs.closureInfo { rootPaths = [ system ]; };
 in
-pkgs.runCommand "paperless-container-image"
+pkgs.runCommand name
   {
     __structuredAttrs = true;
     nativeBuildInputs = [
@@ -21,5 +24,5 @@ pkgs.runCommand "paperless-container-image"
     sed 's|^/||' ${closure}/store-paths > paths
     tar --sort=name --mtime=@1 --owner=0 --group=0 --numeric-owner \
       -c -C "$PWD/root" . -C / --verbatim-files-from -T "$PWD/paths" \
-      | xz -T2 -0 > $out/tarball/rootfs.tar.xz
+      | xz -T1 -0 > $out/tarball/rootfs.tar.xz
   ''
