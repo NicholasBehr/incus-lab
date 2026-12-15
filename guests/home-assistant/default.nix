@@ -31,14 +31,22 @@ in
     pkgs.jq
   ];
   services.openssh.enable = false;
-  networking.firewall = {
-    enable = true;
-    interfaces.tailscale0.allowedTCPPorts = [ 443 ];
-  };
+  networking.firewall.enable = true;
   # The host grants only this service's bridge access to the radio. Inside the
   # guest only hass may open its TCP socket; management HTTP remains blocked.
   networking.nftables = {
     enable = true;
+    tables.home-assistant-ingress = {
+      family = "inet";
+      content = ''
+        chain input {
+          type filter hook input priority filter - 20; policy accept;
+          tcp dport 8123 iifname "lo" ip daddr 127.0.0.1 accept
+          tcp dport 8123 iifname "lo" ip6 daddr ::1 accept
+          tcp dport 8123 reject with tcp reset
+        }
+      '';
+    };
     tables.home-assistant-radio = {
       family = "inet";
       content = ''
@@ -66,7 +74,7 @@ in
     enable = true;
     tag = "tag:app";
     stateDirectory = "/persist/tailscale";
-    serve."/" = "http://127.0.0.1:8123";
+    tlsTerminatedUpstream = "tcp://127.0.0.1:8123";
     upstreamServices = [ "home-assistant.service" ];
   };
   services.serviceEnrollment = {
@@ -97,12 +105,6 @@ in
         time_zone = config.time.timeZone;
         unit_system = "metric";
       };
-      http = {
-        server_host = "127.0.0.1";
-        server_port = 8123;
-        use_x_forwarded_for = true;
-        trusted_proxies = [ "127.0.0.1" ];
-      };
       frontend = { };
       config = { };
       history = { };
@@ -132,7 +134,11 @@ in
     };
     home-assistant = {
       requires = [ "home-assistant-state.service" ];
-      after = [ "home-assistant-state.service" ];
+      bindsTo = [ "nftables.service" ];
+      after = [
+        "home-assistant-state.service"
+        "nftables.service"
+      ];
       serviceConfig.PrivateDevices = true;
     };
 

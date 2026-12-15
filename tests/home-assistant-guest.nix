@@ -41,8 +41,11 @@ assert builtins.all
     "service-tailscale-serve"
   ];
 assert c.services.home-assistant.configDir == "/persist/home-assistant";
-assert c.services.home-assistant.config.http.server_host == "127.0.0.1";
-assert c.services.home-assistant.config.http.trusted_proxies == [ "127.0.0.1" ];
+assert !(c.services.home-assistant.config ? http);
+assert c.services.serviceTailscale.tlsTerminatedUpstream == "tcp://127.0.0.1:8123";
+assert lib.hasInfix "--tls-terminated-tcp=443 tcp://127.0.0.1:8123"
+  c.systemd.services.service-tailscale-serve.script;
+assert builtins.elem "nftables.service" c.systemd.services.home-assistant.bindsTo;
 assert c.services.home-assistant.config ? zha;
 assert c.services.home-assistant.config ? mobile_app;
 assert !(c.services.home-assistant.config ? default_config);

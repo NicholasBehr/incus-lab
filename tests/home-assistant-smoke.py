@@ -34,8 +34,8 @@ assert sys.argv[1] in ("seed", "verify")
 mode = sys.argv[1]
 
 
-def request(path, data=None, token=None, form=False, expected=200, method=None):
-    headers = {}
+def request(path, data=None, token=None, form=False, expected=200, method=None, headers=None):
+    headers = dict(headers or {})
     if token:
         headers["Authorization"] = "Bearer " + token
     body = None
@@ -122,6 +122,15 @@ def websocket(token, valid=True):
             send({"id": 1, "type": "get_config"})
             result = receive()
             assert result["success"], "authenticated WebSocket API failed"
+            send({"id": 2, "type": "repairs/list_issues"})
+            repairs = receive()
+            assert repairs["success"], "could not read the Repairs panel"
+            assert not any(
+                issue["domain"] == "http" and issue["issue_id"] in {
+                    "deprecated_yaml", "deprecated_yaml_import_error", "yaml_still_present_after_migration",
+                }
+                for issue in repairs["result"]["issues"]
+            ), "HTTP YAML migration raised a repair"
 
 
 for _ in range(120):
@@ -133,13 +142,24 @@ for _ in range(120):
 else:
     raise AssertionError("Home Assistant API did not become ready")
 
+# TLS-terminated TCP delivers ordinary HTTP without adding proxy headers.
+http_store = json.loads(Path("/persist/home-assistant/.storage/http").read_text())["data"]
+assert http_store["pending"] is None, "HTTP settings require confirmation"
+assert not http_store["stable"].get("use_x_forwarded_for")
+request("/api/", expected=401, headers={
+    "Host": "home-assistant.example.test",
+})
+request("/api/", expected=400, headers={
+    "X-Forwarded-For": "192.0.2.1",
+    "X-Forwarded-Proto": "https",
+})
+
 # Direct bridge ingress must be unavailable, including from the guest itself.
 addresses = subprocess.check_output([
     "/run/current-system/sw/bin/hostname", "-I",
 ], text=True).split()
+assert addresses, "test guest needs a non-loopback address for the firewall check"
 for address in addresses:
-    if ":" in address or address.startswith("100."):
-        continue
     try:
         with socket.create_connection((address, 8123), timeout=2):
             raise AssertionError("Home Assistant exposed on the bridge")
@@ -170,8 +190,13 @@ else:
     tokens = login(proof)
 
 token = tokens["access_token"]
-config = request("/api/config", token=token)
-assert {"zha", "mobile_app", "recorder", "config"}.issubset(config["components"])
+for _ in range(60):
+    config = request("/api/config", token=token)
+    if {"zha", "mobile_app", "recorder", "config"}.issubset(config["components"]):
+        break
+    time.sleep(1)
+else:
+    raise AssertionError("Home Assistant integrations did not finish loading")
 assert "mqtt" not in config["components"]
 entries = request("/api/config/config_entries/entry", token=token)
 assert not {"met", "google_translate", "radio_browser", "shopping_list"}.intersection(

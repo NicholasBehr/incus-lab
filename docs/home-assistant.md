@@ -13,6 +13,11 @@ and scenes, then rebuild and rotate the root. `configuration.yaml` links to the
 immutable configuration. Frontend, history and logbook are enabled; automation,
 script and scene configuration is initially empty. `default_config` is omitted
 to avoid Bluetooth, multicast discovery and unrequested cloud integrations.
+Home Assistant uses its default HTTP settings. The guest firewall limits port
+8123 to loopback. Tailscale Serve terminates TLS on tailnet port 443 and forwards
+the byte stream to `127.0.0.1:8123`. Home Assistant sees the loopback peer for
+all clients. Leave **Trust X-Forwarded-For** off. Fresh installations require
+no HTTP settings confirmation.
 The package patch `declarative-onboarding.patch` suppresses upstream onboarding's
 automatic weather, Google TTS, radio browser and shopping-list integrations.
 Owner creation, ZHA setup, device pairing and mobile registration use the standard
@@ -87,7 +92,7 @@ the owner account. Add **Zigbee Home Automation** in **Settings → Devices &
 services**, select manual setup, `znp`, and `socket://192.168.1.2:7638`. Form a new
 network for this fresh installation, then pair devices. Check reconnect after
 restarting Home Assistant. There is no trusted-network login, Funnel, guest SSH,
-LAN listener or direct tailnet listener on port 8123.
+LAN or direct tailnet access to port 8123.
 
 Install official Home Assistant Companion and Tailscale on the phone. With
 Tailscale connected and authorized for the service, manually enter the **same
