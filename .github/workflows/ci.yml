@@ -35,13 +35,15 @@ jobs:
           source_dir="$RUNNER_TEMP/nix-source"
           mkdir -p "$source_dir"
           git archive HEAD | tar -x -C "$source_dir"
-      - name: Validate flake outputs
-        if: matrix.shard == 'core'
-        run: python3 tests/ci-nix.py flake-evaluation flake check "path:$RUNNER_TEMP/nix-source" --no-build --no-update-lock-file
       - name: Build and test
         env:
           SHARD: ${{ matrix.shard }}
         run: bash tests/ci-stage.sh "$SHARD"
+      # Paperless evaluation copies the Python lock metadata into the store.
+      # The read-only flake check needs that path to exist already.
+      - name: Validate flake outputs
+        if: matrix.shard == 'paperless'
+        run: python3 tests/ci-nix.py flake-evaluation flake check "path:$RUNNER_TEMP/nix-source" --no-build --no-update-lock-file
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || failure()
         with:
