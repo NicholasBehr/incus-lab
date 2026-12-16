@@ -1,9 +1,11 @@
 { lib, guest }:
 let
   c = guest.config;
+  serve = c.systemd.services.service-tailscale-serve;
   guard = "incus-guest-persistence.service";
   services = [
     "paperless-state"
+    "paperless-secret-key"
     "paperless-web"
     "paperless-consumer"
     "paperless-task-queue"
@@ -19,6 +21,12 @@ assert c.services.incusGuestPersistence.identityFromIncus;
 assert c.services.incusGuestPersistence.secondary;
 assert c.services.incusGuestPersistence.project == null;
 assert builtins.all (name: builtins.elem guard c.systemd.services.${name}.requires) services;
+assert builtins.elem "paperless-state.service" c.systemd.services.paperless-secret-key.requires;
+assert builtins.elem "paperless-state.service" c.systemd.services.paperless-secret-key.after;
+assert !(builtins.elem "paperless-web.service" serve.requires);
+assert builtins.elem "paperless-web.service" serve.after;
+assert builtins.elem "paperless-web.service" serve.wants;
+assert lib.hasInfix "systemctl restart paperless-web.service" serve.preStart;
 assert lib.hasPrefix "3." c.services.paperless.package.version;
 assert lib.hasInfix "document_index reindex --if-needed --no-progress-bar"
   c.systemd.services.paperless-scheduler.preStart;

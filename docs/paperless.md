@@ -81,6 +81,12 @@ addition to Tailscale access. No guest SSH or public/LAN application listener is
 configured. Tika, Gotenberg, PostgreSQL and Redis have no external ingress.
 The signing secret is generated once in root-owned `/persist/secrets/paperless.env`, is shared by all app
 units, and never appears in Git, the image, or the Nix store.
+On first boot, `paperless-secret-key` must wait for `paperless-state` to create
+this file. Serve starts after the web unit and uses `Wants=` because it restarts
+that same unit while applying the tailnet URL. A `Requires=` dependency here
+would propagate that restart back to Serve and can exhaust the web start limit.
+Before configuring the route, Serve checks that the restarted web worker
+answers on loopback with the enrolled hostname and HTTPS forwarding header.
 
 ### Enrollment troubleshooting
 
@@ -152,6 +158,15 @@ no nested host is needed. Use a task-specific non-ephemeral container with bound
 CPU, memory and root storage, `user.service.project=test`, and two independent
 test-owned volumes on `fast`. Attach them at `/persist` and `/persist-data`, then
 run `guest-state prepare --initialize` in the guest to initialize the volume markers.
+Restart the guest and check the units and HTTP endpoints in
+[`deployment.nix`](../guests/paperless/deployment.nix) without manually starting
+any services. Before enrollment, create `/run/paperless-disposable-test` and
+run [the Serve rehearsal](../tests/paperless-serve.sh) with Bash as guest root.
+It substitutes a synthetic Tailscale CLI only inside the activation and Serve
+units and verifies the route and HTTP response. Reboot the disposable guest
+afterwards to discard the runtime overrides and synthetic URL. This check
+does not exercise tailnet DNS, certificate issuance or client connectivity.
+
 Do not enroll a production Tailscale identity. Seed synthetic documents on the
 previous release, stop the test guest normally, rebuild its root with the new
 image while retaining both volumes, and run `verify` below. Inspect and remove

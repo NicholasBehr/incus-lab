@@ -15,6 +15,8 @@ let
     "paperless-web"
   ];
   stateServices = appServices ++ [
+    # The NixOS generator loads the environment file created by paperless-state.
+    "paperless-secret-key"
     "postgresql"
     "redis-paperless"
   ];
@@ -67,7 +69,6 @@ in
     tag = "tag:app";
     stateDirectory = "/persist/tailscale";
     serve."/" = "http://127.0.0.1:8000";
-    upstreamServices = [ "paperless-web.service" ];
   };
   services.serviceEnrollment = {
     enable = true;
@@ -162,10 +163,22 @@ in
       serviceConfig.EnvironmentFile = lib.mkAfter [ "-/run/paperless-url.env" ];
     }))
     {
+      # Requires would propagate the web restart back to Serve during its own
+      # startup. The synchronous restart below still gates Serve on success.
+      service-tailscale-serve.wants = [ "paperless-web.service" ];
+      service-tailscale-serve.after = [ "paperless-web.service" ];
       service-tailscale-serve.preStart = ''
         fqdn=$(${config.services.tailscale.package}/bin/tailscale status --json | ${pkgs.jq}/bin/jq -er '.Self.DNSName | rtrimstr(".") | select(length > 0)')
         printf 'PAPERLESS_URL=https://%s\nPAPERLESS_ALLOWED_HOSTS=%s,localhost,127.0.0.1\nPAPERLESS_CSRF_TRUSTED_ORIGINS=https://%s\n' "$fqdn" "$fqdn" "$fqdn" > /run/paperless-url.env
         ${pkgs.systemd}/bin/systemctl restart paperless-web.service
+        # Granian reports active before Django accepts requests. Probe with
+        # the same host and scheme as Serve before configuring the route.
+        ${pkgs.curl}/bin/curl --fail --silent --output /dev/null \
+          --retry 20 --retry-connrefused --retry-delay 1 --retry-max-time 25 --max-time 5 \
+          -H "Host: $fqdn" -H 'X-Forwarded-Proto: https' http://127.0.0.1:8000/ || {
+            echo "Paperless did not become ready for the tailnet URL" >&2
+            exit 1
+          }
       '';
       tika.environment.JAVA_TOOL_OPTIONS = "-Xmx512m";
       paperless-state = {
