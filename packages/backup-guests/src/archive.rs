@@ -465,7 +465,7 @@ impl BorgClient {
         )
         .map_err(|e| format!("read committed manifest: {e}"))?;
         manifest.validate(journal, host)?;
-        self.run(&["check", "--verify-data", &target], None)?;
+        self.readback(&target, "verifying committed persistence archive")?;
         self.verify_recovery_image(&manifest)?;
         Ok(manifest)
     }
@@ -594,15 +594,19 @@ impl BorgClient {
     ) -> Result<(), String> {
         crate::recovery::validate_manifest(&point.manifest, &point.archive)?;
         self.verify_archive(&point.archive, &point.manifest, Path::new("/"))?;
-        self.run(
-            &[
-                "check",
-                "--verify-data",
-                &format!("{}::{}", self.repository, point.archive),
-            ],
-            None,
-        )?;
-        Ok(())
+        self.readback(
+            &format!("{}::{}", self.repository, point.archive),
+            "verifying persistence archive",
+        )
+    }
+
+    pub(crate) fn readback(&self, target: &str, message: &str) -> Result<(), String> {
+        // Borg 1.x check --verify-data scans repository chunks even for a named archive.
+        // A dry-run extraction authenticates and decompresses this archive's data.
+        crate::timed(message, || {
+            self.run(&["extract", "--dry-run", target], None)
+                .map(|_| ())
+        })
     }
 
     /// A pre-existing archive is verified for idempotent crash recovery.
@@ -613,7 +617,7 @@ impl BorgClient {
         journal: &Journal,
         host: &str,
         stage: &Path,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Manifest), String> {
         journal.validate()?;
         if !matches!(journal.phase, Phase::Snapshotted | Phase::Resumed) || !safe_name(host) {
             return Err("invalid journal phase or host for archive".into());
@@ -640,7 +644,9 @@ impl BorgClient {
         )
         .map_err(|e| format!("parse staging manifest: {e}"))?;
         manifest.validate(journal, host)?;
-        self.retain_local_image(&journal.project, &manifest.recovery_metadata.root_image)?;
+        crate::timed("ensuring exact root image is retained off-host", || {
+            self.retain_local_image(&journal.project, &manifest.recovery_metadata.root_image)
+        })?;
         for file in [
             "config/instance.yaml",
             "config/expanded.yaml",
@@ -672,21 +678,19 @@ impl BorgClient {
             if journal.snapshots.len() == 2 {
                 arguments.push("volumes/persist-data");
             }
-            self.run(&arguments, Some(stage))?;
+            crate::timed("uploading persistence archive", || {
+                self.run(&arguments, Some(stage))
+            })?;
         }
         self.verify_archive(&archive, &manifest, stage)?;
-        self.run(
-            &[
-                "check",
-                "--verify-data",
-                &format!("{}::{archive}", self.repository),
-            ],
-            None,
+        self.readback(
+            &format!("{}::{archive}", self.repository),
+            "verifying persistence archive",
         )?;
         let mut archived = journal.clone();
         archived.phase = Phase::Archived;
         store.advance(&archived)?;
-        Ok(archive)
+        Ok((archive, manifest))
     }
 }
 

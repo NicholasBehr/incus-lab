@@ -51,7 +51,7 @@ def main():
         unit = run("systemctl", "cat", "backup-guests.service")
         assert "BORG_REPO=ssh://borg@10.78.0.3/./repo" in unit, "synthetic Borg only"
         backup = next(Path(p) for p in references if Path(p).name.endswith("-backup-guests-0.1.0"))
-        unit, count = re.subn(r"(?m)^ExecStart=.*?/bin/backup-guests run --yes$", f"ExecStart={backup}/bin/backup-guests run %i --yes", unit)
+        unit, count = re.subn(r"(?m)^ExecStart=.*?/bin/backup-guests run --yes$", f"ExecStart={backup}/bin/backup-guests run %i --yes --wait", unit)
         assert count == 1
         template.write_text(unit)
         run("systemctl", "daemon-reload")
@@ -170,7 +170,7 @@ else:
         images_before = {v["fingerprint"] for v in json.loads(incus("image", "list", "--format", "json"))}
         run(executable, "import", project, "2", good=False)
         assert images_before == {v["fingerprint"] for v in json.loads(incus("image", "list", "--format", "json"))}
-        resolve()  # Failure was before any import and the inspected image set is unchanged.
+        assert not journal.exists(), "failed import preparation must occur before taking the lifecycle lock"
         result = run(executable, "import", project, "1")
         alias = result.strip().splitlines()[-1]
         assert re.fullmatch(rf"{re.escape(kind)}-\d{{8}}T\d{{6}}", alias), result

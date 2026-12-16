@@ -189,7 +189,7 @@ fn encrypted_archive_restores_only_declared_volumes_and_replays_after_commit() {
             },
         )
         .unwrap();
-    let archive = client
+    let (archive, _) = client
         .archive_and_record(&store, &point, "testhost", &stage)
         .unwrap();
     assert_eq!(store.pending().unwrap()[0].phase, Phase::Archived);
@@ -229,7 +229,8 @@ fn encrypted_archive_restores_only_declared_volumes_and_replays_after_commit() {
     assert_eq!(
         client
             .archive_and_record(&replay_store, &replay_point, "testhost", &stage)
-            .unwrap(),
+            .unwrap()
+            .0,
         archive
     );
     assert_eq!(replay_store.pending().unwrap()[0].phase, Phase::Archived);
@@ -487,7 +488,7 @@ fn retained_image_is_shared_verified_and_required_for_recovery() {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    let archive = client
+    let (archive, _) = client
         .archive_and_record(&store, &point, "testhost", &stage)
         .unwrap();
     // Incomplete Borg checkpoints must not hide the completed recovery point.

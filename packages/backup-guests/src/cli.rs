@@ -4,6 +4,7 @@ pub struct Scope {
     pub name: Option<String>,
     pub plan: bool,
     pub yes: bool,
+    pub wait: bool,
     pub verify: bool,
     pub json: bool,
 }
@@ -13,6 +14,7 @@ pub fn scope(action: &str, args: &[String]) -> Result<Scope, String> {
         name: None,
         plan: false,
         yes: false,
+        wait: false,
         verify: false,
         json: false,
     };
@@ -21,6 +23,7 @@ pub fn scope(action: &str, args: &[String]) -> Result<Scope, String> {
         let flag = match (action, arg.as_str()) {
             ("run" | "prune", "--plan") => Some(&mut result.plan),
             ("run" | "prune", "--yes") => Some(&mut result.yes),
+            ("run", "--wait") => Some(&mut result.wait),
             ("history", "--verify") => Some(&mut result.verify),
             ("history", "--json") => Some(&mut result.json),
             _ if arg.starts_with('-') => return Err(format!("unsupported {action} option: {arg}")),
@@ -48,6 +51,9 @@ pub fn scope(action: &str, args: &[String]) -> Result<Scope, String> {
     }
     if result.plan && result.yes {
         return Err("--plan and --yes are mutually exclusive".into());
+    }
+    if result.wait && (result.name.is_none() || !result.yes) {
+        return Err("--wait requires a named service and --yes".into());
     }
     Ok(result)
 }
@@ -82,5 +88,8 @@ mod tests {
         }
         assert!(parse("history", &["--json", "--verify"]).unwrap().verify);
         assert!(parse("history", &["--yes"]).is_err());
+        assert!(parse("run", &["app", "--yes", "--wait"]).unwrap().wait);
+        assert!(parse("run", &["--yes", "--wait"]).is_err());
+        assert!(parse("run", &["app", "--wait"]).is_err());
     }
 }

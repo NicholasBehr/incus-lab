@@ -77,6 +77,8 @@ let
       CacheDirectoryMode = "0700";
       RuntimeDirectory = "incus-backup";
       RuntimeDirectoryMode = "0700";
+      # Other backup units may already be queued on the journal lock.
+      RuntimeDirectoryPreserve = "yes";
       UMask = "0077";
     };
   };
@@ -219,7 +221,7 @@ in
           description = "Back up one production service before root rotation";
           serviceConfig = backupService.serviceConfig // {
             ExecStart =
-              if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests run %i --yes";
+              if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests run %i --yes --wait";
           };
         };
         backup-guests-verify = {

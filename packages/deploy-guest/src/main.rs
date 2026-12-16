@@ -9,7 +9,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod storage;
 use storage::{Recovery, StoragePlan, Volume};
@@ -354,6 +354,21 @@ fn require(ok: bool, message: &str) -> Result<()> {
 fn progress(message: &str) {
     eprintln!("deploy-guest: {message}");
 }
+fn timed<T>(message: &str, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+    progress(message);
+    let start = Instant::now();
+    let result = operation();
+    let status = if result.is_ok() {
+        "completed"
+    } else {
+        "failed"
+    };
+    progress(&format!(
+        "{message} {status} after {:.1}s",
+        start.elapsed().as_secs_f64()
+    ));
+    result
+}
 fn name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 63
@@ -615,12 +630,15 @@ fn checksums(text: &str, expected: &BTreeSet<String>) -> Result<BTreeMap<String,
     require(sums.len() + 1 == expected.len(), "missing file checksums")?;
     Ok(sums)
 }
-fn import_artifact(
-    config: &Config,
-    project: &str,
-    expected_kind: Option<&str>,
-    run: &str,
-) -> Result<()> {
+#[derive(Deserialize, Serialize)]
+struct PreparedImport {
+    directory: PathBuf,
+    kind: String,
+    revision: String,
+    metadata: String,
+}
+
+fn prepare_import(config: &Config, run: &str, temp: &Temp) -> Result<PreparedImport> {
     require(
         !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()),
         "invalid GitHub Actions run ID",
@@ -644,10 +662,9 @@ fn import_artifact(
         .iter()
         .filter(|a| {
             a["expired"] == false
-                && a["name"].as_str().is_some_and(|artifact_name| {
-                    artifact_kind(artifact_name, revision)
-                        .is_ok_and(|kind| expected_kind.is_none_or(|expected| kind == expected))
-                })
+                && a["name"]
+                    .as_str()
+                    .is_some_and(|artifact_name| artifact_kind(artifact_name, revision).is_ok())
         })
         .collect();
     require(
@@ -669,20 +686,22 @@ fn import_artifact(
         config.checkout.to_str().ok_or("non-UTF-8 checkout")?,
         "fetch",
         "--no-tags",
+        "--no-write-fetch-head",
         "origin",
         revision,
     ]))?;
     spec(config, &kind, revision)?; // Exact Git definition must already be available locally.
-    let temp = Temp::new()?;
     let id = artifact["id"].as_u64().ok_or("invalid artifact ID")?;
     let digest = artifact["digest"]
         .as_str()
         .and_then(|s| s.strip_prefix("sha256:"))
         .ok_or("GitHub artifact digest is missing")?;
     require(hex(digest, &[64]), "invalid GitHub artifact digest")?;
-    progress(&format!("downloading artifact {id}"));
     let zip = temp.0.join("artifact.zip");
-    execute(gh(config, &format!("actions/artifacts/{id}/zip"))?.stdout(File::create(&zip)?))?;
+    timed(&format!("downloading artifact {id}"), || {
+        execute(gh(config, &format!("actions/artifacts/{id}/zip"))?.stdout(File::create(&zip)?))
+    })?;
+    let verification = Instant::now();
     progress(&format!("verifying artifact digest sha256:{digest}"));
     require(
         sha256(&zip)? == digest,
@@ -733,21 +752,50 @@ fn import_artifact(
         String::from_utf8(embedded)?.trim() == revision,
         "image metadata lacks the matching source pin",
     )?;
-    let alias = format!("{kind}-{}", utc_timestamp()?);
-    let aliases = query(project, "images/aliases?recursion=1")?;
-    require(
-        !aliases.as_array().ok_or("invalid image alias list")?.iter().any(|entry| entry["name"] == alias),
-        "image alias already exists for this second; retry import later (existing aliases are never overwritten)",
-    )?;
+    fs::remove_file(zip)?;
     progress(&format!(
-        "importing verified {kind} image into Incus project {project}"
+        "verified artifact in {:.1}s",
+        verification.elapsed().as_secs_f64()
     ));
-    execute(
-        incus(project)
-            .args(["image", "import"])
-            .arg(temp.0.join(metadata))
-            .arg(temp.0.join("rootfs.tar.xz"))
-            .args(["--alias", &alias]),
+    Ok(PreparedImport {
+        directory: temp.0.clone(),
+        kind,
+        revision: revision.into(),
+        metadata: metadata.clone(),
+    })
+}
+
+fn publish_import(config: &Config, project: &str, prepared: PreparedImport) -> Result<()> {
+    let PreparedImport {
+        directory,
+        kind,
+        revision,
+        metadata,
+    } = prepared;
+    let base = format!("{kind}-{}", utc_timestamp()?);
+    let aliases = query(project, "images/aliases?recursion=1")?;
+    let aliases = aliases.as_array().ok_or("invalid image alias list")?;
+    let alias_exists = |alias: &str| aliases.iter().any(|entry| entry["name"] == alias);
+    let alias = if alias_exists(&base) {
+        format!("{base}-{}", stamp()?)
+    } else {
+        base
+    };
+    require(
+        !alias_exists(&alias),
+        "image alias already exists; retry import later",
+    )?;
+    timed(
+        &format!("importing verified {kind} image into Incus project {project}"),
+        || {
+            execute(
+                incus(project)
+                    .args(["image", "import"])
+                    .arg(directory.join(metadata))
+                    .arg(directory.join("rootfs.tar.xz"))
+                    .args(["--alias", &alias]),
+            )
+        },
     )?;
     let imported = query(project, &format!("images/aliases/{alias}"))?;
     let fingerprint = imported["target"]
@@ -764,7 +812,7 @@ fn import_artifact(
     )?;
     for (key, value) in [
         ("kind", kind.as_str()),
-        ("revision", revision),
+        ("revision", revision.as_str()),
         ("repository", config.repository.as_str()),
     ] {
         if let Some(old) = image["properties"][format!("user.service.{key}")].as_str() {
@@ -787,7 +835,7 @@ fn import_artifact(
     ));
     // The operator-facing reference is also directly accepted by create/rotate.
     println!("{alias}");
-    Ok(()) // RAII removes downloads; Incus owns the retained image.
+    Ok(())
 }
 fn image_spec(config: &Config, project: &str, fingerprint: &str) -> Result<(Spec, String, String)> {
     require(
@@ -955,7 +1003,10 @@ fn set(project: &str, name: &str, values: &[String]) -> Result<()> {
     execute(incus(project).args(["config", "set", name]).args(values))
 }
 fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Result<()> {
-    let (spec, kind, revision) = image_spec(config, project, fingerprint)?;
+    let (spec, kind, revision) = timed(
+        &format!("reading local image definition for {project}/{name}"),
+        || image_spec(config, project, fingerprint),
+    )?;
     progress(&format!(
         "creating {project}/{name} from {kind} revision {revision}"
     ));
@@ -992,33 +1043,38 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
             &format!("size={}", volume.size),
         ]))?;
     }
-    execute(incus(project).args([
-        "init",
-        fingerprint,
-        name,
-        "--profile",
-        &spec.profile,
-        "-d",
-        "root,pool=fast",
-        "-d",
-        &format!("root,size={}", spec.root_size),
-        "-c",
-        "security.privileged=false",
-        "-c",
-        &format!("security.nesting={}", spec.nesting),
-        "-c",
-        "security.guestapi=true",
-        "-c",
-        "snapshots.schedule=",
-        "-c",
-        &format!("limits.cpu={}", spec.cpu),
-        "-c",
-        &format!("limits.memory={}", spec.memory),
-        "-c",
-        &format!("user.service.project={project}"),
-        "-c",
-        &format!("user.service.kind={kind}"),
-    ]))?;
+    timed(
+        &format!("initializing Incus root for {project}/{name}"),
+        || {
+            execute(incus(project).args([
+                "init",
+                fingerprint,
+                name,
+                "--profile",
+                &spec.profile,
+                "-d",
+                "root,pool=fast",
+                "-d",
+                &format!("root,size={}", spec.root_size),
+                "-c",
+                "security.privileged=false",
+                "-c",
+                &format!("security.nesting={}", spec.nesting),
+                "-c",
+                "security.guestapi=true",
+                "-c",
+                "snapshots.schedule=",
+                "-c",
+                &format!("limits.cpu={}", spec.cpu),
+                "-c",
+                &format!("limits.memory={}", spec.memory),
+                "-c",
+                &format!("user.service.project={project}"),
+                "-c",
+                &format!("user.service.kind={kind}"),
+            ]))
+        },
+    )?;
     for (role, volume) in &spec.volumes {
         execute(incus(project).args([
             "config",
@@ -1033,9 +1089,11 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
         ]))?;
     }
     instance(project, name, &spec)?;
-    execute(incus(project).args(["start", name]))?;
+    timed(&format!("starting {project}/{name}"), || {
+        execute(incus(project).args(["start", name]))
+    })?;
     progress(&format!(
-        "starting {project}/{name} and initializing persistent state"
+        "initializing persistent state for {project}/{name}"
     ));
     // The packaged guard refuses application startup until this empty volume is initialized.
     let mut ready = false;
@@ -1068,9 +1126,13 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
         "prepare",
         "--initialize",
     ]))?;
-    execute(incus(project).args(["restart", name, "--timeout", "120"]))?;
-    progress(&format!("checking health of {project}/{name}"));
-    healthy(project, name, &spec)?;
+    timed(
+        &format!("restarting {project}/{name} after initialization"),
+        || execute(incus(project).args(["restart", name, "--timeout", "120"])),
+    )?;
+    timed(&format!("checking health of {project}/{name}"), || {
+        healthy(project, name, &spec)
+    })?;
     set(
         project,
         name,
@@ -1178,7 +1240,10 @@ fn apply_operation(
         token: approval,
         backup_source,
     } = approvals;
-    let op = operation(config, project, name, action, target)?;
+    let op = timed(
+        &format!("rechecking {action} plan for {project}/{name} under lock"),
+        || operation(config, project, name, action, target),
+    )?;
     op.plan.approve(approval)?;
     let backup_point = if project == "prod" {
         require(
@@ -1226,13 +1291,18 @@ fn apply_operation(
         ],
     )?;
     if query(project, &format!("instances/{name}"))?["status"] == "Running" {
-        execute(incus(project).args(["stop", name, "--timeout", "120"]))?;
+        timed(&format!("gracefully stopping {project}/{name}"), || {
+            execute(incus(project).args(["stop", name, "--timeout", "120"]))
+        })?;
     }
     require(
         query(project, &format!("instances/{name}"))?["status"] == "Stopped",
         "guest did not stop cleanly",
     )?;
-    let recovery = storage::snapshot(project, name, &point, &recovery)?;
+    let recovery = timed(
+        &format!("snapshotting persistence for {project}/{name}"),
+        || storage::snapshot(project, name, &point, &recovery),
+    )?;
     if action == "rollback" {
         // Re-read every immutable member after quiescing, before changing any
         // device. An incomplete or altered set must never be restored.
@@ -1264,7 +1334,10 @@ fn apply_operation(
                 .ok_or("missing approved resource plan")?,
         )?;
     }
-    execute(incus(project).args(["rebuild", &op.plan.target_image, name]))?;
+    timed(
+        &format!("rebuilding Incus root for {project}/{name}"),
+        || execute(incus(project).args(["rebuild", &op.plan.target_image, name])),
+    )?;
     // Record the root that actually exists even if boot or application health
     // fails, so explicit rollback can still validate its provenance.
     set(
@@ -1272,9 +1345,13 @@ fn apply_operation(
         name,
         &[format!("user.service.revision={}", op.revision)],
     )?;
-    execute(incus(project).args(["start", name]))?;
+    timed(&format!("starting {project}/{name}"), || {
+        execute(incus(project).args(["start", name]))
+    })?;
     instance(project, name, &op.spec)?;
-    healthy(project, name, &op.spec)?;
+    timed(&format!("checking health of {project}/{name}"), || {
+        healthy(project, name, &op.spec)
+    })?;
     let action = if action == "rollback" {
         "recover"
     } else {
@@ -1306,6 +1383,13 @@ fn run(mut args: Vec<String>) -> Result<()> {
         let token = args.remove(0);
         require(hex(&token, &[64]), "invalid internal approval")?;
         Some(token)
+    } else {
+        None
+    };
+    let prepared = if locked && args.first().is_some_and(|s| s == "--prepared-import") {
+        require(args.len() >= 2, "missing staged import")?;
+        args.remove(0);
+        Some(serde_json::from_str(&args.remove(0))?)
     } else {
         None
     };
@@ -1370,6 +1454,15 @@ fn run(mut args: Vec<String>) -> Result<()> {
     if !locked {
         let mut lock = cmd("backup-guests");
         lock.arg("with-lock");
+        if matches!(action.as_str(), "import" | "create" | "rotate" | "rollback") {
+            lock.arg("--wait");
+        }
+        // Keep verified files private and alive until the synchronous worker exits.
+        let import_temp = (action == "import").then(Temp::new).transpose()?;
+        let prepared = import_temp
+            .as_ref()
+            .map(|temp| prepare_import(&config, &args[2], temp))
+            .transpose()?;
         let mut expected = None;
         let mut approved = None;
         if action == "remove" {
@@ -1382,17 +1475,24 @@ fn run(mut args: Vec<String>) -> Result<()> {
             }
         }
         if action == "rotate" || action == "rollback" {
-            let op = operation(&config, project, &args[2], action, &args[3])?;
-            op.plan.check()?;
+            let op = timed(
+                &format!("planning {action} for {project}/{}", args[2]),
+                || {
+                    let op = operation(&config, project, &args[2], action, &args[3])?;
+                    op.plan.check()?;
+                    Ok(op)
+                },
+            )?;
             confirm_operation(&op.plan, yes_option.is_some())?;
             approved = Some(op.plan.token()?);
             if project == "prod" {
                 expected = Some(op.plan.source);
                 let since = stamp()?.to_string();
-                execute(cmd("systemctl").args([
-                    "start",
-                    &format!("backup-guests-service@{}.service", args[2]),
-                ]))?;
+                let unit = format!("backup-guests-service@{}.service", args[2]);
+                timed(
+                    &format!("running required off-host backup via {unit}"),
+                    || execute(cmd("systemctl").args(["start", &unit])),
+                )?;
                 lock.args(["--require-backup", &args[2], &since]);
             }
         }
@@ -1404,6 +1504,10 @@ fn run(mut args: Vec<String>) -> Result<()> {
         if let Some(token) = approved {
             lock.arg("--approval").arg(token);
         }
+        if let Some(prepared) = prepared {
+            lock.arg("--prepared-import")
+                .arg(serde_json::to_string(&prepared)?);
+        }
         return execute(lock.args(args));
     }
     let parent = fs::read_link(format!("/proc/{}/exe", unsafe { libc::getppid() }))?;
@@ -1414,7 +1518,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         "internal worker requires the backup-guests lock supervisor",
     )?;
     match action.as_str() {
-        "import" => import_artifact(&config, project, None, &args[2]),
+        "import" => publish_import(&config, project, prepared.ok_or("missing staged import")?),
         "create" => create(&config, project, &args[2], &args[3]),
         "remove" => remove::apply(
             &config,
