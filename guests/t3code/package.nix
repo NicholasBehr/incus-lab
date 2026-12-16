@@ -1,4 +1,5 @@
 {
+  callPackage,
   lib,
   stdenv,
   stdenvNoCC,
@@ -44,6 +45,8 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   preFixup = ''
     addAutoPatchelfSearchPath "$out/libexec/t3code/lib"
   '';
+
+  passthru.previewBrowser = callPackage ./browser.nix { };
 
   meta = {
     description = "T3 Code stable headless server and bundled web client";
