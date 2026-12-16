@@ -39,6 +39,11 @@ jobs:
           source_dir="$RUNNER_TEMP/nix-source"
           mkdir -p "$source_dir"
           git archive HEAD | tar -x -C "$source_dir"
+      - name: Check formatting
+        run: |
+          checks="path:$RUNNER_TEMP/nix-source#checks.x86_64-linux"
+          python3 tests/ci-nix.py formatting build --no-link --no-update-lock-file \
+            "$checks.formatting" "$checks.rust-formatting"
       - name: Select build jobs
         id: plan
         run: |
