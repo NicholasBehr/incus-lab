@@ -48,7 +48,8 @@ assert builtins.elem "repository:/var/lib/incus-backup-credentials/repository"
 assert nixpkgs.lib.hasPrefix "/nix/store/" service.environment.BORG_PASSCOMMAND;
 assert builtins.elem "incus.service" service.requires;
 assert builtins.elem "/persist" service.unitConfig.RequiresMountsFor;
-assert targetService.serviceConfig.ExecStart == "${runner}/bin/backup-guests run %i --yes";
+assert targetService.serviceConfig.ExecStart == "${runner}/bin/backup-guests run %i --yes --wait";
+assert targetService.serviceConfig.RuntimeDirectoryPreserve == "yes";
 assert targetService.serviceConfig.LoadCredential == service.serviceConfig.LoadCredential;
 assert targetService.environment == service.environment;
 assert targetService.path == service.path;

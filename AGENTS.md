@@ -3,6 +3,11 @@
 These rules apply to every present and future Incus service in this repository.
 See `docs/service-contract.md` for procedures and examples.
 
+## Formatting before push
+
+- Check changed Nix files with `nix run path:.#formatter.x86_64-linux -- --check path/to/file.nix` from the repository root. Omit `--check` to format those files.
+- For each changed Rust package, run `cargo fmt --manifest-path packages/NAME/Cargo.toml --check`. Run the relevant checks before pushing or opening a PR.
+
 ## Development guest memory
 
 - The T3 development guest has 4 GiB RAM and no swap. Memory exhaustion during builds has killed T3 and interrupted agent sessions. Keep builds and validation within that budget; see `docs/paperless.md` for the low-memory build procedure.

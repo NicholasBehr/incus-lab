@@ -36,6 +36,8 @@ Wait for the `main` CI check to pass, then start the build in GitHub:
    ```
 
 The workflow and importer verify CI, the source revision and artifact checksums.
+Downloads and checksum verification can run concurrently from separate SSH sessions.
+Incus image publication waits for the shared lifecycle lock.
 Import prints the local image alias, such as `paperless-20261210T212231`,
 on the final line. Use that alias or a full fingerprint. The CLI resolves the
 alias in the selected project before approval and uses that fingerprint
@@ -65,6 +67,10 @@ Build and import the next release as above. Production rotation automatically
 runs a fresh, targeted off-host backup through `backup-guests-service@NAME.service`.
 It requires a successful upload and Borg data verification, then checks the
 completed journal against the same instance and volumes under the lifecycle lock.
+You can submit rotations for different guests from separate SSH sessions.
+Their planning can overlap, and the targeted backups and root changes wait for
+the host-wide lock. The CLI prints phase timings. Follow the backup phases on
+the host with `sudo journalctl -fu backup-guests-service@NAME.service -o short-monotonic`.
 Missing backup configuration, backup failure, stale success, pending recovery or
 a changed root identity prevents rotation. Other production services are not
 captured by this targeted job. Disposable `test` services remain outside backups.

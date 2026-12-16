@@ -5,7 +5,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SnapshotIntent {
@@ -284,6 +284,10 @@ Inspect the marker and reconcile the service before clearing it:\n"
         Ok(())
     }
     pub fn open(root: &Path) -> Result<Self, String> {
+        Self::open_with_wait(root, false)
+    }
+
+    pub fn open_with_wait(root: &Path, wait: bool) -> Result<Self, String> {
         let mut builder = DirBuilder::new();
         builder.recursive(true).mode(0o700);
         builder
@@ -302,8 +306,22 @@ Inspect the marker and reconcile the service before clearing it:\n"
             .mode(0o600)
             .open(root.join(".lock"))
             .map_err(|e| format!("open journal lock: {e}"))?;
-        lock.try_lock_exclusive()
-            .map_err(|e| format!("backup operation already locked: {e}"))?;
+        if let Err(error) = lock.try_lock_exclusive() {
+            if error.raw_os_error() != fs2::lock_contended_error().raw_os_error() {
+                return Err(format!("cannot acquire backup operation lock: {error}"));
+            }
+            if !wait {
+                return Err(format!("backup operation already locked: {error}"));
+            }
+            eprintln!("backup-guests: waiting for the backup and lifecycle lock");
+            let start = Instant::now();
+            lock.lock_exclusive()
+                .map_err(|e| format!("wait for backup operation lock: {e}"))?;
+            eprintln!(
+                "backup-guests: acquired lock after {:.1}s",
+                start.elapsed().as_secs_f64()
+            );
+        }
         Ok(Self {
             root: root.to_path_buf(),
             _lock: lock,
@@ -500,6 +518,39 @@ mod tests {
         drop(store);
         let reopened = JournalStore::open(&root).unwrap();
         assert_eq!(reopened.pending().unwrap(), vec![next]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn waiting_for_lock_preserves_failed_lifecycle_marker() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let root = temporary_root();
+        let store = JournalStore::open(&root).unwrap();
+        store
+            .begin_lifecycle("failed-rotation", &["rotate".into()])
+            .unwrap();
+        let (started, ready) = mpsc::channel();
+        let (finished, result) = mpsc::channel();
+        let waiting_root = root.clone();
+        let worker = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            let store = JournalStore::open_with_wait(&waiting_root, true).unwrap();
+            finished.send(store.require_no_lifecycle()).unwrap();
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(
+            result.recv_timeout(Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(store);
+        assert!(result
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap_err()
+            .contains("failed-rotation"));
+        worker.join().unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 

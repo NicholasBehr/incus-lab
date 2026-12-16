@@ -20,7 +20,7 @@ fn main() -> Result<(), String> {
     }
     let stage = Stage::prepare(&pending[0], "hostlab", Path::new(&args[2]))?;
     let borg = BorgClient::new(&args[3])?;
-    let archive = borg.archive_and_record(&store, &pending[0], "hostlab", stage.path())?;
+    let (archive, _) = borg.archive_and_record(&store, &pending[0], "hostlab", stage.path())?;
     stage.close()?;
     println!("{archive}");
     Ok(())

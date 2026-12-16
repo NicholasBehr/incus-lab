@@ -1,10 +1,11 @@
 mod cli;
 mod credential_recovery;
-use backup_guests::archive::BorgClient;
+use backup_guests::archive::{BorgClient, Manifest};
 use backup_guests::incus_backend::IncusCli;
 use backup_guests::journal::{Journal, JournalStore, Phase, SnapshotIntent};
 use backup_guests::snapshot::{capture, resume_if_needed, SnapshotBackend};
 use backup_guests::staging::Stage;
+use backup_guests::timed;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -433,8 +434,12 @@ fn cleanup_archived(
     borg: &BorgClient,
     journal: &Journal,
     host: &str,
+    verified: Option<Manifest>,
 ) -> Result<(), String> {
-    let manifest = borg.committed_manifest(journal, host)?;
+    let manifest = match verified {
+        Some(manifest) => manifest,
+        None => borg.committed_manifest(journal, host)?,
+    };
     let backend = IncusCli::production_local();
     let state = backend.instance(&journal.project, &journal.instance)?;
     if state.id != journal.instance_id || state.kind != journal.instance_kind || state.ephemeral {
@@ -476,12 +481,16 @@ fn archive_one(
 ) -> Result<(), String> {
     let root = Path::new("/run/incus-backup");
     let stage_path = root.join(&journal.instance);
-    let stage = Stage::prepare(journal, host, &stage_path)?;
-    let archive = borg.archive_and_record(store, journal, host, stage.path())?;
+    let stage = timed("staging persistence snapshots", || {
+        Stage::prepare(journal, host, &stage_path)
+    })?;
+    let (archive, manifest) = borg.archive_and_record(store, journal, host, stage.path())?;
     stage.close()?;
     let mut archived = journal.clone();
     archived.phase = Phase::Archived;
-    cleanup_archived(store, borg, &archived, host)?;
+    timed("cleaning up verified persistence snapshots", || {
+        cleanup_archived(store, borg, &archived, host, Some(manifest))
+    })?;
     println!("archived {archive}");
     Ok(())
 }
@@ -499,7 +508,7 @@ fn run_backup_locked(
     let mut failures = Vec::new();
     let repository = borg_repository()?;
     let borg = BorgClient::new(&repository)?;
-    borg.preflight()?;
+    timed("checking Borg repository access", || borg.preflight())?;
     let host = host_name()?;
     let host = host.as_str();
     let runtime = Path::new("/run/incus-backup");
@@ -537,7 +546,7 @@ fn run_backup_locked(
                 return Err(instance.violations.join("; "));
             }
             if journal.phase == Phase::Archived {
-                return cleanup_archived(store, &borg, &journal, host);
+                return cleanup_archived(store, &borg, &journal, host, None);
             }
             let journal = match journal.phase {
                 Phase::Snapshotted => resume_if_needed(store, &backend, &journal)?,
@@ -590,7 +599,10 @@ fn run_backup_locked(
                     .collect(),
                 phase: Phase::Prepared,
             };
-            let captured = capture(store, &backend, &intent)?;
+            let captured = timed(
+                &format!("capturing and resuming prod/{}", instance.name),
+                || capture(store, &backend, &intent),
+            )?;
             archive_one(store, &borg, &captured, host)
         })();
         if let Err(error) = result {
@@ -711,7 +723,7 @@ fn selected_plan(only: Option<&str>) -> Result<Plan, String> {
 fn run_command(scope: &cli::Scope) -> Result<(), String> {
     let root = Path::new("/var/lib/incus-backup/journals");
     let store = if !scope.plan || root.exists() {
-        Some(JournalStore::open(root)?)
+        Some(JournalStore::open_with_wait(root, scope.wait)?)
     } else {
         None
     };
@@ -1039,7 +1051,7 @@ fn configured_repository() -> Result<(), String> {
 }
 
 fn main() {
-    let args: Vec<_> = std::env::args().collect();
+    let mut args: Vec<_> = std::env::args().collect();
     if args.get(1).is_some_and(|s| s == "remove") {
         let result = if args.len() == 3 || (args.len() == 4 && args[3] == "--yes-data-loss") {
             remove_history(&args[2], args.len() == 4)
@@ -1075,6 +1087,10 @@ fn main() {
         return;
     }
     if args.get(1).is_some_and(|s| s == "with-lock") {
+        let wait = args.get(2).is_some_and(|s| s == "--wait");
+        if wait {
+            args.remove(2);
+        }
         let result = (|| -> Result<i32, String> {
             let removal = args.len() >= 6 && args[2] == "--backup-stopped" && args[4] == "--";
             let (command_index, requirement) = if args.len() >= 4 && args[2] == "--" {
@@ -1093,7 +1109,7 @@ fn main() {
                 }
                 (6, Some((args[3].as_str(), since)))
             } else {
-                return Err("usage: backup-guests with-lock [--backup-stopped NAME | --require-backup NAME UNIX_NANOSECONDS] -- COMMAND [ARGS...]".into());
+                return Err("usage: backup-guests with-lock [--wait] [--backup-stopped NAME | --require-backup NAME UNIX_NANOSECONDS] -- COMMAND [ARGS...]".into());
             };
             if removal {
                 configured_repository()?;
@@ -1107,7 +1123,8 @@ fn main() {
                     return Err(target.violations.join("; "));
                 }
             }
-            let mut store = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))?;
+            let mut store =
+                JournalStore::open_with_wait(Path::new("/var/lib/incus-backup/journals"), wait)?;
             let records = store.pending()?;
             if records
                 .iter()
@@ -1273,7 +1290,7 @@ fn main() {
         }
         return;
     }
-    eprintln!("usage: backup-guests <run [NAME] [--plan|--yes] | history [NAME] [--verify] [--json] | prune [NAME] [--plan|--yes] | remove NAME [--yes-data-loss] | verify | compact | recovery-export | abandon-capture NAME POINT | resolve-lifecycle ID | with-lock [--require-backup NAME UNIX_NANOSECONDS | --backup-stopped NAME] -- COMMAND [ARGS...]>");
+    eprintln!("usage: backup-guests <run [NAME] [--plan|--yes [--wait]] | history [NAME] [--verify] [--json] | prune [NAME] [--plan|--yes] | remove NAME [--yes-data-loss] | verify | compact | recovery-export | abandon-capture NAME POINT | resolve-lifecycle ID | with-lock [--wait] [--require-backup NAME UNIX_NANOSECONDS | --backup-stopped NAME] -- COMMAND [ARGS...]>");
     std::process::exit(2);
 }
 

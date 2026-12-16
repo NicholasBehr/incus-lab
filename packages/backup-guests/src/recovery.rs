@@ -285,15 +285,10 @@ impl BorgClient {
             return Err("image reference mismatch".into());
         }
         self.retained_image(&metadata.root_image)?;
-        self.run(
-            &[
-                "check",
-                "--verify-data",
-                &self.target(&metadata.image_archive)?,
-            ],
-            None,
-        )?;
-        Ok(())
+        self.readback(
+            &self.target(&metadata.image_archive)?,
+            "verifying root image archive",
+        )
     }
     /// Called before committing a data archive. Existing image archives are
     /// verified and reused, including replay after an interrupted upload.
@@ -304,7 +299,10 @@ impl BorgClient {
         let reference = image_archive(value)?;
         if self.repository_archives()?.contains(&reference) {
             self.retained_image(value)?;
-            self.run(&["check", "--verify-data", &self.target(&reference)?], None)?;
+            self.readback(
+                &self.target(&reference)?,
+                "verifying retained root image archive",
+            )?;
             return Ok(reference);
         }
         let output = Command::new("incus")
@@ -327,24 +325,27 @@ impl BorgClient {
             return Err("local image fingerprint mismatch".into());
         }
         let directory = PrivateDirectory::new("backup-guests-image")?;
-        let output = Command::new("incus")
-            .args([
-                "--force-local",
-                "--project",
-                project,
-                "image",
-                "export",
-                value,
-            ])
-            .arg(directory.0.join("image"))
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(format!(
-                "image export failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
+        crate::timed("exporting exact Incus root image", || {
+            let output = Command::new("incus")
+                .args([
+                    "--force-local",
+                    "--project",
+                    project,
+                    "image",
+                    "export",
+                    value,
+                ])
+                .arg(directory.0.join("image"))
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !output.status.success() {
+                return Err(format!(
+                    "image export failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+            Ok(())
+        })?;
         let mut files: Vec<_> = fs::read_dir(&directory.0)
             .map_err(|e| e.to_string())?
             .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
@@ -383,13 +384,18 @@ impl BorgClient {
             let target = self.target(&reference)?;
             let mut args = vec!["create", "--compression", "zstd,3", &target, "image.json"];
             args.extend(record.files.iter().map(String::as_str));
-            self.run(&args, Some(directory))?;
+            crate::timed("uploading root image archive", || {
+                self.run(&args, Some(directory))
+            })?;
         }
         let archived = self.retained_image(&record.fingerprint)?;
         if archived != *record {
             return Err("existing image archive has different metadata".into());
         }
-        self.run(&["check", "--verify-data", &self.target(&reference)?], None)?;
+        self.readback(
+            &self.target(&reference)?,
+            "verifying uploaded root image archive",
+        )?;
         Ok(reference)
     }
     pub fn extract_image(&self, value: &str, directory: &Path) -> Result<ImageRecord, String> {
