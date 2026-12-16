@@ -25,6 +25,11 @@
       "home-assistant"
     ]
     [
+      "/run/current-system/sw/bin/systemctl"
+      "is-active"
+      "mosquitto"
+    ]
+    [
       "/run/current-system/sw/bin/curl"
       "--max-time"
       "10"
@@ -32,7 +37,7 @@
       "--silent"
       "--output"
       "/dev/null"
-      "http://127.0.0.1:8123/"
+      "http://127.0.0.1:8081/"
     ]
   ];
 }

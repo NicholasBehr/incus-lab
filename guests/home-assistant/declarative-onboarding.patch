@@ -1,9 +1,10 @@
 diff --git a/homeassistant/components/onboarding/views.py b/homeassistant/components/onboarding/views.py
 --- a/homeassistant/components/onboarding/views.py
 +++ b/homeassistant/components/onboarding/views.py
-@@ -242,12 +242,8 @@ class CoreConfigOnboardingView(_BaseOnboardingStepView):
+@@ -266,24 +266,6 @@
+
              await self._async_mark_done(hass)
- 
+
 -            # Integrations to set up when finishing onboarding
 -            onboard_integrations = [
 -                "google_translate",
@@ -11,9 +12,97 @@ diff --git a/homeassistant/components/onboarding/views.py b/homeassistant/compon
 -                "radio_browser",
 -                "shopping_list",
 -            ]
-+            # Integrations are selected in the immutable Nix configuration.
-+            # Owner/device enrollment must not add unrelated cloud services.
-+            onboard_integrations: list[str] = []
- 
-             for domain in onboard_integrations:
-                 # Create tasks so onboarding isn't affected
+-
+-            for domain in onboard_integrations:
+-                # Create tasks so onboarding isn't affected
+-                # by errors in these integrations.
+-                hass.async_create_task(
+-                    hass.config_entries.flow.async_init(
+-                        domain, context={"source": "onboarding"}
+-                    ),
+-                    f"onboarding_setup_{domain}",
+-                )
+-
+             if "analytics" not in hass.config.components:
+                 # If by some chance that analytics has not finished
+                 # setting up, wait for it here so its ready for the
+diff --git a/homeassistant/components/onboarding/__init__.py b/homeassistant/components/onboarding/__init__.py
+--- a/homeassistant/components/onboarding/__init__.py
++++ b/homeassistant/components/onboarding/__init__.py
+@@ -1,11 +1,14 @@
+ """Support to help onboard new users."""
+
++import asyncio
+ from collections.abc import Callable
+ from dataclasses import dataclass
++import logging
+ from typing import TYPE_CHECKING, TypedDict, override
+
+ from homeassistant.core import HomeAssistant, callback
+ from homeassistant.helpers import config_validation as cv
++from homeassistant.helpers.start import async_at_started
+ from homeassistant.helpers.storage import Store
+ from homeassistant.helpers.typing import ConfigType
+
+@@ -101,6 +104,45 @@
+     data.listeners.append(listener)
+
+
++_LOGGER = logging.getLogger(__name__)
++
++
++async def _async_enroll_mqtt(hass: HomeAssistant) -> None:
++    """Validate the local broker through the normal MQTT config flow."""
++    manager = hass.config_entries.flow
++    for delay in (0, 5, 30):
++        if delay:
++            await asyncio.sleep(delay)
++        # Preserve user-owned entries (including disabled ones) and active setup.
++        if hass.config_entries.async_has_entries("mqtt") or manager.async_progress_by_handler(
++            "mqtt", include_uninitialized=True
++        ):
++            return
++        result = await manager.async_init("mqtt", context={"source": "user"})
++        if result["type"] == "form" and result["step_id"] == "broker":
++            result = await manager.async_configure(
++                result["flow_id"],
++                {
++                    "broker": "127.0.0.1",
++                    "port": 1883,
++                    "protocol": "5",
++                    "other_settings": {
++                        "transport": "tcp",
++                        "set_client_cert": False,
++                        "set_ca_cert": "off",
++                    },
++                },
++            )
++        if result["type"] == "create_entry":
++            return
++        if result["type"] != "abort":
++            manager.async_abort(result["flow_id"])
++        _LOGGER.warning(
++            "Local MQTT enrollment failed: %s",
++            result.get("errors") or result.get("reason"),
++        )
++
++
+ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+     """Set up the onboarding component."""
+     store = OnboardingStorage(hass, STORAGE_VERSION, STORAGE_KEY, private=True)
+@@ -125,9 +167,15 @@
+             data["done"].append(STEP_USER)
+             await store.async_save(data)
+
++    @callback
++    def enroll_mqtt() -> None:
++        async_at_started(hass, _async_enroll_mqtt)
++
+     if set(data["done"]) == set(STEPS):
++        enroll_mqtt()
+         return True
+
+     hass.data[DOMAIN] = OnboardingData([], False, data)
++    async_add_listener(hass, enroll_mqtt)
+
+     await views.async_setup(hass, data, store)
