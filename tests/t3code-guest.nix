@@ -6,6 +6,7 @@ let
   policy = builtins.fromJSON (
     builtins.readFile guest.config.environment.etc."t3code/policy.json".source
   );
+  browser = (guest.pkgs.callPackage ../guests/t3code/package.nix { }).previewBrowser;
   check =
     guest.config.services.incusGuestPersistence.identityFromIncus
     && guest.config.services.incusGuestPersistence.project == null
@@ -63,8 +64,10 @@ let
           "https://gist.github.com"
         ]
     &&
-      guest.config.systemd.services.t3code.serviceConfig.BindReadOnlyPaths
-      == [ "/sys/fs/cgroup/system.slice/t3code.service/io.pressure:/proc/pressure/io" ]
+      guest.config.systemd.services.t3code.serviceConfig.BindReadOnlyPaths == [
+        "/sys/fs/cgroup/system.slice/t3code.service/io.pressure:/proc/pressure/io"
+        "${browser}:/var/lib/t3code/.t3/tools/chrome-headless-shell/linux64/${browser.version}"
+      ]
     && builtins.any (
       package: (package.pname or "") == "codex-t3code" && lib.versionAtLeast package.version "0.159.0"
     ) guest.config.systemd.services.t3code.path
