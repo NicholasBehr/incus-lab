@@ -11,6 +11,7 @@
 let
   home = "/var/lib/t3code";
   server = pkgs.callPackage ./package.nix { };
+  browser = server.previewBrowser;
   codex = pkgs.callPackage ./codex.nix { };
   checkMount = "${
     pkgs.callPackage ../../packages/guest-state/package.nix { }
@@ -92,6 +93,7 @@ in
     pkgs.incus
     config.services.tailscale.package
   ];
+  fonts.packages = [ pkgs.dejavu_fonts ];
 
   # gh authentication and Git HTTPS authentication are separate. Keep the
   # helper declarative so enrollment need not write a disposable ~/.gitconfig.
@@ -288,6 +290,8 @@ in
       # stalls. Show T3 its own cgroup PSI instead, including Codex children.
       BindReadOnlyPaths = [
         "/sys/fs/cgroup/system.slice/t3code.service/io.pressure:/proc/pressure/io"
+        # T3 checks this versioned path before attempting a first-use download.
+        "${browser}:${home}/.t3/tools/chrome-headless-shell/linux64/${browser.version}"
       ];
       ReadWritePaths = [
         "${home}/.t3/userdata"

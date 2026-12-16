@@ -18,6 +18,11 @@ tooling setup; `incus-test` covers disposable Incus operations. Upgrade the
 T3/Codex pins together after checking provider compatibility and running the
 regression and disposable UI checks described in [tests](../tests/README.md).
 
+The image includes the Chrome Headless Shell release expected by the pinned T3
+server. Shared browser tabs and HTML render previews use the read-only copy
+without a first-use download. When updating T3, check its browser version and
+checksum against the pin in `guests/t3code/browser.nix`.
+
 T3 and Codex upgrades are immutable image changes. Update their Nix pins, build
 the replacement image, and have the operator redeploy through the backup-gated
 root rotation workflow. Do not install replacement CLIs in persistent state or
