@@ -134,12 +134,10 @@ No container-to-host exploit test proves an escape boundary. A local encrypted
 Borg restore recovered the T3 databases and workspace; container UID translation
 was necessary when populating a fresh volume (see [restore](restore.md)).
 
-The enrollment CLI verified existing disposable Tailscale, Codex and test-only
-Incus credentials after root rotation. First-time interactive enrollment through
-that CLI remains to be exercised for all providers. GitHub authentication was not
-tested with a disposable GitHub account. These are release acceptance gaps, not
-checks implicitly satisfied by building an artifact. No production deployment
-has been performed.
+In that rehearsal, the enrollment CLI verified existing disposable Tailscale,
+Codex and test-only Incus credentials after rotation. First-time enrollment
+for all providers and GitHub authentication with a disposable account remain
+separate release acceptance checks.
 
 ### Terminal shell
 
