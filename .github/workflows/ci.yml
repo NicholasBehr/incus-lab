@@ -163,3 +163,32 @@ jobs:
           path: ${{ runner.temp }}/ci-report/*.log
           retention-days: 1
           if-no-files-found: ignore
+
+  result:
+    name: CI result
+    needs: [plan, validate, check]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify CI results
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          VALIDATE_RESULT: ${{ needs.validate.result }}
+          HAS_BUILDS: ${{ needs.plan.outputs.has_builds }}
+          BUILD_RESULT: ${{ needs.check.result }}
+        run: |
+          if [[ "$PLAN_RESULT" != success || "$VALIDATE_RESULT" != success ]]; then
+            echo "Planning or flake validation failed (plan: $PLAN_RESULT, validate: $VALIDATE_RESULT)"
+            exit 1
+          fi
+
+          # A successful plan can skip the matrix when all outputs are cached.
+          case "$HAS_BUILDS:$BUILD_RESULT" in
+            true:success|false:skipped) ;;
+            *)
+              echo "Build result did not match the plan (has_builds: $HAS_BUILDS, build: $BUILD_RESULT)"
+              exit 1
+              ;;
+          esac
