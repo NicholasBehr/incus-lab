@@ -1,17 +1,9 @@
 # Tailnet policy
 
-The replacement lab uses groups for people and tags for device roles. The
-current host has `tag:incus-host`. Future T3 Code environments use `tag:t3`;
-future user-facing services use `tag:app`. T3's [linked environments](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md#link-another-environment)
-connect to each other's HTTPS address. With Tailscale Serve on 443, only TCP
-443 is required between T3 nodes. Links are one-way unless explicitly linked
-back; the same-tag grant below allows either direction once linked. T3 also
-uses the Incus API through this host's private HTTPS address on TCP 443.
-
-The target policy is below. Add the new `tag:incus-host` access before enrolling
-the host. Retain old lab rules until their devices are retired, then remove the
-obsolete grants, tags and tests. Grants are additive; an old broad grant can
-still permit traffic absent from this target policy.
+The host uses `tag:incus-host`, T3 uses `tag:t3`, and applications use
+`tag:app`. Apply the grants before [enrolling the host](installation.md).
+Review older rules because grants are additive. T3 linked environments and the
+host's Incus API use private HTTPS on TCP 443.
 
 ```hujson
 {
@@ -97,20 +89,31 @@ Test the target policy in the Tailscale editor before saving it. SSH check mode
 requires reauthentication; sudo separately needs the local administrator
 password.
 
-On the installed host, run `sudo enroll-service enroll tailscale` to enroll
-interactively with `tag:incus-host`, then check node key expiry explicitly.
-Adding a tag after enrollment does not necessarily disable expiry. Persisted
-Tailscale state avoids repeated enrollment. Future automated installs can use a
-short-lived single-use tagged auth key supplied as a runtime secret, never in
-Git, a Nix string, an image or the Nix store.
+## Incus management
 
-Enable MagicDNS and HTTPS issuance. HTTPS needs the full `.ts.net` name even
-when a short name resolves. Public certificate issuance publishes that name in
-Certificate Transparency logs.
+Enable MagicDNS and HTTPS certificates in the tailnet. Issuance publishes the
+full host name in Certificate Transparency logs. After host enrollment, open
+`https://incus-lab.<tailnet>.ts.net/ui/` from an authorized client. The
+certificate requires the full name. Serve forwards tailnet TCP 443 to Incus
+on loopback port 8443, where Incus terminates TLS and authenticates clients.
 
-Incus authenticates clients independently. Never enroll the server certificate
-as a trusted client. Use individual, project-restricted certificates. No relay,
-exit node or subnet routes are configured.
+- **Browser.** Use **Generate** in the UI to download a public `.crt` and a
+  private `.pfx`. Register the public certificate on the host with
+  `sudo incus config trust add-certificate /path/to/incus-ui.crt`. Import
+  the `.pfx` into the client browser and restart it.
+- **CLI.** On the host, run
+  `sudo incus config trust add CLIENT --restricted --projects PROJECT`.
+  On the client, run `incus remote add lab https://incus-lab.<tailnet>.ts.net:443`
+  and enter the token when prompted. Reserve unrestricted certificates for
+  host administration. [Incus authentication reference](https://linuxcontainers.org/incus/docs/main/authentication/)
+
+If the endpoint is unavailable, inspect `tailscale serve status` and
+`sudo journalctl -u incus-tailscale.service -b`. After correcting tailnet
+settings, restart `service-tailscale-activate.service` and
+`service-tailscale-serve.service` if needed. Certificate renewal runs every
+12 hours after the initial boot-time check. Failures retry after five minutes
+and keep the installed certificate intact. Preserve raw TCP forwarding so
+Incus receives the client certificate.
 
 ## Shared service configuration
 

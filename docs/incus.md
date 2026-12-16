@@ -63,11 +63,10 @@ snapshot must be reviewed and removed before rebuilding.
 Instance snapshots do not include attached custom volumes. They are not a
 service backup. The implemented [backup runner](backup.md) stops an instance
 gracefully, snapshots its owned persistence as one recovery point, and resumes
-an originally running instance before upload. Production enablement and real
-credentials remain operator steps; verify restoration before relying on it.
+an originally running instance before upload. Enroll Borg credentials and verify a restore before relying on backups.
 `incus rebuild` requires an instance without instance snapshots. Independent
 custom-volume snapshots do not block it. See the
-[production upgrade policy](service-contract.md#production-upgrade-and-root-rotation).
+[production upgrade policy](deployment.md#rotate-the-root).
 
 Make disposable instances ephemeral explicitly; stopping an ephemeral instance
 deletes it. Persistent test environments can omit `--ephemeral`:
@@ -121,9 +120,9 @@ An agent running in a restricted shell may need network permission to reach
 the tailnet. That shell permission is separate from the Incus project
 restriction.
 
-Snapshots and copies on `bulk` remain on the same host. No external backup job
-or restore automation is configured yet. The [service contract](service-contract.md)
-defines the intended production backup boundary.
+Snapshots and copies on `bulk` remain on the same host. The [off-host backup
+runner](backup.md) and [restore CLI](restore.md) cover eligible production
+service volumes.
 
 ## Applying to an existing host
 

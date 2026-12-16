@@ -1,99 +1,20 @@
 # incus-lab
 
-The flake exposes `incus-lab` for bare metal and `incus-lab-vm` for its VM
-workshop implementation. Both share host policy from
-`hosts/incus-lab/core.nix`; the VM target applies virtual disk and boot-device
-overrides from `hosts/incus-lab/vm.nix` and disables off-host backups. Use it to
-workshop host changes without changing the established bare-metal target.
-
 NixOS Incus host with ZFS storage, replaceable guest roots, Tailscale access and
-service persistence backups. Production operations are performed by the operator;
-agents receive Incus credentials restricted to `test`.
+encrypted off-host service backups. Operators manage production in `prod`.
+Agents use credentials restricted to `test`.
 
-## Service deployment flow
+## Operator guides
 
-1. Declare the guest and its `guests/<kind>/deployment.nix`: root/resources,
-   health checks, mandatory `/persist` on `fast`, and optional `/persist-data`
-   on `fast` or `bulk`, each with its own quota. Merge the revision to `main`.
-2. Run **Build guest** for that service on `main`. On the Incus host, import
-   its GitHub Actions run ID; the CLI verifies provenance and checksums and
-   prints a local image alias:
-   ```sh
-   sudo deploy-guest import prod RUN_ID
-   ```
-3. Create a new instance on the Incus host:
-   ```sh
-   sudo deploy-guest create prod NAME IMAGE
-   ```
-   Creation provisions independent volumes, initializes mount identity markers
-   and checks application health. In the Incus UI, select project `prod`, open
-   the instance's **Terminal** as root, then check and enroll its credentials:
-   ```sh
-   enroll-service list
-   enroll-service status
-   enroll-service enroll tailscale
-   enroll-service status
-   ```
-   Enroll the other credentials listed by the service, such as `codex`, `github`
-   or `incus-test` for T3. Enter credentials at the interactive prompts.
-   Use this terminal to test enrollment and service health after deployment or
-   rotation. As an alternative from the host, run
-   `sudo incus --force-local exec NAME --project prod -- /run/current-system/sw/bin/bash -l`,
-   or execute a specific command with
-   `sudo incus --force-local exec NAME --project prod -- /run/current-system/sw/bin/enroll-service status`.
-4. For an existing service, import the next image and rotate:
-   ```sh
-   sudo deploy-guest rotate prod NAME IMAGE
-   ```
-   If storage or CPU/RAM/root settings change, the command prints the proposed
-   changes, pool capacity and transfer estimates, then asks one yes/no question.
-   Declining stops before backup or mutation. `--yes-resources` explicitly
-   approves the displayed changes for noninteractive rotation.
-   Rotation verifies a fresh off-host backup of every owned volume and the
-   immutable build image, takes paired local ZFS snapshots, applies approved
-   changes, rebuilds the root and checks health under the shared lifecycle lock.
-   Quota growth happens in place; pool moves use native ZFS replication.
-5. Verify the application, identity and data before cleaning up retained images,
-   snapshots or volumes. Active volumes keep `NAME-persist` and
-   `NAME-persist-data`; local replacements use `NAME-ROLE-retained-OPERATION_ID`.
-   Borg recovery groups old volumes under its fenced retained instance name.
-   Remove only reviewed resources, explicitly through `backup-guests with-lock`.
-
-`IMAGE` accepts a local alias or full fingerprint. These deployment commands
-support containers; backup and off-host restore also support VirtioFS VMs.
-Use `test` with separate identities and storage for disposable rehearsals.
-
-Use one recovery command for local ZFS snapshots or Borg archives, including
-rebuilding a deleted service. Supply separate Borg recovery credentials to include
-off-host points. List all points or select a service and recovery point interactively:
-
-```sh
-sudo deploy-guest recover prod --list
-sudo deploy-guest recover prod NAME
-sudo deploy-guest recover prod NAME POINT
-```
-
-The overview combines local and Borg points, newest first, with source, time,
-revision and root image. Detached/incomplete local sets show their locations for
-inspection. Recovery displays root/storage changes, available pool space and a
-data-loss warning, then asks one yes/no question. Newer state is retained;
-`--yes-data-loss` explicitly approves noninteractive recovery. `--plan` inspects
-a specific point without mutation; `--replacement-image FINGERPRINT` applies to
-Borg recovery with verified matching provenance.
-
-A failed lifecycle operation blocks further work: inspect and repair the instance,
-volumes and journal, then resolve its exact operation ID with
-`sudo backup-guests resolve-lifecycle OPERATION_ID`. No failed upgrade automatically
-rolls back data. `backup-guests prune --plan` previews Borg and local snapshot
-retention; `prune` removes managed snapshots whose paired backup is no longer
-retained in Borg. ZFS holds/clone dependencies are reported and preserved.
-Retention applies independently to every historical service in Borg, including
-removed guests. Removing a guest preserves its off-host recovery history;
-local snapshots are a cache of the recovery points still retained in Borg.
-Retained volume heads and root images still require reviewed cleanup.
-
-See [deployment](docs/deployment.md), [backup](docs/backup.md) and
-[restore](docs/restore.md) for the complete procedures and credential setup.
+| Task | Guide |
+| --- | --- |
+| Install or reinstall the physical host | [Installation, including Secure Boot and the KVM-to-SSH handoff](docs/installation.md) |
+| Update or recover the host, or check HDD standby | [Bare-metal host operations](docs/host-operations.md) |
+| Manage access and storage | [Tailscale and Incus client access](docs/tailscale.md), [network boundaries](docs/networking.md), [Incus projects and pools](docs/incus.md), [Nix store maintenance](docs/nix-maintenance.md) |
+| Build, import or rotate a service | [Guest deployment](docs/deployment.md) |
+| Enroll or maintain an application | [T3 Code](docs/t3code.md), [Paperless-ngx](docs/paperless.md), [Home Assistant](docs/home-assistant.md) |
+| Set up backups or restore a service | [Service backups](docs/backup.md), [paired root and data recovery](docs/restore.md) |
+| Test changes with disposable infrastructure | [Test guide](tests/README.md), [Incus/ZFS/Borg lab](docs/backup-testing.md), [offline host VM](docs/vm-testing.md) |
 
 ## Command reference
 
@@ -178,19 +99,6 @@ Advanced maintenance and interruption recovery:
 | `with-lock -- COMMAND [ARGS...]` | Run a reviewed lifecycle operation synchronously under the shared lock. `--require-backup NAME UNIX_NANOSECONDS` requires a fresh verified backup; `--backup-stopped NAME` captures a stopped service before removal. |
 | `resolve-lifecycle ID` | Acknowledge an inspected, reconciled failed operation. Clears its block; does not repair or roll back the service. |
 
-## Operator guides
-
-- [Install the host](docs/installation.md), [Secure Boot](docs/secure-boot.md),
-  [host updates](docs/updates.md) and [host recovery](docs/recovery.md).
-- [Build, deploy and rotate a guest](docs/deployment.md).
-- [T3 Code](docs/t3code.md): configuration, enrollment and current limitations.
-- [Paperless-ngx](docs/paperless.md): document processing, storage and upgrades.
-- [Home Assistant](docs/home-assistant.md): ZHA, mobile app, radio access and recovery.
-- [Service backups](docs/backup.md) and [restore](docs/restore.md).
-- [Nix garbage collection and disk usage](docs/nix-maintenance.md).
-- [Incus pools and projects](docs/incus.md), [network boundaries](docs/networking.md),
-  [Tailscale policy](docs/tailscale.md) and [HDD standby](docs/hdd-spindown.md).
-
 ## Maintaining the repository
 
 [AGENTS.md](AGENTS.md) defines the service rules. The
@@ -200,19 +108,16 @@ the shared persistence and credential modules. Guest definitions live under
 `hosts/` composes host configuration, `modules/nixos/` supplies reusable modules,
 and `packages/` contains the Rust backup, enrollment and deployment tools.
 
-There are two GitHub workflows: **CI** runs on pull requests and pushes to `main`;
-**Build guest** is manually dispatched on `main` and exports an importable,
-checksummed guest image. Neither workflow deploys. Dependency updates are
-reviewed changes to `flake.lock` and the [shared dependency pins](docs/dependencies.md);
-there is no scheduled update bot.
+The flake exposes `incus-lab` for bare metal and `incus-lab-vm` for workshop
+use. Both share [host policy](hosts/incus-lab/core.nix). The
+[VM configuration](hosts/incus-lab/vm.nix) overrides virtual hardware and
+disables off-host backups.
 
-```sh
-nix develop
-nix fmt
-nix flake check --no-update-lock-file --print-build-logs
-```
+**CI** runs on PRs and pushes to `main`. **Build guest** is manually
+dispatched on `main` and exports a checksummed image. Deployments are operator
+actions. Update [dependency pins](docs/dependencies.md) through review.
 
-Use a Linux builder for the x86_64-linux checks. See the
-[test guide](tests/README.md) for regression coverage and the separate disposable
-Incus/ZFS/Borg release rehearsal. Production backups remain disabled in the host
-configuration until the operator configures credentials and enables them.
+Use `nix develop` for the pinned tooling and `nix fmt` for formatting. Run
+the [relevant checks](tests/README.md) on an x86_64-linux builder. On the
+4 GiB T3 guest, evaluate and run checks individually and sequentially as
+described in [AGENTS.md](AGENTS.md).

@@ -7,33 +7,19 @@ Agent credentials remain restricted to `test`; production is operator-only.
 
 ## Prepare the host once
 
-The host uses the same enrollment module as guests. Its declaration verifies the
-configured `/persist` filesystem; it does not pretend to belong to an Incus project.
-GitHub credentials belong to `admin`, Tailscale state to root. Both persist across
-root replacement. Enter credentials only at the native interactive prompts.
+Follow the [host install runbook](installation.md) for Tailscale and Incus
+management. Set up [Borg credentials](backup.md#credential-enrollment)
+before production rotation or removal. As `admin`, prepare the persistent
+checkout and enroll GitHub for repository and Actions artifact reads.
 
-1. Enroll GitHub for artifact downloads and HTTPS Git access:
-   ```sh
-   sudo enroll-service enroll github
-   ```
-2. Enroll the host's Tailscale identity with `tag:incus-host` if not already enrolled:
-   ```sh
-   sudo enroll-service enroll tailscale
-   ```
-3. Check enrollment:
-   ```sh
-   sudo enroll-service status
-   ```
-4. If no checkout exists, clone into your persisted home as `admin`:
-   ```sh
-   git clone https://github.com/NicholasBehr/incus-lab.git /home/admin/incus-lab
-   ```
+```sh
+git clone https://github.com/NicholasBehr/incus-lab.git /home/admin/incus-lab
+sudo enroll-service enroll github
+sudo enroll-service status
+```
 
-Run Git commands as `admin`. An existing checkout must be readable by `admin` and
-owned by that account; do not overwrite it. `deploy-guest` uses the configured
-checkout regardless of the current directory. It reads the image's **exact Git
-commit**, ignoring the checkout's branch and uncommitted files. GitHub access
-needs repository contents and Actions artifact read permission.
+Reuse an existing checkout owned by `admin`. Imports read the exact image
+source commit in that checkout regardless of your working directory or branch.
 
 ## Build, import and create
 
@@ -49,76 +35,28 @@ Wait for the `main` CI check to pass, then start the build in GitHub:
    sudo deploy-guest import prod RUN_ID
    ```
 
-The workflow verifies the exact source commit's CI result before building.
-`deploy-guest import` confirms the run succeeded on `main`, identifies the
-service from its artifact, fetches the exact source commit, checks the artifact
-digest and embedded checksums and source revision, then imports it under the
-lifecycle lock. The image description includes the service and short source
-revision so it is identifiable in `incus image list`. Import prints a readable
-alias such as `paperless-20261210T212231` on its final output line. The timestamp
-is UTC, without a source hash suffix. This is the actual Incus image alias shown
-in the UI's Alias column. Existing imported aliases are not renamed. Full
-fingerprints remain in the diagnostic output and Incus metadata.
+The workflow and importer verify CI, the source revision and artifact checksums.
+Import prints the local image alias, such as `paperless-20261210T212231`,
+on the final line. Use that alias or a full fingerprint. The CLI resolves the
+alias in the selected project before approval and uses that fingerprint
+throughout the locked operation.
 
-`create` and `rotate` accept a local alias or full fingerprint. An alias is
-resolved once in the selected project before approval, backup or mutation. The
-locked worker receives only that fingerprint and validates the same provenance
-and retention rules as before. Moving an alias later cannot retarget an operation
-already in progress. Remote-qualified references and partial fingerprints are
-not resolved. If an import would reuse a service alias created in the same UTC
-second, it refuses rather than overwriting it; retry after that second.
+```sh
+sudo deploy-guest create prod NAME IMAGE
+```
 
-Use the alias to create a uniquely named instance:
+The CLI provisions the declared volumes, initializes their markers and checks
+health. Open the guest's **Terminal** in the Incus UI as root. From the host,
+use `sudo incus --force-local exec NAME --project prod -- /run/current-system/sw/bin/bash -l`.
 
-1. Create an instance:
-   ```sh
-   sudo deploy-guest create prod t3-work t3code-20261210T212231
-   ```
-2. In the Incus UI, select project `prod`, open `t3-work`, and open its
-   **Terminal** as root. Use this terminal for enrollment and health checks.
-   Alternatively, open the guest shell from the host:
-   ```sh
-   sudo incus --force-local exec t3-work --project prod -- /run/current-system/sw/bin/bash -l
-   ```
-3. Enroll Tailscale (`tag:t3`):
-   ```sh
-   enroll-service enroll tailscale
-   ```
-4. Enroll Codex:
-   ```sh
-   enroll-service enroll codex
-   ```
-5. Enroll GitHub:
-   ```sh
-   enroll-service enroll github
-   ```
-6. Enroll a separately issued Incus certificate restricted to `test`:
-   ```sh
-   enroll-service enroll incus-test
-   ```
-7. Check provider state:
-   ```sh
-   enroll-service status
-   ```
-8. Check HTTPS serving:
-    ```sh
-    tailscale serve status
-    ```
-9. Exit the guest:
-    ```sh
-    exit
-    ```
+Follow the service guide for credential enrollment and health checks.
+[T3 Code](t3code.md#enrollment-and-health) ·
+[Paperless](paperless.md#provision-and-enroll) ·
+[Home Assistant](home-assistant.md#deployment-and-mobile-app)
 
-Open `https://t3-work.YOUR-TAILNET.ts.net`, pair using T3's current CLI procedure,
-and verify a Codex file edit. Configure [backups](backup.md) and rehearse
-[restore](restore.md) before relying on production data. See [T3 limits](t3code.md).
-
-Use the same image for another name, for example `t3-personal`. Each instance gets
-an independent `<name>-persist` volume and separately enrolled identities. Its
-Incus name becomes its host and Tailscale hostname; all T3 instances use `tag:t3`.
-Do not rename an enrolled instance without an explicit identity/volume migration.
-For disposable testing, replace `prod` with `test` throughout and use separate
-identities. Never attach production storage or credentials to a test instance.
+Each instance gets its own persistence and Tailscale identity based on its
+instance name. Renaming an enrolled instance requires an identity and volume
+migration. Use separate identities and volumes in the `test` project.
 
 ## Rotate the root
 
@@ -138,7 +76,7 @@ captured by this targeted job. Disposable `test` services remain outside backups
    ```sh
    enroll-service status
    ```
-3. Verify the same Tailscale identity, browser access, workspace and a Codex edit.
+3. Verify the Tailscale identity and run the service's health and data checks.
 4. Obtain a verified post-upgrade backup and retain the previous image and recovery snapshot throughout the rollback window.
 
 The retained old image and verified backup form the recovery pair automatically;
@@ -276,34 +214,6 @@ VM deployment, arbitrary devices, and adding/removing persistence roles require
 separate complete lifecycle support; they are refused. All volumes in a declared
 service are handled together; this does not expand backup discovery to external
 mounts or unattached storage.
-
-## Update the Incus host
-
-Host updates use the reviewed NixOS configuration in this repository; they are
-separate from importing a guest image. On the physical Incus host, check out the
-reviewed commit in `/home/admin/incus-lab` as `admin`, then inspect the checkout
-and host health before staging the new boot generation:
-
-```sh
-cd /home/admin/incus-lab
-git status --short
-git rev-parse HEAD
-nix flake check --no-update-lock-file
-sudo sbctl status
-sudo zpool status
-for esp in /boot /boot1 /boot2 /boot3; do findmnt --mountpoint "$esp"; done
-sudo nixos-rebuild boot --flake path:/home/admin/incus-lab#incus-lab --no-update-lock-file
-sudo sbctl verify
-```
-
-Reboot only after confirming Secure Boot, pool health, and all four ESPs are
-healthy and the new bootloader generation was installed. Arrange guest shutdown
-and have local console access available. After reboot, verify Secure Boot,
-storage pools, Incus and Tailscale management, and denied LAN application access.
-Keep the previous working signed generation until the host passes these checks.
-See [host update procedures](updates.md) for prerequisites, failure recovery,
-and the complete acceptance checklist. Do not run Disko during a routine host
-update.
 
 ## What is retained
 

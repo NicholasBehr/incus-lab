@@ -7,36 +7,18 @@ roots, host state, `/data`, other external mounts, unattached volumes, and every
 non-production project. Agents use only the outer `test` project; the unattended
 runner uses the host's local Incus socket and ZFS tools.
 
-The production host configuration enables backup once the operator switches to
-that generation. Its credential paths are populated by the host's interactive
-`enroll-service enroll borg` command. Consult the
-[backup regression guide](backup-testing.md) for disposable validation. No real
-production service or repository is used by the tests.
+## Schedule
 
-## Configuration
+The [bare-metal configuration](../hosts/incus-lab/default.nix) enables backup
+timers. In the host timezone (`Europe/Zurich`), capture runs daily at 02:00
+and repository verification on Sunday at 03:00. If scheduled pruning is
+enabled separately (`services.incusBackup.maintenance.enable`), its default
+is Sunday at 05:00. Timers catch up missed runs. Commands share a nonblocking
+host-wide lock. Allow each job time to finish and monitor failures and the
+age of each service's latest verified point. Use the
+[backup lab](backup-testing.md) for disposable Incus, ZFS and Borg tests.
 
-```nix
-services.incusBackup = {
-  enable = true;
-  package = pkgs.callPackage ../../packages/backup-guests/package.nix {};
-  repositoryFile = "/var/lib/incus-backup-credentials/repository";
-  schedule = "*-*-* 02:00:00";
-  verificationSchedule = "Sun *-*-* 03:00:00";
-  passphraseFile = "/var/lib/incus-backup-credentials/passphrase";
-  sshKeyFile = "/var/lib/incus-backup-credentials/append-only-key";
-  knownHostsFile = "/var/lib/incus-backup-credentials/known-hosts";
-  maintenance = {
-    enable = true;
-    schedule = "Sun *-*-* 05:00:00";
-  };
-};
-```
-
-Schedules use the host timezone, currently `Europe/Zurich`. Persistent timers
-catch up missed runs. Choose verification and pruning windows large enough
-for the repository: all commands share a nonblocking host-wide lock, and a
-conflicting invocation fails visibly rather than running concurrently. Monitor
-unit failures and the age of each service's latest verified archive.
+## Credential enrollment
 
 Systemd loads credential files at execution; secrets never enter the Nix store.
 On the host, `sudo enroll-service enroll borg` first asks whether the repository
@@ -75,8 +57,7 @@ The current host recovery workflow supports Borg 1 `repokey` and
 file and explicit key-location configuration before it can be used here.
 SSH requires a pinned host key, noninteractive public-key authentication, and
 bounded connection/keepalive timeouts. Backup and verification use the
-append-only key. Scheduled pruning uses that same key. The encrypted Borg 1
-repository must already exist; unencrypted repositories are rejected.
+append-only key. Scheduled pruning uses that same key. Backup runs require an enrolled encrypted Borg 1 repository.
 
 Borg security state and journals live under persistent `/var/lib/incus-backup`;
 rebuildable cache data lives under `/var/cache/incus-backup`. The systemd units
@@ -319,4 +300,4 @@ separate from the host's append-only key. See
 
 For recovery use [the restore procedure](restore.md); for upgrades and schema
 compatibility use [the service contract](service-contract.md). Host recovery is
-Git-based and described in [recovery.md](recovery.md).
+covered in [bare-metal host recovery](host-operations.md#recover-the-host).
