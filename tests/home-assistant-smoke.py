@@ -22,7 +22,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
-BASE = "http://127.0.0.1:8123"
+BASE = "http://127.0.0.1:8081"
 CLIENT = BASE + "/"
 PROOF = Path("/persist/home-assistant-smoke.json")
 assert Path("/run/home-assistant-disposable-test").is_file(), "test marker required"
@@ -80,10 +80,10 @@ def login(proof):
 
 def websocket(token, valid=True):
     """Exercise the actual RFC6455 upgrade and HA authentication protocol."""
-    with socket.create_connection(("127.0.0.1", 8123), timeout=10) as sock:
+    with socket.create_connection(("127.0.0.1", 8081), timeout=10) as sock:
         key = base64.b64encode(secrets.token_bytes(16)).decode()
         sock.sendall((
-            "GET /api/websocket HTTP/1.1\r\nHost: 127.0.0.1:8123\r\n"
+            "GET /api/websocket HTTP/1.1\r\nHost: 127.0.0.1:8081\r\n"
             "Upgrade: websocket\r\nConnection: Upgrade\r\n"
             f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
         ).encode())
@@ -131,6 +131,11 @@ def websocket(token, valid=True):
                 }
                 for issue in repairs["result"]["issues"]
             ), "HTTP YAML migration raised a repair"
+            send({"id": 3, "type": "get_panels"})
+            assert receive()["result"]["zigbee-admin"]["require_admin"]
+            send({"id": 4, "type": "lovelace/config", "url_path": "zigbee-admin"})
+            card = receive()["result"]["views"][0]["cards"][0]
+            assert card["tap_action"] == {"action": "url", "url_path": "/zigbee2mqtt/"}
 
 
 for _ in range(120):
@@ -142,7 +147,7 @@ for _ in range(120):
 else:
     raise AssertionError("Home Assistant API did not become ready")
 
-# TLS-terminated TCP delivers ordinary HTTP without adding proxy headers.
+# The local proxy must not add forwarded headers or require HA proxy trust.
 http_store = json.loads(Path("/persist/home-assistant/.storage/http").read_text())["data"]
 assert http_store["pending"] is None, "HTTP settings require confirmation"
 assert not http_store["stable"].get("use_x_forwarded_for")
@@ -160,11 +165,15 @@ addresses = subprocess.check_output([
 ], text=True).split()
 assert addresses, "test guest needs a non-loopback address for the firewall check"
 for address in addresses:
-    try:
-        with socket.create_connection((address, 8123), timeout=2):
-            raise AssertionError("Home Assistant exposed on the bridge")
-    except OSError:
-        pass
+    for port in (8123, 1883, 8080, 8081):
+        try:
+            with socket.create_connection((address, port), timeout=2):
+                raise AssertionError(f"port {port} exposed on the bridge")
+        except OSError:
+            pass
+assert subprocess.run([
+    "/run/current-system/sw/bin/systemctl", "is-active", "--quiet", "zigbee2mqtt",
+]).returncode == 3, "physical coordinator service must stay inactive in test"
 assert Path("/persist/home-assistant/configuration.yaml").is_symlink()
 
 if mode == "seed":
@@ -190,21 +199,66 @@ else:
     tokens = login(proof)
 
 token = tokens["access_token"]
+# The image must enroll MQTT itself. Do not submit a config flow from this test.
 for _ in range(60):
     config = request("/api/config", token=token)
-    if {"zha", "mobile_app", "recorder", "config"}.issubset(config["components"]):
+    entries = request("/api/config/config_entries/entry", token=token)
+    mqtt = [entry for entry in entries if entry["domain"] == "mqtt"]
+    if ({"mqtt", "mobile_app", "recorder", "config"}.issubset(config["components"])
+            and len(mqtt) == 1 and mqtt[0]["state"] == "loaded"):
         break
     time.sleep(1)
 else:
-    raise AssertionError("Home Assistant integrations did not finish loading")
-assert "mqtt" not in config["components"]
-entries = request("/api/config/config_entries/entry", token=token)
+    raise AssertionError("expected one automatically configured, loaded MQTT entry")
+assert "zha" not in config["components"]
+if mode == "seed":
+    proof["mqtt_entry_id"] = mqtt[0]["entry_id"]
+else:
+    assert mqtt[0]["entry_id"] == proof["mqtt_entry_id"], "MQTT entry was replaced"
+print("PASS: automatic MQTT enrollment" if mode == "seed" else "PASS: original MQTT entry retained")
 assert not {"met", "google_translate", "radio_browser", "shopping_list"}.intersection(
     entry["domain"] for entry in entries
 ), "onboarding installed undeclared integrations"
+if mode == "seed":
+    request("/api/services/mqtt/publish", {
+        "topic": "homeassistant/sensor/incus_mqtt_fixture/config",
+        "payload": json.dumps({
+            "name": "Incus MQTT fixture", "unique_id": "incus_mqtt_fixture",
+            "state_topic": "zigbee2mqtt/incus_fixture",
+        }),
+        "retain": True,
+    }, token=token)
+    request("/api/services/mqtt/publish", {
+        "topic": "zigbee2mqtt/incus_fixture", "payload": proof["value"], "retain": True,
+    }, token=token)
+for _ in range(30):
+    if any(item["entity_id"] == "sensor.incus_mqtt_fixture" and item["state"] == proof["value"]
+           for item in request("/api/states", token=token)):
+        break
+    time.sleep(1)
+else:
+    raise AssertionError("MQTT discovery or retained state failed")
+print("PASS: MQTT discovery and retained state")
 websocket(token)
 websocket("invalid-synthetic-token", valid=False)
-print("PASS: loopback ingress, owner authentication, ZHA/mobile loading and WebSocket authentication")
+print("PASS: loopback ingress, owner authentication, MQTT/mobile loading and WebSocket authentication")
+
+automation = "/api/config/automation/config/incus_fixture"
+if mode == "seed":
+    request(automation, {
+        "alias": "Incus fixture",
+        "triggers": [{"trigger": "event", "event_type": "incus_synthetic_event"}],
+        "actions": [{"delay": 1}],
+    }, token=token)
+assert request(automation, token=token)["alias"] == "Incus fixture"
+for _ in range(30):
+    if any(item["entity_id"] == "automation.incus_fixture"
+           for item in request("/api/states", token=token)):
+        break
+    time.sleep(1)
+else:
+    raise AssertionError("UI automation did not load")
+print("PASS: admin dashboard and UI automation")
 
 if mode == "seed":
     registration = request("/api/mobile_app/registrations", {
