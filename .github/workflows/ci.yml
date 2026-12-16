@@ -39,16 +39,18 @@ jobs:
           source_dir="$RUNNER_TEMP/nix-source"
           mkdir -p "$source_dir"
           git archive HEAD | tar -x -C "$source_dir"
-      - name: Evaluate check outputs
-        run: |
-          flake="path:$RUNNER_TEMP/nix-source"
-          python3 tests/ci-nix.py check-groups eval --no-update-lock-file --json "$flake#lib.ciCheckGroups" > "$RUNNER_TEMP/groups.json"
-          python3 tests/ci-nix.py check-outputs eval --no-update-lock-file --json "$flake#lib.ciCheckOutputs" > "$RUNNER_TEMP/outputs.json"
-          # Evaluation above adds the Paperless lock metadata to the Nix store.
-          python3 tests/ci-nix.py flake-evaluation flake check "$flake" --no-build --no-update-lock-file
       - name: Select build jobs
         id: plan
-        run: python3 tests/ci-plan.py "$RUNNER_TEMP/groups.json" "$RUNNER_TEMP/outputs.json"
+        run: |
+          flake="path:$RUNNER_TEMP/nix-source"
+          groups="$RUNNER_TEMP/groups.json"
+          outputs=()
+          python3 tests/ci-nix.py check-groups eval --no-update-lock-file --json "$flake#lib.ciCheckGroups" > "$groups"
+          if [[ -n "$CI_CACHE_NAME" && -n "$CI_CACHE_PUBLIC_KEY" ]]; then
+            outputs=("$RUNNER_TEMP/outputs.json")
+            python3 tests/ci-nix.py check-outputs eval --no-update-lock-file --json "$flake#lib.ciCheckOutputs" > "${outputs[0]}"
+          fi
+          python3 tests/ci-plan.py "$groups" "${outputs[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || failure()
         with:
@@ -60,6 +62,45 @@ jobs:
         if: failure()
         with:
           name: nix-check-failure-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-report/*.log
+          retention-days: 1
+          if-no-files-found: ignore
+
+  validate:
+    name: Validate flake outputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Export checked-out source
+        run: |
+          # Nix/libgit2 cannot read SHA-256 repositories yet. Export the exact
+          # checked-out commit without Git metadata, preserving the lock file.
+          source_dir="$RUNNER_TEMP/nix-source"
+          mkdir -p "$source_dir"
+          git archive HEAD | tar -x -C "$source_dir"
+      - name: Validate flake outputs
+        run: |
+          flake="path:$RUNNER_TEMP/nix-source"
+          # Writable evaluation prepares metadata that the read-only check needs.
+          python3 tests/ci-nix.py check-outputs eval --no-update-lock-file --json "$flake#lib.ciCheckOutputs" > /dev/null
+          python3 tests/ci-nix.py flake-evaluation flake check "$flake" --no-build --no-update-lock-file
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: ci-timings-validation-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-report/*.tsv
+          retention-days: 14
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: nix-check-failure-validation-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ci-report/*.log
           retention-days: 1
           if-no-files-found: ignore

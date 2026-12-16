@@ -42,16 +42,23 @@ def cache_has_outputs(store, key, paths):
 
 def plan(groups, outputs, cache):
     names = [name for checks in groups.values() for name in checks]
-    if sorted(names) != sorted(outputs) or not names or any(not checks for checks in groups.values()):
-        raise ValueError("CI groups must partition the flake checks exactly once")
-    if any(not paths for paths in outputs.values()):
-        raise ValueError("Every check must declare at least one output")
+    if not names or len(names) != len(set(names)) or any(not checks for checks in groups.values()):
+        raise ValueError("CI groups must have unique checks and cannot be empty")
+    if outputs is not None:
+        if sorted(names) != sorted(outputs):
+            raise ValueError("CI groups must partition the flake checks exactly once")
+        if any(not paths for paths in outputs.values()):
+            raise ValueError("Every check must declare at least one output")
+    elif cache:
+        raise ValueError("Cache planning requires the expected check outputs")
 
     def check_group(item):
         group, checks = item
         started = time.monotonic()
+        if not cache:
+            return group, checks, False, "cache disabled", 0.0
         paths = sorted({path for check in checks for path in outputs[check]})
-        hit, reason = cache_has_outputs(*cache, paths) if cache else (False, "cache disabled")
+        hit, reason = cache_has_outputs(*cache, paths)
         return group, checks, hit, reason, time.monotonic() - started
 
     pending = []
@@ -68,8 +75,13 @@ def plan(groups, outputs, cache):
 
 if __name__ == "__main__":
     cache = cache_options()
-    with open(sys.argv[1]) as groups_file, open(sys.argv[2]) as outputs_file:
-        pending, summary = plan(json.load(groups_file), json.load(outputs_file), cache)
+    with open(sys.argv[1]) as groups_file:
+        groups = json.load(groups_file)
+    outputs = None
+    if len(sys.argv) == 3:
+        with open(sys.argv[2]) as outputs_file:
+            outputs = json.load(outputs_file)
+    pending, summary = plan(groups, outputs, cache)
 
     print(summary)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as job_summary:

@@ -1,8 +1,8 @@
 # Regression tests
 
 Run `nix flake check --no-update-lock-file --print-build-logs` on x86_64 Linux.
-CI validates the flake outputs and evaluates the expected outputs of every
-x86_64 flake check. Checks named after a guest configuration, with an optional
+CI validates the flake outputs in parallel with build planning and the build
+jobs. The planner evaluates output paths only when checking a configured cache. Checks named after a guest configuration, with an optional
 hyphenated suffix, share a build job. The reference checks share a job, and
 everything else runs in core. New checks enter the plan automatically.
 
