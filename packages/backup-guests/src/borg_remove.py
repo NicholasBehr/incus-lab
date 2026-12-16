@@ -31,5 +31,23 @@ def guarded_delete(self, args, repository):
     self._delete_archives(args, repository)
 
 
+native_prune = Archiver.do_prune.__wrapped__
+
+
+@with_repository(exclusive=True, compatibility=(Manifest.Operation.DELETE,))
+def guarded_prune(self, args, repository, manifest, key):
+    repository_id, archives = json.load(sys.stdin)
+    inventory = {a.name: a.id.hex() for a in manifest.archives.list(consider_checkpoints=True)}
+    if (repository.id.hex() != repository_id or inventory != archives
+            or args.dry_run or not args.glob_archives):
+        raise CommandError("Borg repository changed before pruning; retry")
+    # The exclusive lock covers all series. Borg still commits each series
+    # independently and reports its native decisions for Rust to reconcile.
+    for pattern in args.glob_archives.split(","):
+        args.glob_archives = pattern
+        native_prune(self, args, repository, manifest, key)
+
+
+Archiver.do_prune = guarded_prune
 Archiver.do_delete = guarded_delete
 main()

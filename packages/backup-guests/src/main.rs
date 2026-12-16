@@ -654,10 +654,6 @@ fn maintenance(scope: &cli::Scope) -> Result<(), String> {
     }
     let host = host_name()?;
     let only = scope.name.as_deref();
-    // A preview without an approval step does not need a second inventory.
-    let inventory = (!scope.plan)
-        .then(|| borg.repository_inventory(true))
-        .transpose()?;
     let mut snapshots = backup_guests::local::snapshots(PROJECT, Some(&journals))?;
     snapshots.retain(|s| only.is_none_or(|name| s.instance == name));
     let preview = borg.prune(&host, only, true)?;
@@ -674,10 +670,7 @@ fn maintenance(scope: &cli::Scope) -> Result<(), String> {
     )?;
     let mut current = backup_guests::local::snapshots(PROJECT, Some(&store.pending()?))?;
     current.retain(|s| only.is_none_or(|name| s.instance == name));
-    if Some(borg.repository_inventory(true)?) != inventory
-        || snapshots != current
-        || borg.prune(&host, only, true)? != preview
-    {
+    if snapshots != current || borg.prune(&host, only, true)? != preview {
         return Err("retention or snapshot inventory changed after approval; retry".into());
     }
     let id = format!(
@@ -694,7 +687,7 @@ fn maintenance(scope: &cli::Scope) -> Result<(), String> {
     }
     store.begin_lifecycle(&id, &command)?;
     let result = (|| {
-        let retained = borg.prune(&host, only, false)?;
+        let retained = borg.apply_retention(&host, only, &preview)?;
         for report in retained.reports {
             println!("{report}");
         }
@@ -1107,7 +1100,7 @@ fn main() {
             };
             if removal {
                 configured_repository()?;
-                let discovered = run_plan(None)?;
+                let discovered = run_plan(Some(&args[3]))?;
                 let target = discovered
                     .instances
                     .iter()
@@ -1127,7 +1120,7 @@ fn main() {
                 return Err("lifecycle command refused while recovery points are pending".into());
             }
             let mut recovery_point = if let Some((name, since)) = requirement {
-                let plan = run_plan(None)?;
+                let plan = run_plan(Some(name))?;
                 let service = plan
                     .instances
                     .iter()
@@ -1189,7 +1182,7 @@ fn main() {
                     .as_nanos();
                 store.permit_lifecycle(&id)?;
                 run_backup_locked(&store, Some(name), None)?;
-                let plan = run_plan(None)?;
+                let plan = run_plan(Some(name))?;
                 let service = plan
                     .instances
                     .iter()
@@ -1275,7 +1268,7 @@ fn main() {
                 {
                     return Err("compaction refused while captures are pending".into());
                 }
-                BorgClient::new(&borg_repository()?)?.compact()
+                BorgClient::new(&borg_repository()?)?.reuse_ssh()?.compact()
             })()
         };
         if let Err(error) = result {

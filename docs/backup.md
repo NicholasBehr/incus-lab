@@ -194,6 +194,9 @@ manifest. Use unscoped history to inspect all services. Approval prompts and
 writes end the read phase. Subsequent checks open a fresh repository view.
 Multi-command operations can reuse the configured OpenSSH connection through a
 private, per-client socket. No shared SSH agent or persistent catalog is needed.
+Repository verification checks encryption and repository identity under the
+same lock as Borg's full `check --verify-data`. Recovery export reads the
+repository ID and encrypted key together and checks the ID in the key header.
 
 ## Interruption and lifecycle recovery
 
@@ -274,6 +277,11 @@ verification unit does the same. `prune [NAME]` previews per-service retention
 and local cleanup, asks yes/no, and then applies it. `--plan` only previews;
 `--yes` approves unattended execution. The approved Borg inventory and native
 retention decisions and local snapshot inventory are rechecked before mutation.
+After the full data check, the packaged runner compares the repository ID and
+all archive IDs, including checkpoints, under Borg's exclusive lock. It holds
+that lock across the selected services. Borg commits each service separately,
+so a failure can leave some series pruned. Local cleanup waits for a fresh
+listing that agrees with Borg's retention decisions.
 A named prune selects exactly that service on this host, including its retained
 volume copies; other services remain untouched. Retention keeps 7 daily, 4 weekly,
 12 monthly and 3 yearly points per service according to

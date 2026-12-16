@@ -376,7 +376,7 @@ Inspect the marker and reconcile the service before clearing it:\n"
             }
             journals.push(journal);
         }
-        journals.sort_by_key(|journal| journal.directory_name());
+        journals.sort_by_cached_key(Journal::directory_name);
         Ok(journals)
     }
 }

@@ -77,8 +77,11 @@ impl BorgClient {
             }
             Ok((reader.id.clone(), archives, points, images))
         })?;
-        // A read during concurrent repository writes must never produce an approval.
-        if self.repository_inventory(true)? != (repository_id.clone(), archives.clone()) {
+        // The packaged reader holds Borg's shared lock throughout planning.
+        // Independent CLI extracts need a second listing to detect drift.
+        if option_env!("BORG_READ_HELPER").is_none()
+            && self.repository_inventory(true)? != (repository_id.clone(), archives.clone())
+        {
             return Err("Borg repository changed while planning removal; retry".into());
         }
         Ok(Removal {
@@ -100,35 +103,15 @@ impl BorgClient {
         if self.plan_removal(&approved.host, &approved.project, &approved.service)? != *approved {
             return Err("Borg repository changed after approval; removal refused".into());
         }
-        let helper = option_env!("BORG_REMOVE_HELPER")
-            .ok_or("backup removal requires the packaged Borg adapter (build through Nix)")?;
-        let mut child = Command::new(helper)
-            .arg("delete")
-            .arg(&self.repository)
-            .args(approved.points.keys())
-            .args(&approved.images)
-            .envs(&self.environment)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("start Borg deletion: {e}"))?;
-        let written = serde_json::to_writer(
-            child.stdin.as_mut().ok_or("missing deletion input")?,
-            approved,
-        )
-        .map_err(|e| e.to_string());
-        if let Some(mut input) = child.stdin.take() {
-            let _ = input.flush();
-        }
-        let result = child.wait_with_output().map_err(|e| e.to_string())?;
-        written?;
-        if !result.status.success() {
-            return Err(format!(
-                "Borg deletion failed: {}",
-                String::from_utf8_lossy(&result.stderr).trim()
-            ));
-        }
+        let mut args = vec!["delete", &self.repository];
+        args.extend(
+            approved
+                .points
+                .keys()
+                .chain(approved.images.iter())
+                .map(String::as_str),
+        );
+        self.guarded_mutation(&args, approved)?;
         let mut expected = approved.archives.clone();
         for name in approved.points.keys().chain(approved.images.iter()) {
             expected.remove(name);
@@ -139,5 +122,40 @@ impl BorgClient {
             );
         }
         Ok(())
+    }
+
+    pub(crate) fn guarded_mutation(
+        &self,
+        args: &[&str],
+        approved: &impl Serialize,
+    ) -> Result<Vec<u8>, String> {
+        let helper = option_env!("BORG_REMOVE_HELPER")
+            .ok_or("backup mutation requires the packaged Borg adapter (build through Nix)")?;
+        let mut child = Command::new(helper)
+            .args(args)
+            .envs(&self.environment)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("start Borg mutation: {e}"))?;
+        let written = serde_json::to_writer(
+            child.stdin.as_mut().ok_or("missing mutation input")?,
+            approved,
+        )
+        .map_err(|e| e.to_string());
+        if let Some(mut input) = child.stdin.take() {
+            let _ = input.flush();
+        }
+        let result = child.wait_with_output().map_err(|e| e.to_string())?;
+        written?;
+        if !result.status.success() {
+            return Err(format!(
+                "Borg {} failed: {}",
+                args[0],
+                String::from_utf8_lossy(&result.stderr).trim()
+            ));
+        }
+        Ok(result.stderr)
     }
 }

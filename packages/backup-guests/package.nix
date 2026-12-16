@@ -41,6 +41,7 @@ serviceRustPlatform.buildRustPackage {
   ];
   nativeBuildInputs = [ makeWrapper ];
   BORG_REMOVE_HELPER = adapter "remove" ./src/borg_remove.py;
+  BORG_RECOVERY_HELPER = adapter "recovery" ./src/borg_recovery.py;
   BORG_READ_HELPER = adapter "read" ./src/borg_read.py;
   postInstall = ''
     wrapProgram $out/bin/backup-guests --prefix PATH : ${

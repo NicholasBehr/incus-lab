@@ -154,6 +154,9 @@ pub struct BorgClient {
 
 #[derive(PartialEq, Eq)]
 pub struct Retention {
+    // Approval covers the entire authenticated inventory, including checkpoints.
+    inventory: (String, BTreeMap<String, String>),
+    namespace: String,
     pub reports: Vec<String>,
     pub retained: Vec<Manifest>,
 }
@@ -269,7 +272,7 @@ impl BorgClient {
                 && ssh
                     .split_whitespace()
                     .next()
-                    .is_some_and(|exe| exe.ends_with("/ssh"))
+                    .is_some_and(|exe| exe == "ssh" || exe.ends_with("/ssh"))
                 && !ssh.to_ascii_lowercase().contains("control")
             {
                 let dir = crate::recovery::PrivateDirectory::new("bg")?;
@@ -310,7 +313,9 @@ impl BorgClient {
         arguments: &[&str],
         directory: Option<&Path>,
     ) -> Result<std::process::Output, String> {
-        let program = if arguments.first() == Some(&"prune") && arguments.contains(&"--dry-run") {
+        let program = if matches!(arguments, ["check", "--verify-data", _])
+            || (arguments.first() == Some(&"prune") && arguments.contains(&"--dry-run"))
+        {
             option_env!("BORG_READ_HELPER").unwrap_or("borg")
         } else {
             "borg"
@@ -372,7 +377,9 @@ impl BorgClient {
 
     /// Read every encrypted archive and data chunk without repairing or pruning.
     pub fn verify_data(&self) -> Result<(), String> {
-        self.preflight()?;
+        if option_env!("BORG_READ_HELPER").is_none() {
+            self.preflight()?;
+        }
         self.run(&["check", "--verify-data", &self.repository], None)?;
         Ok(())
     }
@@ -385,6 +392,25 @@ impl BorgClient {
         only: Option<&str>,
         dry_run: bool,
     ) -> Result<Retention, String> {
+        self.retention(host, only, dry_run, None)
+    }
+
+    pub fn apply_retention(
+        &self,
+        host: &str,
+        only: Option<&str>,
+        approved: &Retention,
+    ) -> Result<Retention, String> {
+        self.retention(host, only, false, Some(approved))
+    }
+
+    fn retention(
+        &self,
+        host: &str,
+        only: Option<&str>,
+        dry_run: bool,
+        approved: Option<&Retention>,
+    ) -> Result<Retention, String> {
         if !safe_name(host) || only.is_some_and(|name| !safe_name(name)) {
             return Err("unsafe retention host/service".into());
         }
@@ -394,8 +420,15 @@ impl BorgClient {
         };
         let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut manifests = BTreeMap::new();
-        let archives = self.with_reader(false, |reader| {
-            let archives = reader.archives.keys().cloned().collect::<Vec<_>>();
+        let (inventory, archives) = self.with_reader(true, |reader| {
+            // Match Borg 1's default list filter, retaining checkpoints in the
+            // approval identity but never treating them as complete captures.
+            let archives = reader
+                .archives
+                .keys()
+                .filter(|name| !name.contains(".checkpoint"))
+                .cloned()
+                .collect::<Vec<_>>();
             for archive in archives.iter().filter(|name| name.starts_with(&namespace)) {
                 let manifest = reader
                     .manifest(archive)
@@ -407,8 +440,14 @@ impl BorgClient {
                 groups.entry(prefix).or_default().insert(archive.clone());
                 manifests.insert(archive.clone(), manifest);
             }
-            Ok(archives)
+            Ok((
+                (reader.id.clone(), std::mem::take(&mut reader.archives)),
+                archives,
+            ))
         })?;
+        if approved.is_some_and(|plan| plan.inventory != inventory || plan.namespace != namespace) {
+            return Err("Borg repository changed after approval; retry".into());
+        }
         for (prefix, expected) in &groups {
             let selected: BTreeSet<_> = archives
                 .iter()
@@ -424,23 +463,25 @@ impl BorgClient {
         }
         let mut reports = Vec::new();
         let mut retained = BTreeSet::new();
+        let guarded = !dry_run && option_env!("BORG_REMOVE_HELPER").is_some();
         let all;
-        let batches: Vec<_> =
-            if dry_run && option_env!("BORG_READ_HELPER").is_some() && groups.len() > 1 {
-                // Commas cannot occur in a validated service or host name.
-                let patterns = groups
-                    .keys()
-                    .map(|prefix| format!("{prefix}*"))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                all = manifests.keys().cloned().collect();
-                vec![(patterns, &all)]
-            } else {
-                groups
-                    .iter()
-                    .map(|(prefix, expected)| (format!("{prefix}*"), expected))
-                    .collect()
-            };
+        let batches: Vec<_> = if (guarded || (dry_run && option_env!("BORG_READ_HELPER").is_some()))
+            && groups.len() > 1
+        {
+            // Commas cannot occur in a validated service or host name.
+            let patterns = groups
+                .keys()
+                .map(|prefix| format!("{prefix}*"))
+                .collect::<Vec<_>>()
+                .join(",");
+            all = manifests.keys().cloned().collect();
+            vec![(patterns, &all)]
+        } else {
+            groups
+                .iter()
+                .map(|(prefix, expected)| (format!("{prefix}*"), expected))
+                .collect()
+        };
         for (pattern, expected) in batches {
             let mut args = vec![
                 "prune",
@@ -457,13 +498,13 @@ impl BorgClient {
                 args.push("--dry-run");
             }
             args.push(&self.repository);
-            let result = self.run_output(&args, None)?;
-            retained.extend(retained_from_log(&result.stderr, expected)?);
-            for line in result
-                .stderr
-                .split(|b| *b == b'\n')
-                .filter(|line| !line.is_empty())
-            {
+            let log = if guarded {
+                self.guarded_mutation(&args, &inventory)?
+            } else {
+                self.run_output(&args, None)?.stderr
+            };
+            retained.extend(retained_from_log(&log, expected)?);
+            for line in log.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
                 let entry: serde_json::Value =
                     serde_json::from_slice(line).map_err(|e| e.to_string())?;
                 if let Some(message) = entry["message"].as_str() {
@@ -496,6 +537,8 @@ impl BorgClient {
             }
         }
         Ok(Retention {
+            inventory,
+            namespace,
             reports,
             retained: retained
                 .into_iter()
@@ -519,19 +562,22 @@ impl BorgClient {
         if journal.phase != Phase::Archived || !safe_name(host) {
             return Err("cleanup requires an archived recovery point".into());
         }
-        self.preflight()?;
-        let target = format!(
-            "{}::{host}--{}--{}--{}",
-            self.repository, journal.project, journal.instance, journal.recovery_point
+        let name = format!(
+            "{host}--{}--{}--{}",
+            journal.project, journal.instance, journal.recovery_point
         );
-        let manifest: Manifest = serde_json::from_slice(
-            &self.run(&["extract", "--stdout", &target, "manifest.json"], None)?,
-        )
-        .map_err(|e| format!("read committed manifest: {e}"))?;
-        manifest.validate(journal, host)?;
-        self.readback(&target, "verifying committed persistence archive")?;
-        self.verify_recovery_image(&manifest)?;
-        Ok(manifest)
+        self.with_reader(false, |reader| {
+            let inspection = crate::timed("verifying committed persistence archive", || {
+                reader.inspect(&name, "manifest.json", false, true)
+            })?;
+            let manifest: Manifest = serde_json::from_str(&inspection.metadata)
+                .map_err(|e| format!("read committed manifest: {e}"))?;
+            manifest.validate(journal, host)?;
+            crate::timed("verifying root image archive", || {
+                reader.image(&manifest.recovery_metadata.root_image, true)
+            })?;
+            Ok(manifest)
+        })
     }
 
     pub(crate) fn verify_archive(&self, archive: &str, manifest: &Manifest) -> Result<(), String> {
@@ -660,15 +706,6 @@ impl BorgClient {
         crate::recovery::validate_manifest(&point.manifest, &point.archive)?;
         self.with_reader(false, |reader| {
             reader.check_archive(&point.archive, &point.manifest, true)
-        })
-    }
-
-    pub(crate) fn readback(&self, target: &str, message: &str) -> Result<(), String> {
-        // Borg 1.x check --verify-data scans repository chunks even for a named archive.
-        // A dry-run extraction authenticates and decompresses this archive's data.
-        crate::timed(message, || {
-            self.run(&["extract", "--dry-run", target], None)
-                .map(|_| ())
         })
     }
 

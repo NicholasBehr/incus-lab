@@ -47,8 +47,12 @@ pub fn borg_host(repository: &str) -> Result<&str, String> {
 }
 
 pub fn borg_output(c: &BorgCredential, arguments: &[&str]) -> Result<String, String> {
+    run_borg(c, "borg", arguments)
+}
+
+fn run_borg(c: &BorgCredential, executable: &str, arguments: &[&str]) -> Result<String, String> {
     let known_path = c.state_dir.join("known-hosts");
-    let result = Command::new("borg")
+    let result = Command::new(executable)
         .args(arguments)
         .env_clear()
         .env("HOME", "/root")
@@ -85,13 +89,29 @@ pub fn borg_recovery(
     if known_hosts.trim().is_empty() {
         return Err("empty pinned SSH host key file".into());
     }
-    let version = borg_output(c, &["--version"])?.trim().to_owned();
-    if !version.starts_with("borg 1.") {
-        return Err("recovery export requires Borg 1.x".into());
-    }
-    let info: serde_json::Value =
-        serde_json::from_str(&borg_output(c, &["info", "--json", repository])?)
-            .map_err(|e| e.to_string())?;
+    // Only the packaged backup runner supplies this adapter. Enrollment and
+    // standalone builds retain the public CLI and the same isolated environment.
+    let helper = option_env!("BORG_RECOVERY_HELPER");
+    let (info, version) = if let Some(helper) = helper {
+        let info: serde_json::Value =
+            serde_json::from_str(&run_borg(c, helper, &["key", "export", repository, "-"])?)
+                .map_err(|_| "invalid Borg recovery response")?;
+        let version = info["version"]
+            .as_str()
+            .filter(|v| v.starts_with("borg 1."))
+            .ok_or("recovery export requires Borg 1.x")?
+            .to_owned();
+        (info, version)
+    } else {
+        let version = borg_output(c, &["--version"])?.trim().to_owned();
+        if !version.starts_with("borg 1.") {
+            return Err("recovery export requires Borg 1.x".into());
+        }
+        let info: serde_json::Value =
+            serde_json::from_str(&borg_output(c, &["info", "--json", repository])?)
+                .map_err(|e| e.to_string())?;
+        (info, version)
+    };
     let id = info["repository"]["id"]
         .as_str()
         .ok_or("Borg repository ID unavailable")?;
@@ -104,8 +124,15 @@ pub fn borg_recovery(
     {
         return Err("unexpected Borg repository ID or encryption mode".into());
     }
-    let export = borg_output(c, &["key", "export", repository, "-"])?;
-    if !export.starts_with("BORG_KEY ") {
+    let export = if helper.is_some() {
+        info["export"]
+            .as_str()
+            .ok_or("missing Borg key export")?
+            .to_owned()
+    } else {
+        borg_output(c, &["key", "export", repository, "-"])?
+    };
+    if export.lines().next() != Some(&format!("BORG_KEY {id}")) {
         return Err("Borg key export was empty or invalid".into());
     }
     Ok((id.into(), mode.into(), export, version))

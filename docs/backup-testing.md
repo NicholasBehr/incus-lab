@@ -81,6 +81,26 @@ To time a real capture, run each build with `run --yes` after the first image
 upload and compare the same guest states and volumes. Each run adds new
 recovery points. Compare first uploads separately from reuse of retained images.
 
+For lifecycle, interrupted uploads and maintenance, use a fresh disposable lab
+after setup. Run one initial `run --yes` to seed all three services if needed.
+The following commands change guest state, journals and archives. The setup
+script mounts a private tmpfs on an empty `/persist` and installs a synthetic
+recovery configuration using only the lab's append-only credentials.
+
+```sh
+bash tests/hostlab-benchmark-recovery.sh
+python3 tests/hostlab-maintenance-benchmark.py "$baseline" "$candidate" \
+  "$capture" packages/backup-guests/target/debug/examples/interrupt-archive-hostlab --rounds 3
+```
+
+The harness compares recovery exports in memory over a private terminal,
+exercises lifecycle failures and replays an interrupted archive commit.
+Each timed maintenance sequence uses a new encrypted SSH repository with
+three points per service and one shared image. It checks surviving archive
+IDs after each mutation and runs Borg's full data check after compaction.
+Repository setup and these independent assertions are outside the timings.
+Discard the outer VM after testing to remove all synthetic state.
+
 Run these **serially** inside the VM. Finish Nix image builds before deleting
 or rebuilding guest roots: a concurrent sandboxed build can retain mount
 references and make ZFS root deletion report `dataset is busy`.

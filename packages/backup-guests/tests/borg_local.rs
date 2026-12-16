@@ -362,8 +362,9 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
         .retained
         .iter()
         .all(|m| m.instance == "deleted-service"));
+    assert!(client.apply_retention("testhost", None, &scoped).is_err());
     let committed = client
-        .prune("testhost", Some("deleted-service"), false)
+        .apply_retention("testhost", Some("deleted-service"), &scoped)
         .unwrap();
     assert_eq!(committed.retained, scoped.retained);
     let names = String::from_utf8(borg(&["list", "--short", repo], &root, None).stdout).unwrap();
@@ -391,7 +392,8 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
     preview_names.sort();
     let before = borg(&["list", "--short", repo], &root, None);
     assert_eq!(String::from_utf8(before.stdout).unwrap().lines().count(), 8);
-    let committed = client.prune("testhost", None, false).unwrap();
+    let committed = client.apply_retention("testhost", None, &preview).unwrap();
+    assert!(client.apply_retention("testhost", None, &preview).is_err());
     let mut committed_names: Vec<_> = committed
         .retained
         .iter()

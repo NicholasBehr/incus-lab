@@ -62,8 +62,23 @@ def read(self, args, repository, manifest, key):
         print(json.dumps(metadata), flush=True)
 
 
-# Keep Borg's own retention rules and cache handling. Only repeated dry runs
-# share a lock. Real pruning always runs the unmodified Borg executable.
+# Run the normal non-repairing check under its native exclusive lock. Loading
+# the manifest here lets us enforce the preflight on the very same repository.
+native_check = Archiver.do_check.__wrapped__
+
+
+@with_repository(exclusive=True, compatibility=(Manifest.Operation.READ,))
+def check(self, args, repository, manifest, key):
+    if (not __version__.startswith("1.") or not args.verify_data or args.repair
+            or not key.ARG_NAME.startswith(("repokey", "keyfile"))
+            or len(repository.id) != 32
+            or any(len(entry.id) != 32 for entry in manifest.archives.list())):
+        raise CommandError("Expected an encrypted Borg 1 repository and full verification")
+    native_check(self, args, repository)
+
+
+# Keep native retention rules and cache handling. Mutation uses a separate
+# adapter that checks the approved inventory under the exclusive lock.
 native_prune = Archiver.do_prune.__wrapped__
 
 
@@ -79,6 +94,7 @@ def preview(self, args, repository, manifest, key):
 # Borg prompts must not consume the request stream or block awaiting a request
 # while the parent waits for the inventory. Credentials come from Borg's env.
 requests, sys.stdin = sys.stdin, io.StringIO()
+Archiver.do_check = check
 Archiver.do_prune = preview
 Archiver.do_list = read
 main()
