@@ -189,13 +189,15 @@ fn encrypted_archive_restores_only_declared_volumes_and_replays_after_commit() {
             },
         )
         .unwrap();
+    let mut verified = Default::default();
     let (archive, _) = client
-        .archive_and_record(&store, &point, "testhost", &stage)
+        .archive_in_run(&store, &point, "testhost", &stage, &mut verified)
         .unwrap();
     assert_eq!(store.pending().unwrap()[0].phase, Phase::Archived);
     client.verify_data().unwrap();
     let manifest: Manifest =
         serde_json::from_slice(&fs::read(stage.join("manifest.json")).unwrap()).unwrap();
+    let image_name = manifest.recovery_metadata.image_archive.clone();
     let instance = client
         .recovery_instance(&backup_guests::recovery::RecoveryPoint {
             archive: archive.clone(),
@@ -234,6 +236,26 @@ fn encrypted_archive_restores_only_declared_volumes_and_replays_after_commit() {
         archive
     );
     assert_eq!(replay_store.pending().unwrap()[0].phase, Phase::Archived);
+
+    // A replacement with the same name must not inherit the first readback.
+    let image_target = format!("{repository_string}::{}", image_name);
+    assert!(borg(&["delete", &image_target], &root, None)
+        .status
+        .success());
+    fs::write(image.join("unexpected"), "extra").unwrap();
+    assert!(borg(
+        &["create", &image_target, "image.json", "image", "unexpected"],
+        &root,
+        Some(&image)
+    )
+    .status
+    .success());
+    let (changed, pending) = prepared_store(&root.join("changed-journal"));
+    let error = client
+        .archive_in_run(&changed, &pending, "testhost", &stage, &mut verified)
+        .unwrap_err();
+    assert!(error.contains("unsafe image archive contents"), "{error}");
+    assert_eq!(changed.pending().unwrap()[0].phase, Phase::Resumed);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -539,6 +561,10 @@ fn retained_image_is_shared_verified_and_required_for_recovery() {
     )
     .unwrap();
     assert_eq!(client.recovery_catalog().unwrap().len(), 1);
+    assert!(client.history(Some("extra"), false).unwrap().is_empty());
+    assert!(client.history(Some("fixt"), false).unwrap().is_empty());
+    let history = client.history(Some("fixture"), true).unwrap();
+    assert_eq!(history, vec![(catalog[0].clone(), Ok(()))]);
     assert_eq!(catalog[0].archive, archive);
     client.verify_recovery_point(&catalog[0]).unwrap();
     assert!(catalog[0].image_retained);
@@ -580,6 +606,7 @@ fn retained_image_is_shared_verified_and_required_for_recovery() {
             .success()
     );
     assert!(!client.recovery_catalog().unwrap()[0].image_retained);
+    assert!(client.history(None, false).unwrap()[0].1.is_err());
     assert!(client.verify_recovery_image(&catalog[0].manifest).is_err());
     let local_image_recovery = root.join("local-image-recovery");
     fs::create_dir(&local_image_recovery).unwrap();

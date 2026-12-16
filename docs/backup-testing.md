@@ -66,6 +66,21 @@ secrets are needed.
 
 ## Acceptance commands
 
+For a read-only performance comparison after setup, put both Nix builds in
+the disposable VM and run the following from its checkout. Use the packaged
+executables so each build has its matching Borg adapters.
+
+```sh
+python3 tests/hostlab-backup-benchmark.py "$baseline" "$candidate" --rounds 3
+```
+
+The benchmark alternates execution order, compares output and reports median
+wall time. It ignores changing pool usage in the plan and checks that the
+history stays unchanged. Run it separately from capture and maintenance.
+To time a real capture, run each build with `run --yes` after the first image
+upload and compare the same guest states and volumes. Each run adds new
+recovery points. Compare first uploads separately from reuse of retained images.
+
 Run these **serially** inside the VM. Finish Nix image builds before deleting
 or rebuilding guest roots: a concurrent sandboxed build can retain mount
 references and make ZFS root deletion report `dataset is busy`.

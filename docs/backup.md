@@ -158,6 +158,12 @@ image export/upload; private export staging is on disk under `/var/tmp`, rather
 than in the memory-backed runtime directory. A missing exact local image blocks
 completion if no verified image archive already exists.
 
+Within a single packaged `run`, services sharing an image can reuse its successful
+readback. The repository ID, image archive name and Borg archive ID must match.
+The runner checks that binding again alongside the committed data archive before
+advancing the journal. No verification result survives the command. Every data
+archive still receives a full readback.
+
 Per-service pruning never selects the image namespace. Image archives are retained
 conservatively even after their last data reference expires; there is no automatic
 image garbage collection. Do not delete an image archive while any retained data
@@ -180,6 +186,14 @@ Failures identify the affected points and return a nonzero exit status; ordinary
 listing explicitly says that data has not been verified. This does not replace a
 whole-repository `verify`, which also covers archives outside the selected history.
 Local ZFS points are included in `deploy-guest recover prod --list`.
+
+The Nix package uses the pinned Borg 1 Python API to read multiple archives
+under one repository lock. A named history query skips unrelated archive names,
+then checks the exact service and project in each candidate's authenticated
+manifest. Use unscoped history to inspect all services. Approval prompts and
+writes end the read phase. Subsequent checks open a fresh repository view.
+Multi-command operations can reuse the configured OpenSSH connection through a
+private, per-client socket. No shared SSH agent or persistent catalog is needed.
 
 ## Interruption and lifecycle recovery
 

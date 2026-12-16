@@ -10,11 +10,13 @@
   writeShellScript,
 }:
 let
-  removal = writeShellScript "backup-guests-borg-remove" ''
-    export PYTHONNOUSERSITE=1
-    export PYTHONPATH=${lib.escapeShellArg "${borgbackup}/${python3.sitePackages}:${python3.pkgs.makePythonPath borgbackup.propagatedBuildInputs}"}
-    exec ${python3.interpreter} ${./src/borg_remove.py} "$@"
-  '';
+  adapter =
+    name: script:
+    writeShellScript "backup-guests-borg-${name}" ''
+      export PYTHONNOUSERSITE=1
+      export PYTHONPATH=${lib.escapeShellArg "${borgbackup}/${python3.sitePackages}:${python3.pkgs.makePythonPath borgbackup.propagatedBuildInputs}"}
+      exec ${python3.interpreter} ${script} "$@"
+    '';
 in
 serviceRustPlatform.buildRustPackage {
   pname = "backup-guests";
@@ -38,7 +40,8 @@ serviceRustPlatform.buildRustPackage {
     openssh
   ];
   nativeBuildInputs = [ makeWrapper ];
-  BORG_REMOVE_HELPER = removal;
+  BORG_REMOVE_HELPER = adapter "remove" ./src/borg_remove.py;
+  BORG_READ_HELPER = adapter "read" ./src/borg_read.py;
   postInstall = ''
     wrapProgram $out/bin/backup-guests --prefix PATH : ${
       lib.makeBinPath [

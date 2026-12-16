@@ -2,6 +2,7 @@ pub mod archive;
 pub mod incus_backend;
 pub mod journal;
 pub mod local;
+mod reader;
 pub mod recovery;
 pub mod removal;
 pub mod snapshot;
