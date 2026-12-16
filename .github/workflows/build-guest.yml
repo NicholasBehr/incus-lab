@@ -51,6 +51,8 @@ jobs:
         env:
           GUEST: ${{ inputs.guest }}
           SOURCE_REVISION: ${{ github.sha }}
+          CI_CACHE_NAME: ${{ vars.CI_NIX_CACHE_NAME }}
+          CI_CACHE_PUBLIC_KEY: ${{ vars.CI_NIX_CACHE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
@@ -68,8 +70,16 @@ jobs:
           mkdir -p "$source_dir" "$out"
           # Export the exact commit: Nix/libgit2 does not support SHA-256 Git repos.
           git archive HEAD | tar -x -C "$source_dir"
-          image=$(nix build "path:$source_dir#$output-image" --no-update-lock-file --no-link --print-out-paths)
-          metadata=$(nix build "path:$source_dir#$output-metadata" --no-update-lock-file --no-link --print-out-paths)
+          build_options=(--no-update-lock-file --no-link --print-out-paths)
+          if [[ -n "$CI_CACHE_NAME" && -n "$CI_CACHE_PUBLIC_KEY" ]]; then
+            build_options+=(--fallback
+                            --option extra-substituters "https://$CI_CACHE_NAME.cachix.org"
+                            --option extra-trusted-public-keys "$CI_CACHE_PUBLIC_KEY"
+                            --option connect-timeout 5 --option stalled-download-timeout 30)
+            printf 'Using public Nix cache %s.cachix.org\n' "$CI_CACHE_NAME"
+          fi
+          image=$(nix build "path:$source_dir#$output-image" "${build_options[@]}")
+          metadata=$(nix build "path:$source_dir#$output-metadata" "${build_options[@]}")
           mapfile -t roots < <(find "$image" -type f \( -name '*.tar.xz' -o -name '*.qcow2' \))
           mapfile -t headers < <(find "$metadata" -type f \( -name '*.tar.xz' -o -name '*.tar.gz' \))
           test "${#roots[@]}" -eq 1
