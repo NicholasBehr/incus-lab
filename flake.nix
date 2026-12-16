@@ -111,6 +111,10 @@
         inherit system;
         modules = [ (import ./guests/paperless { package = paperlessPackage; }) ];
       };
+      nextcloud = mkSystem {
+        inherit system;
+        modules = [ ./guests/nextcloud ];
+      };
       homeAssistant = mkSystem {
         inherit system;
         modules = [ ./guests/home-assistant ];
@@ -160,7 +164,7 @@
     {
       nixosConfigurations = hosts // {
         backup-lab = backupLab;
-        inherit t3code paperless;
+        inherit t3code paperless nextcloud;
         home-assistant = homeAssistant;
       };
       nixosModules.nix-maintenance = ./modules/nixos/nix-maintenance.nix;
@@ -203,6 +207,8 @@
         paperless-ngx = paperlessPackage;
         paperless-container-image = paperless.config.system.build.tarball;
         paperless-container-metadata = paperless.config.system.build.metadata;
+        nextcloud-container-image = nextcloud.config.system.build.tarball;
+        nextcloud-container-metadata = nextcloud.config.system.build.metadata;
         home-assistant-container-image = homeAssistant.config.system.build.tarball;
         home-assistant-container-metadata = homeAssistant.config.system.build.metadata;
         t3code-server = t3codeServer;
@@ -259,6 +265,7 @@
               vmHost
               t3code
               paperless
+              nextcloud
               homeAssistant
               referenceContainer
               referenceVm
@@ -274,6 +281,10 @@
             guest = paperless;
           };
           pkgs.runCommand "paperless-guest" { } "touch $out";
+        nextcloud = nextcloud.config.system.build.toplevel;
+        nextcloud-guest =
+          assert import ./tests/nextcloud-guest.nix { guest = nextcloud; };
+          pkgs.runCommand "nextcloud-guest" { } "touch $out";
         home-assistant = homeAssistant.config.system.build.toplevel;
         home-assistant-guest =
           assert import ./tests/home-assistant-guest.nix {
