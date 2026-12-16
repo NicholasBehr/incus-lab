@@ -12,7 +12,7 @@ Agents use credentials restricted to `test`.
 | Update or recover the host, or check HDD standby | [Bare-metal host operations](docs/host-operations.md) |
 | Manage access and storage | [Tailscale and Incus client access](docs/tailscale.md), [network boundaries](docs/networking.md), [Incus projects and pools](docs/incus.md), [Nix store maintenance](docs/nix-maintenance.md) |
 | Build, import or rotate a service | [Guest deployment](docs/deployment.md) |
-| Enroll or maintain an application | [T3 Code](docs/t3code.md), [Paperless-ngx](docs/paperless.md), [Home Assistant](docs/home-assistant.md) |
+| Enroll or maintain an application | [T3 Code](docs/t3code.md), [Paperless-ngx](docs/paperless.md), [Nextcloud](docs/nextcloud.md), [Home Assistant](docs/home-assistant.md) |
 | Set up backups or restore a service | [Service backups](docs/backup.md), [paired root and data recovery](docs/restore.md) |
 | Test changes with disposable infrastructure | [Test guide](tests/README.md), [Incus/ZFS/Borg lab](docs/backup-testing.md), [offline host VM](docs/vm-testing.md) |
 
