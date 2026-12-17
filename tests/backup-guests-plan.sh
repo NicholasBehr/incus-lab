@@ -2,8 +2,11 @@
 set -euo pipefail
 
 binary="$1"
+"$binary" --help | grep -F 'restore PROJECT'
+"$binary" restore --help | grep -F 'separate recovery credentials'
+
 fixture_dir="$(mktemp -d)"
-trap 'rm -rf "$fixture_dir"' EXIT
+trap 'if [[ -n ${server:-} ]]; then kill "$server"; fi; rm -rf "$fixture_dir"' EXIT
 
 printf '#!%s\n' "$(command -v bash)" > "$fixture_dir/incus"
 cat >> "$fixture_dir/incus" <<'SH'
@@ -49,17 +52,26 @@ JSON
 esac
 SH
 chmod +x "$fixture_dir/incus"
-PATH="$fixture_dir:$PATH" "$binary" run --plan > "$fixture_dir/plan.json"
+python3 "$3" "$fixture_dir/socket" plan "$fixture_dir/incus" &
+server=$!
+for _ in {1..100}; do
+  [[ -S $fixture_dir/socket ]] && break
+  sleep 0.05
+done
+[[ -S $fixture_dir/socket ]]
+export NIX_REDIRECTS="/var/lib/incus/unix.socket=$fixture_dir/socket"
+export LD_PRELOAD="$2"
+"$binary" run --plan > "$fixture_dir/plan.json"
 jq -e '.project == "prod" and
   (.instances | length) == 1 and
   (.instances[0].volumes | length) == 2 and
   (.instances[0].excluded_devices | map(.mount) | sort) == ["/", "/data"] and
   (.instances[0].violations | length) == 0' "$fixture_dir/plan.json" > /dev/null
 
-PATH="$fixture_dir:$PATH" "$binary" run app --plan > "$fixture_dir/scoped.json"
+"$binary" run app --plan > "$fixture_dir/scoped.json"
 jq -e '.project == "prod" and (.instances | map(.name)) == ["app"] and
   (.pool_resources | keys) == ["bulk", "fast"]' "$fixture_dir/scoped.json" > /dev/null
-if PATH="$fixture_dir:$PATH" "$binary" run missing --plan; then
+if "$binary" run missing --plan; then
   echo 'missing service accepted' >&2
   exit 1
 fi

@@ -30,6 +30,23 @@ pub struct RecoveryPoint {
     pub image_retained: bool,
 }
 
+pub(crate) struct RestoreSource {
+    pub repository_id: String,
+    pub archive_id: String,
+    pub image_id: Option<String>,
+    pub point: RecoveryPoint,
+    pub instance: serde_json::Value,
+}
+
+fn checkpoint(archive: &str) -> bool {
+    archive.ends_with(".checkpoint")
+        || archive
+            .rsplit_once(".checkpoint.")
+            .is_some_and(|(_, tail)| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub type HistoryEntry = (RecoveryPoint, Result<(), String>);
+
 pub struct PrivateDirectory(pub PathBuf);
 impl PrivateDirectory {
     pub fn new(prefix: &str) -> Result<Self, String> {
@@ -197,55 +214,133 @@ impl BorgClient {
         Ok(format!("{}::{archive}", self.repository))
     }
     pub fn recovery_catalog(&self) -> Result<Vec<RecoveryPoint>, String> {
-        let archives = self.repository_archives()?;
+        self.recovery_points(None)
+    }
+
+    pub(crate) fn recovery_points(&self, only: Option<&str>) -> Result<Vec<RecoveryPoint>, String> {
+        self.with_reader(false, |reader| reader.catalog(only, false))
+    }
+
+    pub fn retained_image(&self, value: &str) -> Result<ImageRecord, String> {
+        self.with_reader(false, |reader| reader.image(value, false))
+    }
+
+    pub fn history(&self, only: Option<&str>, verify: bool) -> Result<Vec<HistoryEntry>, String> {
+        self.with_reader(false, |reader| {
+            let points = reader.catalog(only, !verify)?;
+            let mut images = BTreeMap::new();
+            if !verify {
+                let roots: Vec<_> = points
+                    .iter()
+                    .filter(|p| p.image_retained)
+                    .map(|p| &p.manifest.recovery_metadata.root_image)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                for group in roots.chunks(crate::reader::MANIFEST_BATCH) {
+                    let names = group
+                        .iter()
+                        .map(|root| image_archive(root))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    reader.prefetch_images(&names)?;
+                    for &root in group {
+                        images.insert(root.clone(), reader.image(root, false));
+                    }
+                }
+            }
+            let mut results = Vec::new();
+            for point in points {
+                let m = &point.manifest;
+                let root = &m.recovery_metadata.root_image;
+                let image = images
+                    .entry(root.clone())
+                    .or_insert_with(|| reader.image(root, verify));
+                let checked = (|| {
+                    if image.as_ref().map_err(Clone::clone)?.instance_type != m.instance_type {
+                        return Err("image and recovery point guest types differ".into());
+                    }
+                    if verify {
+                        reader.check_archive(&point.archive, m, true)?;
+                    }
+                    Ok(())
+                })();
+                results.push((point, checked));
+            }
+            Ok(results)
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct VerifiedImages(pub(crate) BTreeMap<String, ImageIdentity>);
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ImageIdentity {
+    pub(crate) repository: String,
+    pub(crate) name: String,
+    pub(crate) archive: String,
+}
+
+impl crate::reader::Reader<'_> {
+    pub(crate) fn image_identity(&self, name: &str) -> Result<ImageIdentity, String> {
+        Ok(ImageIdentity {
+            repository: self.id.clone(),
+            name: name.to_owned(),
+            archive: self
+                .archives
+                .get(name)
+                .ok_or("missing root image archive")?
+                .clone(),
+        })
+    }
+
+    fn catalog(&mut self, only: Option<&str>, shallow: bool) -> Result<Vec<RecoveryPoint>, String> {
         let mut result = Vec::new();
-        for archive in &archives {
+        let candidate = only.map(|name| format!("--prod--{name}--backup-guests-"));
+        let mut names = Vec::new();
+        for archive in self.archives.keys() {
             // Borg may leave committed checkpoint archives after an interrupted
             // create. They are not complete service recovery points.
-            if archive.ends_with(".checkpoint")
-                || archive
-                    .rsplit_once(".checkpoint.")
-                    .is_some_and(|(_, tail)| {
-                        !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit())
-                    })
+            if checkpoint(archive)
                 || !archive.contains("--prod--")
+                || candidate
+                    .as_ref()
+                    .is_some_and(|part| !archive.contains(part))
             {
                 continue;
             }
-            let manifest: Manifest = serde_json::from_slice(&self.run(
-                &[
-                    "extract",
-                    "--stdout",
-                    &self.target(archive)?,
-                    "manifest.json",
-                ],
-                None,
-            )?)
-            .map_err(|e| e.to_string())?;
-            validate_manifest(&manifest, archive)?;
-            // Delimiters may occur inside a service name. Only authenticated
-            // manifest classification decides whether this is production history.
-            if manifest.project != "prod" {
-                continue;
+            if !safe_name(archive) {
+                return Err("unsafe archive name".into());
             }
-            let retained = archives.contains(&manifest.recovery_metadata.image_archive);
-            result.push(RecoveryPoint {
-                archive: archive.clone(),
-                manifest,
-                image_retained: retained,
-            });
+            names.push(archive.clone());
+        }
+        for chunk in names.chunks(crate::reader::MANIFEST_BATCH) {
+            for (archive, manifest) in chunk.iter().zip(self.read_manifests(chunk, shallow)?) {
+                // Delimiters may occur inside a service name. Only authenticated
+                // manifest classification decides whether this is production history.
+                if manifest.project != "prod" || only.is_some_and(|name| manifest.instance != name)
+                {
+                    continue;
+                }
+                let retained = self
+                    .archives
+                    .contains_key(&manifest.recovery_metadata.image_archive);
+                result.push(RecoveryPoint {
+                    archive: archive.clone(),
+                    manifest,
+                    image_retained: retained,
+                });
+            }
         }
         result.sort_by_key(|p| {
             std::cmp::Reverse(p.manifest.recovery_metadata.capture_timestamp_unix)
         });
         Ok(result)
     }
-    pub fn retained_image(&self, value: &str) -> Result<ImageRecord, String> {
-        let target = self.target(&image_archive(value)?)?;
-        let record: ImageRecord = serde_json::from_slice(
-            &self.run(&["extract", "--stdout", &target, "image.json"], None)?,
-        )
-        .map_err(|e| e.to_string())?;
+    pub(crate) fn image(&mut self, value: &str, verify: bool) -> Result<ImageRecord, String> {
+        let inspection = self.inspect(&image_archive(value)?, "image.json", true, verify)?;
+        let record: ImageRecord =
+            serde_json::from_str(&inspection.metadata).map_err(|e| e.to_string())?;
         check_record(&record, value)?;
         // Only plain files in a flat directory may be extracted as an image.
         let expected: BTreeSet<_> = record
@@ -255,19 +350,10 @@ impl BorgClient {
             .chain(["image.json"])
             .collect();
         let mut found = BTreeSet::new();
-        for line in self
-            .run(&["list", "--json-lines", &target], None)?
-            .split(|b| *b == b'\n')
-            .filter(|s| !s.is_empty())
-        {
-            let item: serde_json::Value =
-                serde_json::from_slice(line).map_err(|e| e.to_string())?;
-            let path = item["path"]
-                .as_str()
-                .ok_or("image item lacks path")?
-                .to_owned();
-            if item["type"] != "-"
-                || item["source"].as_str().is_some_and(|s| !s.is_empty())
+        for item in inspection.items {
+            let path = item.path;
+            if item.kind != "-"
+                || item.source.is_some_and(|s| !s.is_empty())
                 || !expected.contains(path.as_str())
                 || !found.insert(path)
             {
@@ -279,48 +365,86 @@ impl BorgClient {
         }
         Ok(record)
     }
+}
+
+impl BorgClient {
     pub fn verify_recovery_image(&self, manifest: &Manifest) -> Result<(), String> {
         let metadata = &manifest.recovery_metadata;
         if metadata.image_archive != image_archive(&metadata.root_image)? {
             return Err("image reference mismatch".into());
         }
-        self.retained_image(&metadata.root_image)?;
-        self.readback(
-            &self.target(&metadata.image_archive)?,
-            "verifying root image archive",
-        )
+        self.with_reader(false, |reader| {
+            reader.image(&metadata.root_image, true).map(|_| ())
+        })
     }
-    /// Called before committing a data archive. Existing image archives are
-    /// verified and reused, including replay after an interrupted upload.
-    pub fn retain_local_image(&self, project: &str, value: &str) -> Result<String, String> {
+    /// Start capture only after validating the encrypted inventory. Use the
+    /// same read phase for speculative image verification while Incus works.
+    /// The staged manifest selects the image and create rechecks it under lock.
+    pub fn preflight_capture(
+        &self,
+        value: Option<&str>,
+        verified: &mut VerifiedImages,
+        start: impl FnOnce(),
+    ) -> Result<(), String> {
+        let Some(value) =
+            value.filter(|v| fingerprint(v) && option_env!("BORG_CREATE_HELPER").is_some())
+        else {
+            self.preflight()?;
+            start();
+            return Ok(());
+        };
+        let name = image_archive(value)?;
+        let identity = self.with_reader(false, |reader| {
+            start();
+            if !reader.archives.contains_key(&name) {
+                return Ok(None);
+            }
+            crate::timed("verifying planned root image", || reader.image(value, true))?;
+            reader.image_identity(&name).map(Some)
+        })?;
+        if let Some(identity) = identity {
+            verified.0.insert(name, identity);
+        }
+        Ok(())
+    }
+
+    /// Only reuse a readback made in this run and under the same authenticated
+    /// Borg manifest entry. Check the binding again after committing the data.
+    pub(crate) fn prepare_image(
+        &self,
+        project: &str,
+        value: &str,
+        data_archive: &str,
+        verified: &VerifiedImages,
+    ) -> Result<(ImageIdentity, bool), String> {
         if !matches!(project, "prod" | "test") {
             return Err("invalid image project".into());
         }
         let reference = image_archive(value)?;
-        if self.repository_archives()?.contains(&reference) {
-            self.retained_image(value)?;
-            self.readback(
-                &self.target(&reference)?,
-                "verifying retained root image archive",
-            )?;
-            return Ok(reference);
+        if option_env!("BORG_CREATE_HELPER").is_some() {
+            if let Some(identity) = verified.0.get(&reference) {
+                // The native create transaction checks both the image
+                // identity and whether a previous upload already committed.
+                return Ok((identity.clone(), false));
+            }
         }
-        let output = Command::new("incus")
-            .args([
-                "--force-local",
-                "query",
-                &format!("/1.0/images/{value}?project={project}"),
-            ])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(format!(
-                "exact root image {value} unavailable; retain/import it before retrying backup"
-            ));
+        if let Some(found) = self.with_reader(false, |reader| {
+            if !reader.archives.contains_key(&reference) {
+                return Ok(None);
+            }
+            let identity = reader.image_identity(&reference)?;
+            if verified.0.get(&reference) != Some(&identity)
+                || option_env!("BORG_READ_HELPER").is_none()
+            {
+                crate::timed("verifying retained root image archive", || {
+                    reader.image(value, true)
+                })?;
+            }
+            Ok(Some((identity, reader.archives.contains_key(data_archive))))
+        })? {
+            return Ok(found);
         }
-        let metadata: serde_json::Value =
-            serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
-        let metadata = metadata.get("metadata").unwrap_or(&metadata);
+        let metadata: serde_json::Value=crate::incus_api::query(&format!("/1.0/images/{value}?project={project}")).map_err(|e|format!("exact root image {value} unavailable; retain/import it before retrying backup: {e}"))?;
         if metadata["fingerprint"] != value {
             return Err("local image fingerprint mismatch".into());
         }
@@ -364,8 +488,7 @@ impl BorgClient {
                 .map_err(|e| e.to_string())?,
             files,
         };
-        self.retain_exported_image(&directory.0, &record)?;
-        Ok(reference)
+        self.upload_image(&directory.0, &record, data_archive)
     }
     /// Public for synthetic Borg round-trip tests and offline image escrow.
     pub fn retain_exported_image(
@@ -373,6 +496,16 @@ impl BorgClient {
         directory: &Path,
         record: &ImageRecord,
     ) -> Result<String, String> {
+        self.upload_image(directory, record, "")?;
+        image_archive(&record.fingerprint)
+    }
+
+    fn upload_image(
+        &self,
+        directory: &Path,
+        record: &ImageRecord,
+        data_archive: &str,
+    ) -> Result<(ImageIdentity, bool), String> {
         check_image_files(directory, record)?;
         let reference = image_archive(&record.fingerprint)?;
         if !self.repository_archives()?.contains(&reference) {
@@ -388,15 +521,17 @@ impl BorgClient {
                 self.run(&args, Some(directory))
             })?;
         }
-        let archived = self.retained_image(&record.fingerprint)?;
-        if archived != *record {
-            return Err("existing image archive has different metadata".into());
-        }
-        self.readback(
-            &self.target(&reference)?,
-            "verifying uploaded root image archive",
-        )?;
-        Ok(reference)
+        crate::timed("verifying uploaded root image archive", || {
+            self.with_reader(false, |reader| {
+                if reader.image(&record.fingerprint, true)? != *record {
+                    return Err("existing image archive has different metadata".into());
+                }
+                Ok((
+                    reader.image_identity(&reference)?,
+                    reader.archives.contains_key(data_archive),
+                ))
+            })
+        })
     }
     pub fn extract_image(&self, value: &str, directory: &Path) -> Result<ImageRecord, String> {
         empty_private_directory(directory)?;
@@ -407,16 +542,41 @@ impl BorgClient {
         check_image_files(directory, &record)?;
         Ok(record)
     }
+    pub(crate) fn restore_source(&self, archive: &str) -> Result<RestoreSource, String> {
+        if !safe_name(archive) || checkpoint(archive) {
+            return Err("invalid recovery archive".into());
+        }
+        self.with_reader(false, |reader| {
+            let (inspection, instance) = reader.restore_inspection(archive)?;
+            let manifest: Manifest =
+                serde_json::from_str(&inspection.metadata).map_err(|e| e.to_string())?;
+            validate_manifest(&manifest, archive)?;
+            crate::reader::Reader::validate_inspection(inspection, &manifest)?;
+            let image_id = reader
+                .archives
+                .get(&manifest.recovery_metadata.image_archive)
+                .cloned();
+            Ok(RestoreSource {
+                repository_id: reader.id.clone(),
+                archive_id: reader.archives[archive].clone(),
+                image_id: image_id.clone(),
+                point: RecoveryPoint {
+                    archive: archive.to_owned(),
+                    manifest,
+                    image_retained: image_id.is_some(),
+                },
+                instance: serde_json::from_str(&instance)
+                    .map_err(|e| format!("invalid structured recovery configuration: {e}"))?,
+            })
+        })
+    }
+
     pub fn recovery_instance(&self, point: &RecoveryPoint) -> Result<serde_json::Value, String> {
-        validate_manifest(&point.manifest, &point.archive)?;
-        self.verify_archive(&point.archive, &point.manifest, Path::new("/"))?;
-        let target = self.target(&point.archive)?;
-        let bytes = self.run(
-            &["extract", "--stdout", &target, "config/instance.json"],
-            None,
-        )?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| format!("invalid structured recovery configuration: {e}"))
+        let source = self.restore_source(&point.archive)?;
+        if source.point.manifest != point.manifest {
+            return Err("archived manifest differs from the recovery point".into());
+        }
+        Ok(source.instance)
     }
     pub fn extract_recovery(&self, point: &RecoveryPoint, directory: &Path) -> Result<(), String> {
         self.verify_recovery_image(&point.manifest)?;
@@ -431,7 +591,7 @@ impl BorgClient {
     ) -> Result<(), String> {
         empty_private_directory(directory)?;
         validate_manifest(&point.manifest, &point.archive)?;
-        self.verify_archive(&point.archive, &point.manifest, directory)?;
+        self.verify_archive(&point.archive, &point.manifest)?;
         let target = self.target(&point.archive)?;
         self.run(&["check", "--verify-data", &target], None)?;
         self.run(

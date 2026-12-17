@@ -189,13 +189,15 @@ fn encrypted_archive_restores_only_declared_volumes_and_replays_after_commit() {
             },
         )
         .unwrap();
+    let mut verified = Default::default();
     let (archive, _) = client
-        .archive_and_record(&store, &point, "testhost", &stage)
+        .archive_in_run(&store, &point, "testhost", &stage, &mut verified)
         .unwrap();
     assert_eq!(store.pending().unwrap()[0].phase, Phase::Archived);
     client.verify_data().unwrap();
     let manifest: Manifest =
         serde_json::from_slice(&fs::read(stage.join("manifest.json")).unwrap()).unwrap();
+    let image_name = manifest.recovery_metadata.image_archive.clone();
     let instance = client
         .recovery_instance(&backup_guests::recovery::RecoveryPoint {
             archive: archive.clone(),
@@ -234,6 +236,37 @@ fn encrypted_archive_restores_only_declared_volumes_and_replays_after_commit() {
         archive
     );
     assert_eq!(replay_store.pending().unwrap()[0].phase, Phase::Archived);
+
+    // A replacement with the same name must not inherit the first readback.
+    let image_target = format!("{repository_string}::{}", image_name);
+    assert!(borg(&["delete", &image_target], &root, None)
+        .status
+        .success());
+    fs::write(image.join("unexpected"), "extra").unwrap();
+    assert!(borg(
+        &["create", &image_target, "image.json", "image", "unexpected"],
+        &root,
+        Some(&image)
+    )
+    .status
+    .success());
+    let (changed, pending) = prepared_store(&root.join("changed-journal"));
+    let error = client
+        .archive_in_run(&changed, &pending, "testhost", &stage, &mut verified)
+        .unwrap_err();
+    if option_env!("BORG_CREATE_HELPER").is_some() {
+        assert!(
+            error.contains("Root image changed before backup"),
+            "{error}"
+        );
+        let error = client
+            .archive_and_record(&changed, &pending, "testhost", &stage)
+            .unwrap_err();
+        assert!(error.contains("unsafe image archive contents"), "{error}");
+    } else {
+        assert!(error.contains("unsafe image archive contents"), "{error}");
+    }
+    assert_eq!(changed.pending().unwrap()[0].phase, Phase::Resumed);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -340,8 +373,9 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
         .retained
         .iter()
         .all(|m| m.instance == "deleted-service"));
+    assert!(client.apply_retention("testhost", None, &scoped).is_err());
     let committed = client
-        .prune("testhost", Some("deleted-service"), false)
+        .apply_retention("testhost", Some("deleted-service"), &scoped)
         .unwrap();
     assert_eq!(committed.retained, scoped.retained);
     let names = String::from_utf8(borg(&["list", "--short", repo], &root, None).stdout).unwrap();
@@ -369,7 +403,8 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
     preview_names.sort();
     let before = borg(&["list", "--short", repo], &root, None);
     assert_eq!(String::from_utf8(before.stdout).unwrap().lines().count(), 8);
-    let committed = client.prune("testhost", None, false).unwrap();
+    let committed = client.apply_retention("testhost", None, &preview).unwrap();
+    assert!(client.apply_retention("testhost", None, &preview).is_err());
     let mut committed_names: Vec<_> = committed
         .retained
         .iter()
@@ -539,6 +574,11 @@ fn retained_image_is_shared_verified_and_required_for_recovery() {
     )
     .unwrap();
     assert_eq!(client.recovery_catalog().unwrap().len(), 1);
+    assert!(client.history(Some("extra"), false).unwrap().is_empty());
+    assert!(client.history(Some("fixt"), false).unwrap().is_empty());
+    let history = client.history(Some("fixture"), true).unwrap();
+    assert_eq!(history, vec![(catalog[0].clone(), Ok(()))]);
+    assert_eq!(client.history(Some("fixture"), false).unwrap(), history);
     assert_eq!(catalog[0].archive, archive);
     client.verify_recovery_point(&catalog[0]).unwrap();
     assert!(catalog[0].image_retained);
@@ -580,6 +620,7 @@ fn retained_image_is_shared_verified_and_required_for_recovery() {
             .success()
     );
     assert!(!client.recovery_catalog().unwrap()[0].image_retained);
+    assert!(client.history(None, false).unwrap()[0].1.is_err());
     assert!(client.verify_recovery_image(&catalog[0].manifest).is_err());
     let local_image_recovery = root.join("local-image-recovery");
     fs::create_dir(&local_image_recovery).unwrap();
@@ -590,6 +631,31 @@ fn retained_image_is_shared_verified_and_required_for_recovery() {
     assert!(local_image_recovery
         .join("volumes/persist/marker")
         .is_file());
+
+    if option_env!("BORG_CREATE_HELPER").is_some() {
+        // Recreating an archive can copy its comment verbatim. Keep the
+        // original chunk reachable via the checkpoint, but change the file.
+        let target = format!("{repo}::{archive}");
+        let info = borg(&["info", "--json", &target], &root, None);
+        let info: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+        let comment = info["archives"][0]["comment"].as_str().unwrap();
+        assert!(comment.starts_with("backup-guests:manifest:1:"));
+        assert!(borg(&["delete", &target], &root, None).status.success());
+        manifest.recovery_metadata.capture_timestamp_unix += 1;
+        fs::write(
+            stage.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(borg(
+            &["create", "--comment", comment, &target, "manifest.json"],
+            &root,
+            Some(&stage)
+        )
+        .status
+        .success());
+        assert_eq!(client.history(None, false).unwrap()[0].0.manifest, manifest);
+    }
     fs::remove_dir_all(root).unwrap();
 }
 

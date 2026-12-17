@@ -68,9 +68,11 @@ See [Borg environment variables](https://borgbackup.readthedocs.io/en/1.4.4/usag
 
 ## Capture, upload and cleanup
 
-All service commands are production-only: `backup-guests` never accepts a
-project argument or captures `test` guests. `run [NAME]`, `history [NAME]`,
-`prune [NAME]`, `remove NAME` and `abandon-capture NAME POINT` use this boundary.
+Capture and retention are production-only. The only command taking an
+explicit project is [`backup-guests restore`](restore.md). It can restore a
+local ZFS point in its original project. Borg restore is restricted to `prod`
+and requires separate credentials. `run [NAME]`, `history [NAME]`,
+`prune [NAME]`, `remove NAME` and `abandon-capture NAME POINT` target production.
 Explicitly supplied repository credentials override the configured host append-only
 credentials for repository operations; `compact` always requires explicit credentials.
 
@@ -90,10 +92,12 @@ The credential-bearing `backup-guests-service@NAME.service` template calls
 `run --yes` for all production services. Interactive operators can invoke the
 binary directly without choosing a systemd unit or supplying backup credentials.
 
-Each data archive and its referenced image archive form a complete recovery set for one service. Scheduled runs capture
-services sequentially, not at one shared instant. A targeted run adds a new archive
-for that service and leaves other services' archives unchanged; it does not fill
-an archive with older data from other services. Restore each service from its
+Each data archive and its referenced image archive form a complete recovery set
+for one service. Scheduled runs capture one guest at a time. Once a running
+guest has resumed, its upload can overlap capture of the next service.
+The handoff has no queue, so the producer can get at most one capture ahead
+of the uploader. A targeted run adds a new archive for that service and leaves
+other services' archives unchanged. Restore each service from its
 chosen archive. Applications needing consistency across multiple services require
 additional coordination; the shared repository alone does not provide it.
 
@@ -103,6 +107,12 @@ capture it requires at least 10% free pool capacity and `minimumFreeBytes`
 intended snapshot set, gracefully stops a running instance, verifies it is
 stopped, and snapshots every owned volume before restarting it. Intentionally
 stopped instances stay stopped. No forced shutdown is used.
+
+The Rust client talks directly to the local Incus Unix socket for discovery,
+guest state changes, snapshots and recovery metadata. It waits for the exact
+asynchronous operation to complete. Image export still uses the Incus CLI to
+handle split artifacts. The two YAML views use JSON syntax, valid in YAML 1.2,
+and come from the same instance response as the structured restore input.
 
 Upload reads read-only ZFS snapshot mounts at stable per-service staging paths
 under `/run/incus-backup`, never live persistence directories. Replay also
@@ -158,6 +168,12 @@ image export/upload; private export staging is on disk under `/var/tmp`, rather
 than in the memory-backed runtime directory. A missing exact local image blocks
 completion if no verified image archive already exists.
 
+Within a single packaged `run`, services sharing an image can reuse its successful
+readback. The repository ID, image archive name and Borg archive ID must match.
+The runner checks that binding again alongside the committed data archive before
+advancing the journal. No verification result survives the command. Every data
+archive still receives a full readback.
+
 Per-service pruning never selects the image namespace. Image archives are retained
 conservatively even after their last data reference expires; there is no automatic
 image garbage collection. Do not delete an image archive while any retained data
@@ -173,15 +189,71 @@ status, but does not run full data verification. See the interactive
 `history` checks manifest structure and image-record identity, and reports missing
 or invalid references. It includes removed services and source hosts; `NAME` is an
 exact service-name filter across those hosts. `--json` emits the shared Borg
-recovery catalog used by `deploy-guest recover`. `--verify` additionally checks
+recovery catalog used by `backup-guests restore`. `--verify` additionally checks
 each selected data archive's allowed file layout and encrypted data, and each
 referenced image's encrypted data. Shared images are verified once per invocation.
 Failures identify the affected points and return a nonzero exit status; ordinary
 listing explicitly says that data has not been verified. This does not replace a
 whole-repository `verify`, which also covers archives outside the selected history.
-Local ZFS points are included in `deploy-guest recover prod --list`.
+Local ZFS points are included in `backup-guests restore prod --list`.
+
+The Nix package uses the pinned Borg 1 Python API to read multiple archives
+under one repository lock. A named history query skips unrelated archive names,
+then checks the exact service and project in each candidate's authenticated
+manifest. Use unscoped history to inspect all services. Approval prompts and
+writes end the read phase. Subsequent checks open a fresh repository view.
+Multi-command operations can reuse the configured OpenSSH connection through a
+private, per-client socket. No shared SSH agent or persistent catalog is needed.
+The Rust runner starts a command-scoped worker for multi-step operations using
+the configured SSH transport. The worker imports Borg once. Each request runs
+in a fresh child with its own repository, cache state and adapter hooks. The
+parent never opens a repository. Append-only and full-access commands have
+independent workers and sockets. On command exit, including errors, the
+worker asks OpenSSH to terminate its private masters and Rust waits for the
+worker. A ten-second idle timeout provides a fallback if the worker itself
+is killed. Private recovery export runs separately.
+
+When no journal needs replay, the runner starts the first capture after
+validating the repository inventory. It uses that same read phase to verify
+the first planned image while Incus captures and resumes the guest. Only
+the staged manifest determines which image the backup actually references.
+Before creating a service archive, the packaged writer checks the repository
+and image archive IDs under Borg's exclusive lock. A changed image aborts
+creation. An already committed archive still requires independent readback.
+Writes remain serialized and the journal advances only after readback checks
+the image identity again and verifies the service archive.
+
+The reader sends the inventory to Rust in groups of 256 entries. Rust keeps
+the complete validated inventory for the read phase, including for approval
+comparisons. History, removal and retention read manifest metadata in groups
+of up to 128. Ordinary history also batches distinct retained image headers,
+item lists and metadata chunks, then checks each image's full layout.
+An in-memory cache holds up to 16 MiB of encrypted metadata under one Borg
+read lock. Borg authenticates and decodes the chunks, including cache hits.
+The cache ends with the read phase.
+
+For ordinary `history`, new service archives can skip downloading the file
+list. The encrypted Borg archive comment contains a reference to the single
+chunk holding the actual `manifest.json`. A keyed digest binds that reference
+to the archive name and ordered item stream. The reader checks the binding
+against the current archive header and fetches the chunk through Borg.
+There is no second copy of the manifest or separate catalog to refresh.
+Existing archives, multi-chunk manifests and copied comments with stale
+bindings use the file list. No migration is required.
+
+Post-upload readback checks the reference against the archived file.
+`history --verify`, recovery, removal and retention still traverse the
+archive items. Data verification checks contents, layouts and retained images.
+Repository verification checks encryption and repository identity under the
+same lock as Borg's full `check --verify-data`. Recovery export reads the
+repository ID and encrypted key together and checks the ID in the key header.
 
 ## Interruption and lifecycle recovery
+
+An interrupted run can leave more than one service with an unfinished
+journal. Inspect each independently. The runner scans the durable journals
+under the lifecycle lock, processes previous work first and excludes those
+services from fresh capture for the rest of the run.
 
 | Durable phase | Next action |
 | --- | --- |
@@ -260,6 +332,11 @@ verification unit does the same. `prune [NAME]` previews per-service retention
 and local cleanup, asks yes/no, and then applies it. `--plan` only previews;
 `--yes` approves unattended execution. The approved Borg inventory and native
 retention decisions and local snapshot inventory are rechecked before mutation.
+After the full data check, the packaged runner compares the repository ID and
+all archive IDs, including checkpoints, under Borg's exclusive lock. It holds
+that lock across the selected services. Borg commits each service separately,
+so a failure can leave some series pruned. Local cleanup waits for a fresh
+listing that agrees with Borg's retention decisions.
 A named prune selects exactly that service on this host, including its retained
 volume copies; other services remain untouched. Retention keeps 7 daily, 4 weekly,
 12 monthly and 3 yearly points per service according to

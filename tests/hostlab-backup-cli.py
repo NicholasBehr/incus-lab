@@ -69,6 +69,18 @@ def main():
         assert answered, output
         return code, output.decode(errors='replace')
 
+    # Run alone in the marked VM. A socket directory disappearing does
+    # not imply an OpenSSH master has released its authenticated transport.
+    def no_ssh_sessions():
+        assert not run('ss', '-tnH', 'state', 'established', 'dst', '10.78.0.3:22').strip()
+
+    no_ssh_sessions()
+    command('prune', '--plan')
+    no_ssh_sessions()
+    run(backup, 'prune', '--plan', env=dict(os.environ, BORG_REPO=repository + '-absent'), good=False)
+    no_ssh_sessions()
+    print('PASS: success and repository failure both close the SSH transport', flush=True)
+
     before = inventory()
     plan = json.loads(command('run', 'hostlab-app', '--plan'))
     assert [i['name'] for i in plan['instances']] == ['hostlab-app']
@@ -140,7 +152,7 @@ def main():
     record = json.loads(marker.read_text())
     assert record['command'] == ['backup-guests', 'remove', 'hostlab-app']
     assert record['details']['archives'] == before
-    assert all(inventory().get(name) == identity for name, identity in before.items())
+    assert before.items() <= inventory().items()
     run('flock', '--exclusive', '/var/lib/incus-backup/journals/.lock',
         'borg', 'delete', repository + '::cli-removal-drift')
     assert inventory() == before
@@ -155,7 +167,7 @@ def main():
             run('borg', 'create', repository + '::cli-approval-drift', 'payload', cwd=directory)
         code, output = terminal(['prune', 'hostlab-app'], True, prune_drift)
     assert code != 0 and 'changed after approval' in output and not marker.exists()
-    assert all(inventory().get(name) == identity for name, identity in before.items())
+    assert before.items() <= inventory().items()
     run(backup, 'with-lock', '--', 'borg', 'delete', repository + '::cli-approval-drift')
     other = {name: identity for name, identity in inventory().items() if '--prod--hostlab-app--' not in name}
     code, output = terminal(['prune', 'hostlab-app'], True)

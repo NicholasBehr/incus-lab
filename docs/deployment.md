@@ -187,11 +187,11 @@ use `NAME-ROLE-restore-OPERATION_ID`; failures preserve them for inspection.
 ## Paired recovery
 
 After resolving any failed lifecycle operation by its exact ID, select a complete
-pre-upgrade recovery point. `recover` displays its root/layout, capacity,
+pre-upgrade recovery point. `backup-guests restore` displays its root/layout, capacity,
 retained volume names and data-loss warning, then asks yes/no in the same command:
 
 ```sh
-sudo deploy-guest recover prod NAME PRE_UPGRADE_POINT
+sudo backup-guests restore prod NAME PRE_UPGRADE_POINT
 ```
 
 No separate plan or approval token is required. Declining exits before backup
@@ -214,7 +214,7 @@ receive authenticated data verification. No separate content-hash database or
 per-backup filesystem scan is introduced. The pairing information lives in the
 existing Incus snapshot descriptions and instance configuration; interrupted
 operations use the existing lifecycle journal. Off-host recovery when local
-snapshots are unavailable uses the same `recover` command with Borg credentials; see [recovery](restore.md).
+snapshots are unavailable uses the same `backup-guests restore` command with Borg credentials; see [recovery](restore.md).
 
 The CLI supports guarded containers with `/persist` and optional `/persist-data`.
 VM deployment, arbitrary devices, and adding/removing persistence roles require
@@ -271,7 +271,7 @@ separate encrypted image archive, allowing recovery after total host/storage los
 Keep local current/previous images throughout the recovery window as well.
 Keep source revisions independently: a source commit alone does
 not guarantee that all upstream build inputs remain available.
-Use `deploy-guest recover prod` for reviewed paired root-and-data recovery;
+Use `backup-guests restore prod` for reviewed paired root-and-data recovery;
 see [restore](restore.md) for credentials, confirmation and recovery procedures.
 
 ## Remove a service
@@ -289,7 +289,7 @@ Only after verification and approval/identity revalidation does it delete the
 guest, its canonical volumes and metadata-identified local recovery history.
 ZFS holds and clones outside that removal set block the operation; owned clones
 are removed before their origins. External storage and shared images remain.
-Borg archives and backup journals remain available to `deploy-guest recover`.
+Borg archives and backup journals remain available to `backup-guests restore`.
 
 Failure before deletion preserves the stopped service and data. An interruption
 during deletion leaves the existing lifecycle marker with the approved resource

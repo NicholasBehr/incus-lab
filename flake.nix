@@ -305,10 +305,18 @@
             guest = t3code;
           };
           pkgs.runCommand "t3code-guest" { } "touch $out";
-        backup-guests-plan = pkgs.runCommand "backup-guests-plan" { nativeBuildInputs = [ pkgs.jq ]; } ''
-          bash ${./tests/backup-guests-plan.sh} ${backupPackage}/bin/backup-guests
-          touch "$out"
-        '';
+        backup-guests-plan =
+          pkgs.runCommand "backup-guests-plan"
+            {
+              nativeBuildInputs = [
+                pkgs.jq
+                pkgs.python3
+              ];
+            }
+            ''
+              bash ${./tests/backup-guests-plan.sh} ${backupPackage}/bin/backup-guests ${pkgs.libredirect}/lib/libredirect.so ${./tests/incus-fixture.py}
+              touch "$out"
+            '';
         rust-formatting =
           pkgs.runCommand "rust-formatting"
             {

@@ -170,16 +170,14 @@ def main():
         assert query(f"instances/{name}")["expanded_devices"] == before["expanded_devices"]
         print("PASS: no and noninteractive refusal precede backup, shutdown and mutation", flush=True)
 
-        shim("incus", f'''for arg do
-          case "$arg" in /1.0/storage-pools/fast/resources\\?*)
-            printf '%s\\n' '{{"space":{{"total":1,"used":0}}}}'; exit 0;;
-          esac
-        done
-        exec '{incus_binary}' "$@"
-        ''')
+        # Request more than the real lab pool can hold. Capacity is read
+        # directly through the Incus socket, independently of the CLI.
+        nix = shutil.which("nix-instantiate")
+        assert nix
+        shim("nix-instantiate", f"""'{nix}' "$@" | sed 's/2GiB/1024TiB/g'""")
         assert "lacks free capacity" in rotate("--yes-resources", good=False)
         assert not marker.exists() and query(f"instances/{name}")["status"] == "Running"
-        (shims / "incus").unlink()
+        (shims / "nix-instantiate").unlink()
         print("PASS: simulated insufficient pool capacity refuses rotation before backup", flush=True)
 
         # A changed plan is refused under the lock, even after explicit approval.
@@ -187,7 +185,7 @@ def main():
           rm '{work}/drift'
           '{backup_binary}' with-lock -- '{incus_binary}' --force-local --project prod config set {name} limits.memory=640MiB
         fi
-        exec '{backup_binary}' "$@"
+        exec '{Path(backup_binary).with_name(".backup-guests-wrapped")}' "$@"
         ''')
         (work / "drift").touch()
         output = rotate("--yes-resources", good=False)
@@ -212,7 +210,8 @@ def main():
         assert state["expanded_config"]["limits.memory"] == "256MiB"
         assert state["expanded_devices"]["root"]["size"] == "2GiB"
         for role in ["persist", "persist-data"]:
-            assert query(f"storage-pools/fast/volumes/custom/{name}-{role}")["config"]["size"] == "2GiB"
+            size = query(f"storage-pools/fast/volumes/custom/{name}-{role}")["config"]["size"]
+            assert size == "2GiB" or size.removesuffix("B") == str(2 << 30), size
         record = json.loads(marker.read_text())
         assert len(record["resource_changes"]) == 6, record
         assert [event["phase"] for event in record["resource_changes"]] == ["applying", "applied"] * 3

@@ -66,6 +66,84 @@ secrets are needed.
 
 ## Acceptance commands
 
+For a read-only performance comparison after setup, put both Nix builds in
+the disposable VM and run the following from its checkout. Use the packaged
+executables so each build has its matching Borg adapters.
+
+```sh
+python3 tests/hostlab-backup-benchmark.py "$baseline" "$candidate" --rounds 3
+```
+
+The benchmark alternates execution order, compares output and reports median
+wall time. It ignores changing pool usage in the plan and checks that the
+history stays unchanged. Run it separately from capture and maintenance.
+To time a real capture, run each build with `run --yes` after the first image
+upload and compare the same guest states and volumes. Each run adds new
+recovery points. Compare first uploads separately from reuse of retained images.
+
+For lifecycle, interrupted uploads and maintenance, use a fresh disposable lab
+after setup. Run one initial `run --yes` to seed all three services if needed.
+The following commands change guest state, journals and archives. The setup
+script mounts a private tmpfs on an empty `/persist` and installs a synthetic
+recovery configuration using only the lab's append-only credentials.
+
+```sh
+bash tests/hostlab-benchmark-recovery.sh
+python3 tests/hostlab-maintenance-benchmark.py "$baseline" "$candidate" \
+  "$capture" packages/backup-guests/target/debug/examples/interrupt-archive-hostlab --rounds 3
+```
+
+The harness compares recovery exports in memory over a private terminal,
+exercises lifecycle failures and replays an interrupted archive commit.
+Each timed maintenance sequence uses a new encrypted SSH repository with
+three points per service and one shared image. It checks surviving archive
+IDs after each mutation and runs Borg's full data check after compaction.
+Repository setup and these independent assertions are outside the timings.
+Discard the outer VM after testing to remove all synthetic state.
+
+### Scale and latency
+
+On a fresh disposable lab after setup, the following adds nine containers
+with independent ZFS volumes. Together with the original services, five
+guests run and seven stay stopped. Alternate the order of the two binaries
+on subsequent runs, recording completed archives and checking guest states.
+
+```sh
+"$runner" with-lock -- bash tests/hostlab-scale-guests.sh "$cimage"
+time "$baseline" run --yes
+time "$candidate" run --yes
+```
+
+The history fixture uses a **separate** encrypted repository on the synthetic
+SSH server. Seed it once. It contains 16 synthetic series of 12 points each
+derived from one real capture and sharing its retained image. The second
+fixture adds 30,000 empty files under a different directory name at each
+of eight points. A third fixture creates 256 points and 16 distinct tiny
+synthetic image artifacts to exercise image batching and an inventory
+spanning multiple responses. These fixtures measure metadata latency and
+do not simulate bulk transfer. Use the candidate's packaged create adapter so
+both readers see the same archives with manifest references. Omit
+`--creator "$creator"` on a fresh lab to measure legacy archives.
+
+```sh
+package=$(dirname "$(dirname "$(readlink -f "$candidate")")")
+creator=$(nix-store -qR "$package" | grep -- '-backup-guests-borg-create$')
+test -x "$creator"
+python3 tests/hostlab-seed-history.py "$baseline" --creator "$creator"
+python3 tests/hostlab-seed-history.py "$baseline" --creator "$creator" --dense
+python3 tests/hostlab-seed-history.py "$baseline" --creator "$creator" --images
+bash tests/hostlab-wan-benchmark.sh "$baseline" "$candidate"
+bash tests/hostlab-wan-benchmark.sh "$baseline" "$candidate" --dense
+bash tests/hostlab-wan-benchmark.sh "$baseline" "$candidate" --images
+```
+
+The benchmark adds 40 ms in each direction only on the nested Borg server's
+interface pair, checks the measured round trip and compares command output.
+Run it alone. Its exit trap removes the delay queues. Discard the outer lab
+if a hard interruption prevents cleanup.
+
+### Recovery and failure tests
+
 Run these **serially** inside the VM. Finish Nix image builds before deleting
 or rebuilding guest roots: a concurrent sandboxed build can retain mount
 references and make ZFS root deletion report `dataset is busy`.
@@ -161,6 +239,9 @@ marked disposable host. Use that package's `backup-guests` for the backup unit a
 structured configuration. After `hostlab-setup.sh`, run:
 
 ```sh
+# Optionally set HOSTLAB_RESTORE_BASELINE to an older packaged deploy-guest
+# executable with recover support to compare list and plan at 80 ms RTT,
+# then repeat a container restore with each binary at normal lab latency.
 python3 tests/service-restore-live.py SERVICE_DEPLOY_PACKAGE "$cimage" "$vimage" tests/guest-storage-probe.py
 ```
 

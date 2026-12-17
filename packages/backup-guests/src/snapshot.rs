@@ -52,65 +52,95 @@ pub fn capture<B: SnapshotBackend>(
     backend: &B,
     intent: &Journal,
 ) -> Result<Journal, String> {
-    store.require_no_lifecycle()?;
-    intent.validate()?;
-    if intent.phase != Phase::Prepared {
-        return Err("capture requires a prepared intent".into());
+    let (mut batch, _) = CaptureBatch::open(store)?;
+    batch.capture(backend, intent)
+}
+
+/// One inventory under the caller's lifecycle lock. Only the producer creates
+/// journals, and each service can enter a batch at most once. The uploader
+/// advances existing journals independently with atomic, durable transitions.
+pub struct CaptureBatch<'a> {
+    store: &'a JournalStore,
+    occupied: std::collections::BTreeSet<(String, String)>,
+}
+
+impl<'a> CaptureBatch<'a> {
+    pub fn open(store: &'a JournalStore) -> Result<(Self, Vec<Journal>), String> {
+        store.require_no_lifecycle()?;
+        let pending: Vec<_> = store
+            .pending()?
+            .into_iter()
+            .filter(|j| !matches!(j.phase, Phase::Cleaned | Phase::Abandoned))
+            .collect();
+        let occupied = pending
+            .iter()
+            .map(|j| (j.project.clone(), j.instance.clone()))
+            .collect();
+        Ok((Self { store, occupied }, pending))
     }
-    if store.pending()?.iter().any(|journal| {
-        journal.project == intent.project
-            && journal.instance == intent.instance
-            && !matches!(
-                journal.phase,
-                Phase::Archived | Phase::Cleaned | Phase::Abandoned
-            )
-    }) {
-        return Err("pending recovery point requires reconciliation".into());
-    }
-    expect_instance(backend, intent, &intent.original_status)?;
-    for volume in &intent.snapshots {
-        if !backend.volume_attached(&intent.project, &intent.instance, volume)? {
-            return Err(format!(
-                "{} is no longer attached exclusively",
-                volume.volume
-            ));
+
+    pub fn capture<B: SnapshotBackend>(
+        &mut self,
+        backend: &B,
+        intent: &Journal,
+    ) -> Result<Journal, String> {
+        let store = self.store;
+        store.require_no_lifecycle()?;
+        intent.validate()?;
+        if intent.phase != Phase::Prepared {
+            return Err("capture requires a prepared intent".into());
         }
-        if backend.snapshot_exists(&intent.project, volume)? {
-            return Err(format!("snapshot already exists: {}", volume.snapshot));
+        if !self
+            .occupied
+            .insert((intent.project.clone(), intent.instance.clone()))
+        {
+            return Err("pending recovery point requires reconciliation".into());
         }
-    }
+        expect_instance(backend, intent, &intent.original_status)?;
+        for volume in &intent.snapshots {
+            if !backend.volume_attached(&intent.project, &intent.instance, volume)? {
+                return Err(format!(
+                    "{} is no longer attached exclusively",
+                    volume.volume
+                ));
+            }
+            if backend.snapshot_exists(&intent.project, volume)? {
+                return Err(format!("snapshot already exists: {}", volume.snapshot));
+            }
+        }
 
-    store.create(intent)?;
-    let mut journal = intent.clone();
-    journal.phase = Phase::Quiescing;
-    store.advance(&journal)?;
+        store.create(intent)?;
+        let mut journal = intent.clone();
+        journal.phase = Phase::Quiescing;
+        store.advance(&journal)?;
 
-    if intent.original_status == "Running" {
-        backend.stop_gracefully(&intent.project, &intent.instance)?;
-    }
-    expect_instance(backend, intent, "Stopped")?;
-
-    for volume in &intent.snapshots {
+        if intent.original_status == "Running" {
+            backend.stop_gracefully(&intent.project, &intent.instance)?;
+        }
         expect_instance(backend, intent, "Stopped")?;
-        if !backend.volume_attached(&intent.project, &intent.instance, volume)? {
-            return Err(format!(
-                "{} attachment changed during capture",
-                volume.volume
-            ));
-        }
-        backend.create_snapshot(&intent.project, volume)?;
-        if !backend.snapshot_exists(&intent.project, volume)? {
-            return Err(format!(
-                "snapshot missing after creation: {}",
-                volume.snapshot
-            ));
-        }
-    }
-    expect_instance(backend, intent, "Stopped")?;
-    journal.phase = Phase::Snapshotted;
-    store.advance(&journal)?;
 
-    resume_if_needed(store, backend, &journal)
+        for volume in &intent.snapshots {
+            expect_instance(backend, intent, "Stopped")?;
+            if !backend.volume_attached(&intent.project, &intent.instance, volume)? {
+                return Err(format!(
+                    "{} attachment changed during capture",
+                    volume.volume
+                ));
+            }
+            backend.create_snapshot(&intent.project, volume)?;
+            if !backend.snapshot_exists(&intent.project, volume)? {
+                return Err(format!(
+                    "snapshot missing after creation: {}",
+                    volume.snapshot
+                ));
+            }
+        }
+        expect_instance(backend, intent, "Stopped")?;
+        journal.phase = Phase::Snapshotted;
+        store.advance(&journal)?;
+
+        resume_if_needed(store, backend, &journal)
+    }
 }
 
 /// Retry the restart after a complete snapshot set. A partial set remains in
@@ -419,6 +449,24 @@ mod tests {
         backend.snapshots.borrow_mut().insert("app-persist".into());
         assert!(capture(&store, &backend, &intent("Running")).is_err());
         assert!(store.pending().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn batch_never_captures_the_same_service_twice() {
+        let root = temporary_root();
+        let store = JournalStore::open(&root).unwrap();
+        let backend = Mock::new("Running");
+        let (mut batch, pending) = CaptureBatch::open(&store).unwrap();
+        assert!(pending.is_empty());
+        let original = intent("Running");
+        batch.capture(&backend, &original).unwrap();
+        let events = backend.events.borrow().clone();
+        assert!(batch.capture(&backend, &original).is_err());
+        assert_eq!(events, *backend.events.borrow());
+        let (mut reopened, pending) = CaptureBatch::open(&store).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(reopened.capture(&backend, &original).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -1,7 +1,10 @@
 pub mod archive;
+pub mod incus_api;
 pub mod incus_backend;
 pub mod journal;
+pub mod lifecycle;
 pub mod local;
+mod reader;
 pub mod recovery;
 pub mod removal;
 pub mod snapshot;
@@ -22,3 +25,4 @@ pub fn timed<T>(message: &str, operation: impl FnOnce() -> Result<T, String>) ->
     );
     result
 }
+mod worker;

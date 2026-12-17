@@ -1,7 +1,7 @@
 use super::*;
 use std::io::Write;
 
-pub use backup_guests::local::{Recovery, Volume};
+pub use crate::local::{Recovery, Volume};
 
 pub fn bytes(value: &str) -> Result<u64> {
     let end = value
@@ -191,7 +191,7 @@ fn check_capacity(capacity: BTreeMap<String, Capacity>) -> Result<()> {
 // These are filesystem volumes: quotas are limits, not allocated copies.
 const MIN_HEADROOM: u64 = 64 * 1024 * 1024;
 
-pub(super) fn dataset(project: &str, pool: &str, name: &str) -> Result<String> {
+pub fn dataset(project: &str, pool: &str, name: &str) -> Result<String> {
     let info = query(project, &format!("storage-pools/{pool}"))?;
     let base = info["config"]["zfs.pool_name"]
         .as_str()
