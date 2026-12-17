@@ -50,6 +50,10 @@ def main():
     tools = [str(Path(p) / "bin") for p in references if (Path(p) / "bin").is_dir()]
     os.environ["PATH"] = ":".join([str(fake), *tools, "/run/current-system/sw/bin", "/bin"])
     executable = package / "bin/.deploy-guest-wrapped"
+    restore = next(Path(p) / "bin/.backup-guests-wrapped" for p in references
+                   if Path(p).name.endswith("-backup-guests-0.1.0"))
+    # Preserve the Incus fault shim through the real lifecycle supervisor.
+    (fake / "backup-guests").symlink_to(restore)
     template = Path("/run/systemd/system/backup-guests-service@.service")
     if project == "prod":
         assert not template.exists()
@@ -180,12 +184,12 @@ sys.exit(result.returncode)
         if not journal.exists():
             return
         record = json.loads(journal.read_text())
-        assert any("deploy-guest" in item for item in record["command"])
+        assert any("deploy-guest" in item or "backup-guests" in item for item in record["command"])
         run("backup-guests", "resolve-lifecycle", record["id"])
 
     def terminal(action, target, answer, good=True):
         master, slave = pty.openpty()
-        child = subprocess.Popen([str(executable), action, project, "deploy-fixture", target],
+        child = subprocess.Popen([str(restore if action == "restore" else executable), action, project, "deploy-fixture", target],
                                  stdin=slave, stdout=slave, stderr=slave)
         os.close(slave)
         output = b""
@@ -205,7 +209,7 @@ sys.exit(result.returncode)
                         assert b"Pool capacity" in output and b"fast:" in output and b"bulk:" in output, output.decode()
                         required = re.search(rb"bulk: available [^\n]+required free [^(]+\((\d+) bytes\)", output)
                         assert required and int(required[1]) < 768 * 1024**2, output.decode()
-                        if action == "recover":
+                        if action == "restore":
                             assert b"DATA-LOSS WARNING" in output and target.encode() in output
                         os.write(master, answer.encode() + b"\n")
                         sent = True
@@ -344,12 +348,12 @@ sys.exit(result.returncode)
             assert incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/sqlite3", f"/{role}/records.sqlite", "SELECT value FROM records;").strip() == "before"
             incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/sqlite3", f"/{role}/records.sqlite", "UPDATE records SET value='after';")
         print("PASS: one-command approval/decline; fast-to-bulk move retains snapshots and resizes both volumes", flush=True)
-        run(executable, "recover", project, "deploy-fixture", storage_point, good=False)
-        terminal("recover", storage_point, "no", good=False)
+        run(restore, "restore", project, "deploy-fixture", storage_point, good=False)
+        terminal("restore", storage_point, "no", good=False)
         assert not journal.exists()
         transient_cleanup()
         locked("incus", "--force-local", "--project", project, "stop", "deploy-fixture", "--timeout", "120")
-        terminal("recover", storage_point, "yes")
+        terminal("restore", storage_point, "yes")
         current = json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))
         assert current["config"]["volatile.base_image"] == fingerprint
         assert current["config"]["user.service.revision"] == revision
@@ -363,7 +367,7 @@ sys.exit(result.returncode)
                            for v in json.loads(incus("storage", "volume", "list", pool, "--format", "json")))
         # A snapshot copied to a fresh volume does not inherit the complete
         # history: a partial/missing set must be refused without stopping.
-        failure = run(executable, "recover", project, "deploy-fixture", storage_point, good=False)
+        failure = run(restore, "restore", project, "deploy-fixture", storage_point, good=False)
         assert "not found" in failure.lower() or "complete matching" in failure, failure
         assert current["status"] == "Running" and not journal.exists()
         print("PASS: explicit paired root/data rollback restores both databases and original placement; newer volumes retained", flush=True)

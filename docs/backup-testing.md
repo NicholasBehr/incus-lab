@@ -239,6 +239,9 @@ marked disposable host. Use that package's `backup-guests` for the backup unit a
 structured configuration. After `hostlab-setup.sh`, run:
 
 ```sh
+# Optionally set HOSTLAB_RESTORE_BASELINE to an older packaged deploy-guest
+# executable with recover support to compare list and plan at 80 ms RTT,
+# then repeat a container restore with each binary at normal lab latency.
 python3 tests/service-restore-live.py SERVICE_DEPLOY_PACKAGE "$cimage" "$vimage" tests/guest-storage-probe.py
 ```
 

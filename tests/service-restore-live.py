@@ -26,14 +26,46 @@ def run(*args, good=True, **kwargs):
     return result.stdout
 
 
+def benchmark(baseline, candidate, name, archive):
+    # This runs only after main has validated the marked, nested lab.
+    veth = run('incus', 'config', 'get', 'borg-server', 'volatile.eth0.host_name', '--project', 'test').strip()
+    assert re.fullmatch('veth[a-z0-9]+', veth)
+    server = ['incus', 'exec', 'borg-server', '--project', 'test', '--']
+    run('modprobe', 'sch_netem')
+    run('tc', 'qdisc', 'add', 'dev', veth, 'root', 'netem', 'delay', '40ms')
+    try:
+        run(*server, 'tc', 'qdisc', 'add', 'dev', 'eth0', 'root', 'netem', 'delay', '40ms')
+        try:
+            print(run('ping', '-c', '3', '10.78.0.3').splitlines()[-1], flush=True)
+            for options in [('--list',), (archive, '--plan')]:
+                listing = None
+                for binary in (baseline, candidate, candidate, baseline):
+                    action = 'recover' if binary == baseline else 'restore'
+                    start = time.monotonic()
+                    output = run(binary, action, 'prod', name, *options, timeout=180)
+                    print('BENCH', action, options[-1], round(time.monotonic() - start, 3), flush=True)
+                    assert archive in output, output
+                    if options == ('--list',):
+                        # Compare records separately from progress messages.
+                        records = [line for line in output.splitlines() if ' | ' in line]
+                        assert records and (listing is None or records == listing)
+                        listing = records
+                    else:
+                        assert 'local Incus image' in output and 'DATA-LOSS WARNING' in output
+        finally:
+            run(*server, 'tc', 'qdisc', 'del', 'dev', 'eth0', 'root')
+    finally:
+        run('tc', 'qdisc', 'del', 'dev', veth, 'root')
+
+
 def main():
     assert Path('/etc/incus-backup-synthetic-host-lab').is_file()
     assert run('hostname', '-s').strip() == 'backup-guests-lab'
     package, container, vm, probe = map(Path, sys.argv[1:])
-    executable = package / 'bin/.deploy-guest-wrapped'
+    deploy = package / 'bin/.deploy-guest-wrapped'
     wrapper = (package / 'bin/deploy-guest').read_text()
     os.environ['PATH'] = re.search(r"export PATH='([^']+)'", wrapper)[1] + ':' + os.environ['PATH']
-    assert executable.is_file()
+    assert deploy.is_file()
     config = Path('/etc/deploy-guest.json')
     marker = Path('/var/lib/incus-backup/journals/.lifecycle')
     assert not config.exists() and not marker.exists()
@@ -73,6 +105,8 @@ def main():
     run('systemctl', 'daemon-reload')
     incus_binary, backup_binary = shutil.which('incus'), shutil.which('backup-guests')
     assert incus_binary and backup_binary
+    executable = Path(backup_binary).with_name('.backup-guests-wrapped')
+    assert 'backup-guests restore' in run(deploy, 'recover', 'prod', good=False)
 
     def incus(*args, **kwargs):
         return run(incus_binary, '--force-local', '--project', 'prod', *args, **kwargs)
@@ -92,7 +126,8 @@ def main():
 
     def terminal(args, answer=True, before_confirm=None):
         master, slave = pty.openpty()
-        child = subprocess.Popen([str(executable), *args], stdin=slave, stdout=slave, stderr=slave)
+        program = deploy if args[0] == 'remove' else executable
+        child = subprocess.Popen([str(program), *args], stdin=slave, stdout=slave, stderr=slave)
         os.close(slave)
         output, sent = b'', set()
         deadline = time.monotonic() + 300
@@ -194,10 +229,13 @@ def main():
         assert points[0]['manifest']['recovery_metadata']['image_archive'].endswith(image)
         archive = points[0]['archive']
         assert len(incus('image', 'list', '--format', 'json')) > 0
-        args = ['recover', 'prod', name, archive]
+        args = ['restore', 'prod', name, archive]
+        if instance_type == 'container' and 'HOSTLAB_RESTORE_BASELINE' in os.environ:
+            benchmark(Path(os.environ['HOSTLAB_RESTORE_BASELINE']), Path(backup_binary), name, archive)
+        assert 'another service' in run(executable, 'restore', 'prod', 'other-service', archive, '--plan', good=False)
         output = run(executable, *args, '--plan')
         assert 'local Incus image' in output and revision in output
-        code, output = terminal(['recover', 'prod', name, '--plan'])
+        code, output = terminal(['restore', 'prod', name, '--plan'])
         assert code == 0 and archive in output
         assert 'terminal' in run(executable, *args, good=False)
         code, output = terminal(args, answer=False)
@@ -224,7 +262,7 @@ def main():
         retained = [i for i in query('instances?recursion=1') if i['config'].get('user.service.restore-retained') == archive]
         assert len(retained) == 1 and retained[0]['status'] == 'Stopped'
         assert all(d['type'] != 'nic' for d in retained[0]['expanded_devices'].values())
-        plan = json.loads(run(backup_binary, 'plan'))
+        plan = json.loads(run(backup_binary, 'run', '--plan'))
         assert retained[0]['name'] in plan['retained_instances']
         assert retained[0]['name'] not in [i['name'] for i in plan['instances']]
         assert not any(i['violations'] for i in plan['instances'])
@@ -255,12 +293,22 @@ def main():
         assert code == 0 and not marker.exists(), output
         assert query(f'instances/{name}')['config']['volatile.base_image'] == image
         print(f'PASS {instance_type}: recreation after instance, volume and local image loss', flush=True)
+        if instance_type == 'container' and 'HOSTLAB_RESTORE_BASELINE' in os.environ:
+            for binary, action in [(os.environ['HOSTLAB_RESTORE_BASELINE'], 'recover'), (backup_binary, 'restore')]:
+                start = time.monotonic()
+                run(binary, action, 'prod', name, archive, '--yes-data-loss')
+                print('BENCH', action, 'apply', round(time.monotonic() - start, 3), flush=True)
+                assert not marker.exists()
+                assert query(f'instances/{name}')['config']['user.service.restored-from'] == archive
+                guest('test', '-f', '/persist/identity')
         last = (args, name)
 
     # Inject deletion failure after the final backup/root removal. The durable
     # inventory must support reviewed cleanup without guessing volume ownership.
     shims = work / 'removal-bin'
     shims.mkdir()
+    # Preserve the Incus fault shim through the real lifecycle supervisor.
+    (shims / 'backup-guests').symlink_to(executable)
     shim = shims / 'incus'
     shim.write_text('#!/bin/sh\ncase " $* " in *" storage volume delete "*) exit 86;; esac\nexec '+incus_binary+' "$@"\n')
     shim.chmod(0o755)
@@ -297,15 +345,15 @@ def main():
     cp = shims / 'cp'
     cp.write_text('#!/bin/sh\nexit 86\n')
     cp.chmod(0o755)
-    # Keep the copy fault ahead of the supervisor package's normal pinned PATH.
-    # Its raw executable still holds the real lifecycle lock and durable marker.
-    supervisor = shims / 'backup-guests'
-    supervisor.write_text('#!/bin/sh\nexec '+str(Path(backup_binary).with_name('.backup-guests-wrapped'))+' "$@"\n')
-    supervisor.chmod(0o755)
     os.environ['PATH'] = f"{shims}:{os.environ['PATH']}"
     code, output = terminal(last[0])
-    assert code != 0 and marker.exists()
+    assert code != 0 and marker.exists() and 'cp failed' in output, output
     assert query(f'instances/{last[1]}')['status'] == 'Stopped'
+    originals = [i for i in query('instances?recursion=1')
+                 if i['config'].get('user.service.restore-retained') == last[0][-1]]
+    assert originals and all(i['status'] == 'Stopped' and
+                             not any(d['type'] == 'nic' for d in i['expanded_devices'].values())
+                             for i in originals)
     assert 'lifecycle' in run(backup_binary, 'run', '--yes', last[1], good=False)
     print('PASS: failed copy retains stopped destination, fenced original and durable lifecycle block; inspect/discard this synthetic outer VM', flush=True)
 

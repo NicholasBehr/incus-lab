@@ -1,0 +1,1057 @@
+//! Shared Incus storage, service identity and lifecycle checks for deployment and restore.
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{self, IsTerminal, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub mod restore;
+pub mod storage;
+use storage::{Recovery, StoragePlan, Volume};
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub repository: String,
+    pub checkout: PathBuf,
+    pub fetch_user: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Spec {
+    pub schema: u32,
+    pub instance_type: String,
+    pub profile: String,
+    pub root_size: String,
+    pub volumes: BTreeMap<String, Volume>,
+    pub nesting: bool,
+    pub cpu: String,
+    pub memory: String,
+    pub health: Vec<Vec<String>>,
+}
+impl Spec {
+    pub fn volumes(&self) -> Vec<(&str, &str)> {
+        self.volumes
+            .iter()
+            .map(|(role, volume)| (role.as_str(), volume.size.as_str()))
+            .collect()
+    }
+}
+use crate::local::BackupSource;
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceChange {
+    pub resource: String,
+    pub before: String,
+    pub after: String,
+}
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ResourcePlan {
+    source: BackupSource,
+    target: String,
+    changes: Vec<ResourceChange>,
+}
+// Incus may return byte values or human-readable decimal/binary sizes. Reject
+// percentages, fractional sizes and unknown units rather than guess at shrinkage.
+fn bytes(value: &str) -> Result<u64> {
+    let end = value
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(value.len());
+    let number: u64 = value[..end].parse()?;
+    let multiplier = match &value[end..] {
+        "" | "B" => 1,
+        "kB" | "KB" => 1_000,
+        "MB" => 1_000_000,
+        "GB" => 1_000_000_000,
+        "TB" => 1_000_000_000_000,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        "TiB" => 1 << 40,
+        _ => {
+            return Err(
+                format!("unsupported size {value:?}; use integer bytes or SI/IEC units").into(),
+            )
+        }
+    };
+    number
+        .checked_mul(multiplier)
+        .ok_or_else(|| "size overflow".into())
+}
+fn resource_change(resource: &str, before: &str, after: &str) -> Result<Option<ResourceChange>> {
+    let same = if resource == "limits.cpu" {
+        require(
+            after.parse::<u32>().is_ok_and(|n| n > 0),
+            "CPU target must be a positive count",
+        )?;
+        require(
+            before.is_empty() || before.parse::<u32>().is_ok_and(|n| n > 0),
+            "CPU pinning cannot be reconciled automatically",
+        )?;
+        before == after
+    } else {
+        let target = bytes(after)?;
+        require(target > 0, "resource target must be positive")?;
+        let current = if before.is_empty() { 0 } else { bytes(before)? };
+        if resource != "limits.memory" {
+            require(
+                current > 0,
+                "storage has no explicit positive quota; set one explicitly before rotation",
+            )?;
+            require(target >= current, &format!("storage shrink refused for {resource}: {before} -> {after}; use a separate migration"))?;
+        }
+        current == target
+    };
+    Ok((!same).then(|| ResourceChange {
+        resource: resource.into(),
+        before: before.into(),
+        after: after.into(),
+    }))
+}
+fn resource_plan(
+    project: &str,
+    _name: &str,
+    target: &str,
+    spec: &Spec,
+    old: &Value,
+) -> Result<ResourcePlan> {
+    let mut changes = Vec::new();
+    let mut add = |resource: &str, before: &Value, after: &str| -> Result<()> {
+        if let Some(change) = resource_change(resource, before.as_str().unwrap_or(""), after)? {
+            changes.push(change);
+        }
+        Ok(())
+    };
+    add(
+        "limits.cpu",
+        &old["expanded_config"]["limits.cpu"],
+        &spec.cpu,
+    )?;
+    add(
+        "limits.memory",
+        &old["expanded_config"]["limits.memory"],
+        &spec.memory,
+    )?;
+    add(
+        "root",
+        &old["expanded_devices"]["root"]["size"],
+        &spec.root_size,
+    )?;
+    let plan = ResourcePlan {
+        source: BackupSource::read(old)?,
+        target: target.into(),
+        changes,
+    };
+    check_capacity(project, &plan)?;
+    Ok(plan)
+}
+fn check_capacity(project: &str, plan: &ResourcePlan) -> Result<()> {
+    let growth = plan
+        .changes
+        .iter()
+        .filter(|c| !c.resource.starts_with("limits."))
+        .try_fold(0u64, |total, c| -> Result<u64> {
+            total
+                .checked_add(bytes(&c.after)? - bytes(&c.before)?)
+                .ok_or_else(|| "storage growth overflow".into())
+        })?;
+    if growth > 0 {
+        let resources = query(project, "storage-pools/fast/resources")?;
+        let space = &resources["space"];
+        let free = space["total"]
+            .as_u64()
+            .and_then(|total| {
+                space["used"]
+                    .as_u64()
+                    .and_then(|used| total.checked_sub(used))
+            })
+            .ok_or("cannot determine fast pool free space")?;
+        require(
+            growth <= free,
+            "fast pool lacks free capacity for the requested quota increases",
+        )?;
+    }
+    Ok(())
+}
+fn confirm_operation(plan: &StoragePlan, yes: bool) -> Result<()> {
+    if plan.operation != "rollback"
+        && !plan.changed()
+        && plan.resources.as_ref().is_none_or(|p| p.changes.is_empty())
+    {
+        return Ok(());
+    }
+    confirm_changes(
+        &plan.confirmation_summary()?,
+        if plan.operation == "rollback" {
+            "restore"
+        } else {
+            &plan.operation
+        },
+        yes,
+    )
+}
+pub fn confirm_changes(summary: &str, action: &str, yes: bool) -> Result<()> {
+    eprint!("{summary}");
+    if yes {
+        return Ok(());
+    }
+    require(
+        io::stdin().is_terminal(),
+        "deployment changes need a terminal; use --yes-resources for rotate or --yes-data-loss for restore/remove to approve explicitly",
+    )?;
+    eprint!("Apply these changes and {action}? [y/N] ");
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    require(
+        matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
+        "operation declined; no backup or resource changes started",
+    )
+}
+// Keep intent and read-back confirmation in the existing durable lifecycle
+// marker. A crash between the API call and read-back leaves an explicit intent.
+pub fn record_resource(change: &ResourceChange, phase: &str) -> Result<()> {
+    let path = Path::new("/var/lib/incus-backup/journals/.lifecycle");
+    let mut record: Value = serde_json::from_slice(&fs::read(path)?)?;
+    require(
+        record["id"].as_str().is_some(),
+        "missing lifecycle operation ID",
+    )?;
+    if record.get("resource_changes").is_none() {
+        record["resource_changes"] = json!([]);
+    }
+    record["resource_changes"]
+        .as_array_mut()
+        .ok_or("invalid resource journal")?
+        .push(json!({"change": change, "phase": phase}));
+    // Keep incomplete writes outside the backup-journal directory, whose other
+    // entries are interpreted as backup records during recovery discovery.
+    let temporary = PathBuf::from(format!(
+        "/var/lib/incus-backup/resource-journal-{}-{}",
+        std::process::id(),
+        stamp()?
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    serde_json::to_writer_pretty(&mut file, &record)?;
+    file.sync_all()?;
+    fs::rename(&temporary, path)?;
+    File::open(temporary.parent().ok_or("missing temporary parent")?)?.sync_all()?;
+    File::open(path.parent().ok_or("missing journal parent")?)?.sync_all()?;
+    Ok(())
+}
+fn apply_resources(project: &str, name: &str, plan: &ResourcePlan) -> Result<()> {
+    check_capacity(project, plan)?;
+    for c in &plan.changes {
+        record_resource(c, "applying")?;
+        if c.resource.starts_with("limits.") {
+            set(project, name, &[format!("{}={}", c.resource, c.after)])?;
+        } else if c.resource == "root" {
+            let instance = query(project, &format!("instances/{name}"))?;
+            let action = if instance["devices"]["root"].is_object() {
+                "set"
+            } else {
+                "override"
+            };
+            execute(incus(project).args([
+                "config",
+                "device",
+                action,
+                name,
+                "root",
+                &format!("size={}", c.after),
+            ]))?;
+        } else {
+            execute(incus(project).args([
+                "storage",
+                "volume",
+                "set",
+                "fast",
+                &format!("{name}-{}", c.resource),
+                &format!("size={}", c.after),
+            ]))?;
+        }
+        let value = if c.resource.starts_with("limits.") {
+            query(project, &format!("instances/{name}"))?["expanded_config"][&c.resource].clone()
+        } else if c.resource == "root" {
+            query(project, &format!("instances/{name}"))?["expanded_devices"]["root"]["size"]
+                .clone()
+        } else {
+            query(
+                project,
+                &format!("storage-pools/fast/volumes/custom/{name}-{}", c.resource),
+            )?["config"]["size"]
+                .clone()
+        };
+        require(
+            resource_change(
+                &c.resource,
+                value.as_str().ok_or("missing applied resource")?,
+                &c.after,
+            )?
+            .is_none(),
+            "resource update read-back failed",
+        )?;
+        record_resource(c, "applied")?;
+    }
+    Ok(())
+}
+pub struct Temp(pub PathBuf);
+impl Temp {
+    pub fn new() -> Result<Self> {
+        let path = PathBuf::from(format!(
+            "/var/tmp/deploy-guest-{}-{}",
+            std::process::id(),
+            stamp()?
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+pub fn stamp() -> Result<u128> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())
+}
+pub fn require(ok: bool, message: &str) -> Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(message.into())
+    }
+}
+pub fn progress(message: &str) {
+    let tool = std::env::args_os()
+        .next()
+        .filter(|p| p.to_string_lossy().contains("deploy-guest"))
+        .map_or("backup-guests", |_| "deploy-guest");
+    eprintln!("{tool}: {message}");
+}
+pub fn timed<T>(message: &str, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+    progress(message);
+    let start = Instant::now();
+    let result = operation();
+    let status = if result.is_ok() {
+        "completed"
+    } else {
+        "failed"
+    };
+    progress(&format!(
+        "{message} {status} after {:.1}s",
+        start.elapsed().as_secs_f64()
+    ));
+    result
+}
+pub fn name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 63
+        && s.as_bytes()[0].is_ascii_lowercase()
+        && s.as_bytes()[s.len() - 1].is_ascii_alphanumeric()
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+pub fn hex(s: &str, lengths: &[usize]) -> bool {
+    lengths.contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+pub fn cmd(program: &str) -> Command {
+    let mut c = Command::new(program);
+    c.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", "/root")
+        .env("LC_ALL", "C")
+        .current_dir("/")
+        .stdin(Stdio::null());
+    c
+}
+pub fn output(c: &mut Command) -> Result<Vec<u8>> {
+    let out = c.output()?;
+    require(
+        out.status.success(),
+        &format!(
+            "{} failed: {}",
+            c.get_program().to_string_lossy(),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )?;
+    Ok(out.stdout)
+}
+pub fn execute(c: &mut Command) -> Result<()> {
+    require(
+        c.status()?.success(),
+        &format!(
+            "{} failed; inspect service state before retrying",
+            c.get_program().to_string_lossy()
+        ),
+    )
+}
+pub fn json_output(c: &mut Command) -> Result<Value> {
+    Ok(serde_json::from_slice(&output(c)?)?)
+}
+pub fn incus(project: &str) -> Command {
+    let mut c = cmd("incus");
+    c.args(["--force-local", "--project", project]);
+    c
+}
+pub fn query(project: &str, path: &str) -> Result<Value> {
+    let sep = if path.contains('?') { "&" } else { "?" };
+    Ok(crate::incus_api::query(&format!(
+        "/1.0/{path}{sep}project={project}"
+    ))?)
+}
+pub fn as_user(config: &Config, program: &str) -> Result<Command> {
+    let user = std::ffi::CString::new(config.fetch_user.as_str())?;
+    let pw = unsafe { libc::getpwnam(user.as_ptr()) };
+    require(!pw.is_null(), "fetch account does not exist")?;
+    let (uid, gid, home) = unsafe {
+        (
+            (*pw).pw_uid,
+            (*pw).pw_gid,
+            std::ffi::CStr::from_ptr((*pw).pw_dir).to_str()?.to_owned(),
+        )
+    };
+    require(uid != 0, "GitHub/Git fetch account must be unprivileged")?;
+    let mut c = cmd(program);
+    c.env("HOME", &home)
+        .env("GH_CONFIG_DIR", format!("{home}/.config/gh"));
+    unsafe {
+        c.pre_exec(move || {
+            if libc::setgroups(0, std::ptr::null()) != 0
+                || libc::setgid(gid) != 0
+                || libc::setuid(uid) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(c)
+}
+pub fn spec(config: &Config, kind: &str, revision: &str) -> Result<Spec> {
+    let spec = recovery_spec(config, kind, revision)?;
+    require(
+        spec.instance_type == "container",
+        "create/rotate currently support containers only",
+    )?;
+    Ok(spec)
+}
+pub fn recovery_spec(config: &Config, kind: &str, revision: &str) -> Result<Spec> {
+    require(
+        name(kind) && hex(revision, &[40, 64]),
+        "invalid service kind or source revision",
+    )?;
+    let source = output(as_user(config, "git")?.args([
+        "-C",
+        config.checkout.to_str().ok_or("non-UTF-8 checkout")?,
+        "show",
+        &format!("{revision}:guests/{kind}/deployment.nix"),
+    ]))?;
+    let source = String::from_utf8(source)?;
+    let value = output(
+        cmd("nix-instantiate")
+            .args(["--eval", "--strict", "--json", "--restrict-eval", "--expr"])
+            .arg(source),
+    )?;
+    let spec: Spec = serde_json::from_slice(&value)?;
+    require(
+        spec.schema == 1
+            && matches!(spec.instance_type.as_str(), "container" | "virtual-machine")
+            && name(&spec.profile),
+        "unsupported deployment schema, instance type or profile",
+    )?;
+    storage::validate_layout(&spec.volumes)?;
+    storage::bytes(&spec.root_size)?;
+    require(
+        !spec.health.is_empty()
+            && spec
+                .health
+                .iter()
+                .all(|argv| !argv.is_empty() && argv[0].starts_with('/')),
+        "health commands must be nonempty absolute argv arrays",
+    )?;
+    Ok(spec)
+}
+pub fn image_spec(
+    config: &Config,
+    project: &str,
+    fingerprint: &str,
+) -> Result<(Spec, String, String)> {
+    require(
+        hex(fingerprint, &[64]),
+        "use a full immutable image fingerprint",
+    )?;
+    let image = query(project, &format!("images/{fingerprint}"))?;
+    require(
+        image["fingerprint"] == fingerprint
+            && image["type"] == "container"
+            && image["cached"] == false
+            && image["auto_update"] == false
+            && image["expires_at"] == "0001-01-01T00:00:00Z"
+            && image["properties"]["user.service.repository"] == config.repository,
+        "image provenance or retention is invalid",
+    )?;
+    let kind = image["properties"]["user.service.kind"]
+        .as_str()
+        .ok_or("missing service kind")?;
+    let revision = image["properties"]["user.service.revision"]
+        .as_str()
+        .ok_or("missing source revision")?;
+    Ok((spec(config, kind, revision)?, kind.into(), revision.into()))
+}
+fn previous_image_spec(
+    config: &Config,
+    project: &str,
+    name: &str,
+    fingerprint: &str,
+) -> Result<(Spec, String, String)> {
+    image_spec(config, project, fingerprint).map_err(|error| {
+        std::io::Error::other(format!(
+            "cannot verify previous root image {fingerprint} for {project}/{name}: {error}\
+             \nInspect the instance and image with:\
+             \n  sudo incus info {name} --project {project}\
+             \n  sudo incus config get {name} volatile.base_image --project {project}\
+             \n  sudo incus image info {fingerprint} --project {project}\
+             \nRestore that exact image and confirm its fingerprint before retrying the operation."
+        ))
+        .into()
+    })
+}
+pub fn pool(project: &str) -> Result<()> {
+    require(
+        query(project, "storage-pools/fast")?["driver"] == "zfs",
+        "fast must use ZFS",
+    )
+}
+pub fn validate_instance(
+    instance: &Value,
+    project: &str,
+    instance_name: &str,
+    spec: &Spec,
+) -> Result<()> {
+    let config = &instance["expanded_config"];
+    require(
+        instance["name"] == instance_name
+            && instance["type"] == "container"
+            && instance["ephemeral"] == false
+            && config["user.service.project"] == project
+            && config["security.privileged"] == "false"
+            && config["security.nesting"] == if spec.nesting { "true" } else { "false" }
+            && config["security.guestapi"] == "true"
+            && config["snapshots.schedule"]
+                .as_str()
+                .unwrap_or("")
+                .is_empty(),
+        "instance violates service identity or security contract",
+    )?;
+    let settings = config.as_object().ok_or("invalid expanded config")?;
+    require(
+        !settings.keys().any(|k| {
+            k.starts_with("raw.")
+                || k.starts_with("linux.kernel_modules")
+                || k.starts_with("security.syscalls")
+                || k == "security.idmap.isolated" && config[k] == "false"
+        }),
+        "unexpected low-level instance overrides",
+    )?;
+    let devices = instance["expanded_devices"]
+        .as_object()
+        .ok_or("missing expanded devices")?;
+    require(
+        devices.len() == spec.volumes.len() + 2,
+        "expected only root, declared persistence and one network device",
+    )?;
+    let mut nic = 0;
+    for (key, d) in devices {
+        let keys: BTreeSet<_> = d
+            .as_object()
+            .ok_or("invalid device")?
+            .keys()
+            .map(String::as_str)
+            .collect();
+        match key.as_str() {
+            "root" => require(
+                d["type"] == "disk"
+                    && d["path"] == "/"
+                    && d["pool"] == "fast"
+                    && keys.is_subset(&BTreeSet::from(["type", "path", "pool", "size"])),
+                "invalid root device",
+            )?,
+            "persist" | "persist-data" => require(
+                d["type"] == "disk"
+                    && spec.volumes.contains_key(key)
+                    && d["path"] == format!("/{key}")
+                    && (d["pool"] == "fast" || key == "persist-data" && d["pool"] == "bulk")
+                    && d["source"] == format!("{instance_name}-{key}")
+                    && keys == BTreeSet::from(["type", "path", "pool", "source"]),
+                "invalid persistence device",
+            )?,
+            _ => {
+                require(
+                    d["type"] == "nic"
+                        && d["network"].as_str().is_some_and(name)
+                        && keys.is_subset(&BTreeSet::from([
+                            "type",
+                            "name",
+                            "network",
+                            "security.ipv4_filtering",
+                            "security.ipv6_filtering",
+                        ])),
+                    "unexpected device or host exposure",
+                )?;
+                nic += 1;
+            }
+        }
+    }
+    require(
+        nic == 1
+            && devices.contains_key("root")
+            && spec.volumes.keys().all(|role| devices.contains_key(role)),
+        "missing canonical devices",
+    )
+}
+pub fn instance(project: &str, name: &str, spec: &Spec) -> Result<Value> {
+    let value = query(project, &format!("instances/{name}"))?;
+    validate_instance(&value, project, name, spec)?;
+    storage::read(project, name, &value)?;
+    Ok(value)
+}
+pub fn healthy(project: &str, name: &str, spec: &Spec) -> Result<()> {
+    for _ in 0..60 {
+        let mut ok = true;
+        for argv in &spec.health {
+            let result = incus(project)
+                .args(["exec", name, "--"])
+                .args(argv)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()?;
+            if !result.success() {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    Err("guest health checks failed; persistence and recovery snapshots were retained".into())
+}
+pub fn set(project: &str, name: &str, values: &[String]) -> Result<()> {
+    execute(incus(project).args(["config", "set", name]).args(values))
+}
+struct Operation {
+    spec: Spec,
+    revision: String,
+    plan: StoragePlan,
+}
+fn operation(
+    config: &Config,
+    project: &str,
+    name: &str,
+    action: &str,
+    target: &str,
+) -> Result<Operation> {
+    let current = query(project, &format!("instances/{name}"))?;
+    let old_image = current["config"]["volatile.base_image"]
+        .as_str()
+        .ok_or("missing current image fingerprint")?;
+    let (old_spec, old_kind, old_revision) = previous_image_spec(config, project, name, old_image)?;
+    let old = instance(project, name, &old_spec)?;
+    require(
+        old["config"]["user.service.kind"] == old_kind
+            && old["config"]["user.service.revision"] == old_revision,
+        "current root image/revision is not retained or does not match",
+    )?;
+    require(
+        old["status"] == "Running" || action == "rollback" && old["status"] == "Stopped",
+        "rotation requires a running service; rollback requires a running or stopped service",
+    )?;
+    require(
+        query(project, &format!("instances/{name}/snapshots"))?
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "manual instance snapshots block rebuild",
+    )?;
+    let (spec, revision, mut plan) = if action == "rollback" {
+        let volumes = storage::read(project, name, &old)?;
+        let recovery = storage::recovery(project, name, target, &volumes)?;
+        require(
+            recovery.source.uuid == BackupSource::read(&old)?.uuid,
+            "recovery point belongs to a different instance",
+        )?;
+        let (mut spec, kind, revision) = image_spec(config, project, &recovery.source.image)?;
+        require(
+            kind == old_kind && revision == recovery.source.revision,
+            "recovery root provenance mismatch",
+        )?;
+        // Restore the actual recorded layout, including an approved quota/pool
+        // change, rather than guessing from the root's release defaults.
+        spec.volumes = recovery.volumes.clone();
+        let mut plan = StoragePlan::new(
+            action,
+            project,
+            name,
+            &old,
+            &recovery.source.image,
+            &spec.volumes,
+        )?;
+        plan.recovery_point = Some(target.into());
+        plan.recovery = Some(recovery);
+        (spec, revision, plan)
+    } else {
+        let (spec, kind, revision) = image_spec(config, project, target)?;
+        require(kind == old_kind, "rotation must retain the service kind")?;
+        let plan = StoragePlan::new(action, project, name, &old, target, &spec.volumes)?;
+        (spec, revision, plan)
+    };
+    validate_instance(&old, project, name, &spec)?;
+    // Use one action name for the plan and its subsequently locked execution.
+    plan.operation = action.into();
+    if action == "rotate" {
+        plan.resources = Some(resource_plan(
+            project,
+            name,
+            &plan.target_image,
+            &spec,
+            &old,
+        )?);
+    }
+    Ok(Operation {
+        spec,
+        revision,
+        plan,
+    })
+}
+pub struct Approvals<'a> {
+    pub token: Option<&'a str>,
+    pub backup_source: Option<&'a BackupSource>,
+}
+pub fn apply_operation(
+    config: &Config,
+    project: &str,
+    name: &str,
+    action: &str,
+    target: &str,
+    approvals: Approvals<'_>,
+) -> Result<()> {
+    let Approvals {
+        token: approval,
+        backup_source,
+    } = approvals;
+    let op = timed(
+        &format!("rechecking {action} plan for {project}/{name} under lock"),
+        || operation(config, project, name, action, target),
+    )?;
+    op.plan.approve(approval)?;
+    let backup_point = if project == "prod" {
+        require(
+            backup_source.is_some_and(|source| *source == op.plan.source),
+            "root identity changed while obtaining the backup; retry the operation",
+        )?;
+        let point = std::env::var("INCUS_BACKUP_RECOVERY_POINT")
+            .map_err(|_| "fresh verified backup receipt is missing")?;
+        require(
+            point.starts_with("backup-guests-"),
+            "invalid backup receipt",
+        )?;
+        Some(point)
+    } else {
+        None
+    };
+    let retention = stamp()?.to_string();
+    let point = format!(
+        "pre-{}-{retention}",
+        if action == "rollback" {
+            "rollback"
+        } else {
+            "upgrade"
+        }
+    );
+    let recovery = Recovery {
+        schema: 1,
+        point: point.clone(),
+        project: project.into(),
+        instance: name.into(),
+        source: op.plan.source.clone(),
+        volumes: op.plan.from.clone(),
+        backup: backup_point.clone(),
+    };
+    set(
+        project,
+        name,
+        &[
+            format!("user.service.previous-image={}", op.plan.source.image),
+            format!("user.service.recovery-point={point}"),
+            format!(
+                "user.service.backup-point={}",
+                backup_point.as_deref().unwrap_or("")
+            ),
+        ],
+    )?;
+    if query(project, &format!("instances/{name}"))?["status"] == "Running" {
+        timed(&format!("gracefully stopping {project}/{name}"), || {
+            execute(incus(project).args(["stop", name, "--timeout", "120"]))
+        })?;
+    }
+    require(
+        query(project, &format!("instances/{name}"))?["status"] == "Stopped",
+        "guest did not stop cleanly",
+    )?;
+    let recovery = timed(
+        &format!("snapshotting persistence for {project}/{name}"),
+        || storage::snapshot(project, name, &point, &recovery),
+    )?;
+    if action == "rollback" {
+        // Re-read every immutable member after quiescing, before changing any
+        // device. An incomplete or altered set must never be restored.
+        let record = storage::recovery(project, name, target, &op.plan.from)?;
+        require(
+            op.plan.recovery.as_ref() == Some(&record),
+            "recovery point changed after approval",
+        )?;
+        storage::restore(&op.plan, target, &retention)?;
+    } else {
+        op.plan.apply(&retention, &point)?;
+        require(
+            storage::recovery(project, name, &point, &op.plan.to)? == recovery,
+            "storage change did not preserve the complete recovery snapshot set",
+        )?;
+    }
+    let stopped = instance(project, name, &op.spec)?;
+    require(
+        storage::read(project, name, &stopped)? == op.plan.to,
+        "applied storage does not match the approved plan",
+    )?;
+    if action == "rotate" {
+        apply_resources(
+            project,
+            name,
+            op.plan
+                .resources
+                .as_ref()
+                .ok_or("missing approved resource plan")?,
+        )?;
+    }
+    timed(
+        &format!("rebuilding Incus root for {project}/{name}"),
+        || execute(incus(project).args(["rebuild", &op.plan.target_image, name])),
+    )?;
+    // Record the root that actually exists even if boot or application health
+    // fails, so explicit rollback can still validate its provenance.
+    set(
+        project,
+        name,
+        &[format!("user.service.revision={}", op.revision)],
+    )?;
+    timed(&format!("starting {project}/{name}"), || {
+        execute(incus(project).args(["start", name]))
+    })?;
+    instance(project, name, &op.spec)?;
+    timed(&format!("checking health of {project}/{name}"), || {
+        healthy(project, name, &op.spec)
+    })?;
+    let action = if action == "rollback" {
+        "restore"
+    } else {
+        action
+    };
+    println!("Completed {action} for {project}/{name}; retained {point}, all persistence snapshots and previous image {}. Retained source volumes require explicit operator cleanup after the recovery window.", op.plan.source.image);
+    Ok(())
+}
+pub fn config() -> Result<Config> {
+    let config: Config = serde_json::from_slice(&fs::read("/etc/deploy-guest.json")?)?;
+    require(
+        config.checkout.is_absolute()
+            && config.repository.split('/').count() == 2
+            && config
+                .repository
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/_.-".contains(&b)),
+        "invalid deployment configuration",
+    )?;
+    Ok(config)
+}
+pub fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()> {
+    let devices = instance["expanded_devices"]
+        .as_object()
+        .ok_or("missing device layout")?;
+    let mut nic = 0;
+    for (key, d) in devices {
+        match d["type"].as_str() {
+            Some("nic") => {
+                require(
+                    d["network"].as_str().is_some_and(crate::lifecycle::name)
+                        && d["nictype"].is_null(),
+                    "restore requires a managed network",
+                )?;
+                nic += 1;
+            }
+            Some("disk") if d["path"] == "/" => {
+                require(key == "root" && d["pool"] == "fast", "invalid root device")?
+            }
+            Some("disk") if d["path"] == "/persist" || d["path"] == "/persist-data" => {
+                require(
+                    spec.volumes().iter().any(|(role, _)| *role == key)
+                        && d["path"] == format!("/{key}")
+                        && d["source"] == format!("{name}-{key}")
+                        && (d["pool"] == "fast" || key == "persist-data" && d["pool"] == "bulk")
+                        && d["dependent"].as_str().unwrap_or("false") == "false"
+                        && d["io.cache"] != "unsafe"
+                        && d["source.snapshot"].is_null()
+                        && d["shift"].is_null(),
+                    "invalid persistent device",
+                )?;
+                if spec.instance_type == "virtual-machine" {
+                    require(
+                        d["io.bus"] == "virtiofs",
+                        "VM restore requires explicit VirtioFS",
+                    )?;
+                }
+            }
+            _ => {
+                return Err(
+                    "external or unsupported devices require the reviewed manual restore procedure"
+                        .into(),
+                )
+            }
+        }
+    }
+    require(
+        nic == 1
+            && devices.len() == 2 + spec.volumes().len()
+            && devices.contains_key("root")
+            && spec
+                .volumes()
+                .iter()
+                .all(|(role, _)| devices.contains_key(*role)),
+        "missing canonical restore devices",
+    )
+}
+pub fn prepare_root_change(
+    config: &Config,
+    project: &str,
+    instance: &str,
+    action: &str,
+    target: &str,
+    yes: bool,
+    lock: &mut Command,
+) -> Result<(Option<BackupSource>, String)> {
+    let op = timed(
+        &format!("planning {action} for {project}/{}", instance),
+        || {
+            let op = operation(config, project, instance, action, target)?;
+            op.plan.check()?;
+            Ok(op)
+        },
+    )?;
+    confirm_operation(&op.plan, yes)?;
+    let approved = op.plan.token()?;
+    let mut expected = None;
+    if project == "prod" {
+        expected = Some(op.plan.source);
+        let since = stamp()?.to_string();
+        let unit = format!("backup-guests-service@{}.service", instance);
+        timed(
+            &format!("running required off-host backup via {unit}"),
+            || execute(cmd("systemctl").args(["start", &unit])),
+        )?;
+        lock.args(["--require-backup", instance, &since]);
+    }
+    Ok((expected, approved))
+}
+pub fn require_supervisor() -> Result<()> {
+    let parent = fs::read_link(format!("/proc/{}/exe", unsafe { libc::getppid() }))?;
+    require(
+        parent
+            .file_name()
+            .is_some_and(|n| n == "backup-guests" || n == ".backup-guests-wrapped"),
+        "internal worker requires the backup-guests lock supervisor",
+    )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn resource_sizes_are_compared_without_allowing_shrinkage() {
+        assert_eq!(bytes("1GiB").unwrap(), 1_073_741_824);
+        assert_eq!(bytes("1GB").unwrap(), 1_000_000_000);
+        for bad in ["", "-1GiB", "1.5GiB", "50%", "18446744073709551615TiB"] {
+            assert!(bytes(bad).is_err(), "{bad}");
+        }
+        assert!(resource_change("root", "1073741824", "1GiB")
+            .unwrap()
+            .is_none());
+        assert!(resource_change("persist-data", "1GiB", "2GiB")
+            .unwrap()
+            .is_some());
+        for resource in ["root", "persist", "persist-data"] {
+            assert!(resource_change(resource, "2GiB", "1GiB").is_err());
+            assert!(resource_change(resource, "", "1GiB").is_err());
+            assert!(resource_change(resource, "0", "1GiB").is_err());
+        }
+        assert!(resource_change("limits.memory", "2GiB", "1GiB")
+            .unwrap()
+            .is_some());
+        assert!(resource_change("limits.memory", "", "1GiB")
+            .unwrap()
+            .is_some());
+        assert!(resource_change("limits.cpu", "0-3", "2").is_err());
+        assert!(resource_change("limits.cpu", "2", "0").is_err());
+        assert!(resource_change("limits.cpu", "2", "1").unwrap().is_some());
+    }
+    #[test]
+    fn device_validation_rejects_host_paths_and_privilege() {
+        let spec:Spec=serde_json::from_value(json!({"schema":1,"instance_type":"container","profile":"default","root_size":"1GiB","volumes":{"persist":{"pool":"fast","size":"1GiB"}},"nesting":true,"cpu":"1","memory":"1GiB","health":[["/bin/true"]]})).unwrap();
+        let mut instance = json!({"name":"demo","type":"container","ephemeral":false,"expanded_config":{"user.service.project":"test","security.privileged":"false","security.nesting":"true","security.guestapi":"true"},"expanded_devices":{"root":{"type":"disk","path":"/","pool":"fast"},"persist":{"type":"disk","path":"/persist","pool":"fast","source":"demo-persist"},"eth0":{"type":"nic","name":"eth0","network":"incusbr0"}}});
+        assert!(validate_instance(&instance, "test", "demo", &spec).is_ok());
+        instance["expanded_devices"]["persist"]["source"] = json!("/persist/host");
+        assert!(validate_instance(&instance, "test", "demo", &spec).is_err());
+        instance["expanded_devices"]["persist"]["source"] = json!("demo-persist");
+        instance["expanded_config"]["security.privileged"] = json!("true");
+        assert!(validate_instance(&instance, "test", "demo", &spec).is_err());
+    }
+    #[test]
+    fn validates_two_volume_devices_and_refuses_external_or_missing_mounts() {
+        let spec: Spec = serde_json::from_value(json!({"schema":1,"instance_type":"container","profile":"default","root_size":"1GiB","volumes":{"persist":{"pool":"fast","size":"1GiB"},"persist-data":{"pool":"fast","size":"2TiB"}},"nesting":false,"cpu":"1","memory":"1GiB","health":[["/bin/true"]]})).unwrap();
+        let good = json!({"name":"demo","type":"container","ephemeral":false,"expanded_config":{"user.service.project":"test","security.privileged":"false","security.nesting":"false","security.guestapi":"true"},"expanded_devices":{"root":{"type":"disk","path":"/","pool":"fast"},"persist":{"type":"disk","path":"/persist","pool":"fast","source":"demo-persist"},"persist-data":{"type":"disk","path":"/persist-data","pool":"bulk","source":"demo-persist-data"},"eth0":{"type":"nic","network":"incusbr0"}}});
+        assert!(validate_instance(&good, "test", "demo", &spec).is_ok());
+        for (key, value) in [
+            ("path", "/data"),
+            ("pool", "other"),
+            ("source", "other-persist-data"),
+            ("dependent", "true"),
+            ("io.cache", "unsafe"),
+        ] {
+            let mut bad = good.clone();
+            bad["expanded_devices"]["persist-data"][key] = json!(value);
+            assert!(
+                validate_instance(&bad, "test", "demo", &spec).is_err(),
+                "{key}"
+            );
+        }
+        let mut bad = good.clone();
+        bad["expanded_devices"]
+            .as_object_mut()
+            .unwrap()
+            .remove("persist-data");
+        assert!(validate_instance(&bad, "test", "demo", &spec).is_err());
+        let mut bad = good;
+        bad["expanded_devices"]["persist"]["pool"] = json!("bulk");
+        assert!(validate_instance(&bad, "test", "demo", &spec).is_err());
+    }
+}

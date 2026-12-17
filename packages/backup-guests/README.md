@@ -35,11 +35,11 @@ before starting a lifecycle command. Scheduled `run --yes` still covers all serv
 
 `history [NAME]` lists historical production recovery points; `--json` provides
 structured output and `--verify` checks archived contents and referenced images.
-All service operations implicitly target `prod`; there is no project argument.
+Only `restore PROJECT` takes a project. Capture and retention target `prod`.
 `run [NAME]` and `prune [NAME]` preview and ask once, with `--plan` for inspection
 and `--yes` for systemd or explicitly approved automation. New captures escrow
 the exact immutable Incus image in a separate encrypted archive before data backup
-completion. `deploy-guest recover prod` provides selection, planning, confirmation
+completion. `backup-guests restore prod` provides selection, planning, confirmation
 and locked recovery using this package’s verified archive APIs. Image archives are
 not selected by per-service pruning.
 

@@ -182,7 +182,7 @@ pub fn plan(config: &Config, project: &str, name: &str) -> Result<Plan> {
         "unexpected low-level service configuration blocks removal",
     )?;
     // Shared recovery validation handles both containers and VirtioFS VMs.
-    restore::validate_devices(&current, name, &spec)?;
+    validate_devices(&current, name, &spec)?;
     require(
         current["name"] == name
             && current["ephemeral"] == false

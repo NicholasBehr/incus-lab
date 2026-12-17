@@ -629,6 +629,13 @@ impl crate::reader::Reader<'_> {
         verify: bool,
     ) -> Result<(), String> {
         let inspection = self.inspect(archive, "manifest.json", true, verify)?;
+        Self::validate_inspection(inspection, manifest)
+    }
+
+    pub(crate) fn validate_inspection(
+        inspection: crate::reader::Inspection,
+        manifest: &Manifest,
+    ) -> Result<(), String> {
         let mut paths = BTreeMap::new();
         for item in inspection.items {
             if item

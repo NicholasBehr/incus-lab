@@ -27,7 +27,6 @@ def main():
                                   if (Path(p) / 'bin').is_dir()] + [os.environ['PATH']])
     backup = next(Path(p) / 'bin/backup-guests' for p in references
                   if Path(p).name.endswith('-backup-guests-0.1.0'))
-    deploy = package / 'bin/deploy-guest'
     marker = Path('/var/lib/incus-backup/journals/.lifecycle')
     assert not marker.exists()
     work = Path(tempfile.mkdtemp(prefix='retention-fixture-', dir='/var/tmp'))
@@ -101,7 +100,7 @@ def main():
         return {s['name'].rsplit('/', 1)[-1] for s in query(f'storage-pools/{pool}/volumes/custom/{volume}/snapshots')}
 
     before = snapshots('bulk', f'{name}-persist-data')
-    listing = run(deploy, 'recover', 'prod', name, '--list')
+    listing = run(backup, 'restore', 'prod', name, '--list')
     assert 'local snapshots; incomplete or detached' in listing and 'Borg' in listing
     assert listing.count('pre-upgrade-2 |') == 1, listing
     preview = run(backup, 'prune', '--plan')

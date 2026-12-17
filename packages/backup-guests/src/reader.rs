@@ -161,6 +161,24 @@ impl Reader<'_> {
         Ok(())
     }
 
+    /// Read both metadata files while walking the full layout once. Standalone
+    /// Cargo builds keep the normal Borg CLI extraction and listing checks.
+    pub(crate) fn restore_inspection(
+        &mut self,
+        name: &str,
+    ) -> Result<(Inspection, String), String> {
+        if self.session.is_none() {
+            let inspection = self.inspect(name, "manifest.json", true, false)?;
+            let instance = self.inspect(name, "config/instance.json", false, false)?;
+            return Ok((inspection, instance.metadata));
+        }
+        let mut inspection = self.inspect(name, "restore", true, false)?;
+        let (manifest, instance): (String, String) = serde_json::from_str(&inspection.metadata)
+            .map_err(|e| format!("invalid restore metadata: {e}"))?;
+        inspection.metadata = manifest;
+        Ok((inspection, instance))
+    }
+
     pub fn inspect(
         &mut self,
         name: &str,

@@ -2,6 +2,9 @@
 set -euo pipefail
 
 binary="$1"
+"$binary" --help | grep -F 'restore PROJECT'
+"$binary" restore --help | grep -F 'separate recovery credentials'
+
 fixture_dir="$(mktemp -d)"
 trap 'if [[ -n ${server:-} ]]; then kill "$server"; fi; rm -rf "$fixture_dir"' EXIT
 

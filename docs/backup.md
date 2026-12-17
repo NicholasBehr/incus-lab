@@ -68,9 +68,11 @@ See [Borg environment variables](https://borgbackup.readthedocs.io/en/1.4.4/usag
 
 ## Capture, upload and cleanup
 
-All service commands are production-only: `backup-guests` never accepts a
-project argument or captures `test` guests. `run [NAME]`, `history [NAME]`,
-`prune [NAME]`, `remove NAME` and `abandon-capture NAME POINT` use this boundary.
+Capture and retention are production-only. The only command taking an
+explicit project is [`backup-guests restore`](restore.md). It can restore a
+local ZFS point in its original project. Borg restore is restricted to `prod`
+and requires separate credentials. `run [NAME]`, `history [NAME]`,
+`prune [NAME]`, `remove NAME` and `abandon-capture NAME POINT` target production.
 Explicitly supplied repository credentials override the configured host append-only
 credentials for repository operations; `compact` always requires explicit credentials.
 
@@ -187,13 +189,13 @@ status, but does not run full data verification. See the interactive
 `history` checks manifest structure and image-record identity, and reports missing
 or invalid references. It includes removed services and source hosts; `NAME` is an
 exact service-name filter across those hosts. `--json` emits the shared Borg
-recovery catalog used by `deploy-guest recover`. `--verify` additionally checks
+recovery catalog used by `backup-guests restore`. `--verify` additionally checks
 each selected data archive's allowed file layout and encrypted data, and each
 referenced image's encrypted data. Shared images are verified once per invocation.
 Failures identify the affected points and return a nonzero exit status; ordinary
 listing explicitly says that data has not been verified. This does not replace a
 whole-repository `verify`, which also covers archives outside the selected history.
-Local ZFS points are included in `deploy-guest recover prod --list`.
+Local ZFS points are included in `backup-guests restore prod --list`.
 
 The Nix package uses the pinned Borg 1 Python API to read multiple archives
 under one repository lock. A named history query skips unrelated archive names,

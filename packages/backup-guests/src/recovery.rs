@@ -30,6 +30,21 @@ pub struct RecoveryPoint {
     pub image_retained: bool,
 }
 
+pub(crate) struct RestoreSource {
+    pub repository_id: String,
+    pub archive_id: String,
+    pub image_id: Option<String>,
+    pub point: RecoveryPoint,
+    pub instance: serde_json::Value,
+}
+
+fn checkpoint(archive: &str) -> bool {
+    archive.ends_with(".checkpoint")
+        || archive
+            .rsplit_once(".checkpoint.")
+            .is_some_and(|(_, tail)| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub type HistoryEntry = (RecoveryPoint, Result<(), String>);
 
 pub struct PrivateDirectory(pub PathBuf);
@@ -199,7 +214,11 @@ impl BorgClient {
         Ok(format!("{}::{archive}", self.repository))
     }
     pub fn recovery_catalog(&self) -> Result<Vec<RecoveryPoint>, String> {
-        self.with_reader(false, |reader| reader.catalog(None, false))
+        self.recovery_points(None)
+    }
+
+    pub(crate) fn recovery_points(&self, only: Option<&str>) -> Result<Vec<RecoveryPoint>, String> {
+        self.with_reader(false, |reader| reader.catalog(only, false))
     }
 
     pub fn retained_image(&self, value: &str) -> Result<ImageRecord, String> {
@@ -282,12 +301,7 @@ impl crate::reader::Reader<'_> {
         for archive in self.archives.keys() {
             // Borg may leave committed checkpoint archives after an interrupted
             // create. They are not complete service recovery points.
-            if archive.ends_with(".checkpoint")
-                || archive
-                    .rsplit_once(".checkpoint.")
-                    .is_some_and(|(_, tail)| {
-                        !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit())
-                    })
+            if checkpoint(archive)
                 || !archive.contains("--prod--")
                 || candidate
                     .as_ref()
@@ -528,16 +542,41 @@ impl BorgClient {
         check_image_files(directory, &record)?;
         Ok(record)
     }
+    pub(crate) fn restore_source(&self, archive: &str) -> Result<RestoreSource, String> {
+        if !safe_name(archive) || checkpoint(archive) {
+            return Err("invalid recovery archive".into());
+        }
+        self.with_reader(false, |reader| {
+            let (inspection, instance) = reader.restore_inspection(archive)?;
+            let manifest: Manifest =
+                serde_json::from_str(&inspection.metadata).map_err(|e| e.to_string())?;
+            validate_manifest(&manifest, archive)?;
+            crate::reader::Reader::validate_inspection(inspection, &manifest)?;
+            let image_id = reader
+                .archives
+                .get(&manifest.recovery_metadata.image_archive)
+                .cloned();
+            Ok(RestoreSource {
+                repository_id: reader.id.clone(),
+                archive_id: reader.archives[archive].clone(),
+                image_id: image_id.clone(),
+                point: RecoveryPoint {
+                    archive: archive.to_owned(),
+                    manifest,
+                    image_retained: image_id.is_some(),
+                },
+                instance: serde_json::from_str(&instance)
+                    .map_err(|e| format!("invalid structured recovery configuration: {e}"))?,
+            })
+        })
+    }
+
     pub fn recovery_instance(&self, point: &RecoveryPoint) -> Result<serde_json::Value, String> {
-        validate_manifest(&point.manifest, &point.archive)?;
-        self.verify_archive(&point.archive, &point.manifest)?;
-        let target = self.target(&point.archive)?;
-        let bytes = self.run(
-            &["extract", "--stdout", &target, "config/instance.json"],
-            None,
-        )?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| format!("invalid structured recovery configuration: {e}"))
+        let source = self.restore_source(&point.archive)?;
+        if source.point.manifest != point.manifest {
+            return Err("archived manifest differs from the recovery point".into());
+        }
+        Ok(source.instance)
     }
     pub fn extract_recovery(&self, point: &RecoveryPoint, directory: &Path) -> Result<(), String> {
         self.verify_recovery_image(&point.manifest)?;

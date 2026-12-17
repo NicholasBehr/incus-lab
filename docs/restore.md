@@ -1,14 +1,22 @@
 # Recover a service
 
-`deploy-guest recover` handles local ZFS recovery and off-host Borg archives,
+Restore moved from `deploy-guest recover` to `backup-guests restore`.
+Use `deploy-guest` to import images, create services, rotate roots or remove
+live services. Restore reads the pinned service declaration using the same
+`/etc/deploy-guest.json` checkout and fetch account as deployment.
+
+`backup-guests restore` handles local ZFS recovery and off-host Borg archives,
 including reconstruction after deleting the instance, its volumes or its host.
-`recover prod --list` prints a unified newest-first overview; `recover prod NAME`
+`restore prod --list` prints a unified newest-first overview; `restore prod NAME`
 opens the picker. A local `pre-upgrade-*` or `pre-rollback-*` point requires its
 complete canonical volume set and retained image. Detached or incomplete local
 points remain visible for inspection. Borg points use separate operator recovery
 credentials. Explicit point selection never substitutes a different recovery point.
 
-Run `deploy-guest recover prod` as the operator on the Incus host. The picker
+For disposable guests, `backup-guests restore test NAME POINT` accepts local
+lifecycle snapshots only. It never opens a Borg repository.
+
+Run `backup-guests restore prod` as the operator on the Incus host. The picker
 combines retained local ZFS points and authenticated Borg metadata, including
 deleted services and backups from another host, newest first. Select
 the source host carefully when the same service name occurs more than once.
@@ -22,17 +30,25 @@ the unattended runner's append-only credentials. Configure Borg's normal
 Keep passphrases and private keys out of command arguments, shell history and
 recorded terminals. Preserve these environment variables when invoking sudo;
 credential file paths must be readable by root. Borg and SSH are bundled with
-`deploy-guest`.
+`backup-guests`.
 
 ```sh
-sudo --preserve-env=BORG_REPO,BORG_PASSCOMMAND,BORG_RSH deploy-guest recover prod
+sudo --preserve-env=BORG_REPO,BORG_PASSCOMMAND,BORG_RSH backup-guests restore prod
 ```
+
+An explicit Borg archive selection reads the requested archive directly,
+validates its full layout and checks service identity. The approved plan binds
+the repository, data archive and retained image IDs. A fresh read under the
+lifecycle lock checks them again before restore. The command closes the planning
+worker before approval and uses a new credential context for apply. After
+the mandatory post-restore backup restarts the guest, the CLI checks the
+application health commands again before returning success.
 
 For a repeatable selection or inspection without mutation:
 
 ```sh
 sudo --preserve-env=BORG_REPO,BORG_PASSCOMMAND,BORG_RSH \
-  deploy-guest recover prod SERVICE ARCHIVE --plan
+  backup-guests restore prod SERVICE ARCHIVE --plan
 ```
 
 `backup-guests history --json` prints Borg recovery points as JSON. Catalog discovery

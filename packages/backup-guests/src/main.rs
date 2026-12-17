@@ -1073,8 +1073,45 @@ fn configured_repository() -> Result<(), String> {
     BorgClient::new(&borg_repository()?)?.preflight()
 }
 
+const HELP: &str = "backup-guests manages recovery points and restores services.
+
+  run [NAME] [--plan | --yes [--wait]]
+  history [NAME] [--verify] [--json]
+  restore PROJECT [NAME [POINT]] [--list | --plan] [--yes-data-loss] [--replacement-image FINGERPRINT]
+  prune [NAME] [--plan | --yes]
+  remove NAME [--yes-data-loss]
+  verify
+  compact
+  recovery-export
+  abandon-capture NAME POINT
+  resolve-lifecycle ID
+  with-lock [--wait] [--require-backup NAME UNIX_NANOSECONDS | --backup-stopped NAME] -- COMMAND [ARGS...]
+
+Only restore takes PROJECT. Use prod for ZFS or Borg, test for local ZFS only.
+Remove deletes backup history. Use deploy-guest remove to retire a live service.";
+
 fn main() {
     let mut args: Vec<_> = std::env::args().collect();
+    if args[1..] == ["--help"] {
+        println!("{HELP}");
+        return;
+    }
+    if args[1..] == ["restore", "--help"] {
+        println!("{}", backup_guests::lifecycle::restore::HELP);
+        return;
+    }
+    // Restore uses operator-provided recovery credentials only. Dispatch
+    // before loading the unattended backup environment.
+    if matches!(
+        args.get(1).map(String::as_str),
+        Some("restore" | "--restore-worker" | "--local-restore-worker")
+    ) {
+        if let Err(error) = backup_guests::lifecycle::restore::run(&args[1..]) {
+            eprintln!("backup-guests: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.get(1).is_some_and(|s| s == "remove") {
         let result = if args.len() == 3 || (args.len() == 4 && args[3] == "--yes-data-loss") {
             remove_history(&args[2], args.len() == 4)
@@ -1299,7 +1336,7 @@ fn main() {
         }
         return;
     }
-    eprintln!("usage: backup-guests <run [NAME] [--plan|--yes [--wait]] | history [NAME] [--verify] [--json] | prune [NAME] [--plan|--yes] | remove NAME [--yes-data-loss] | verify | compact | recovery-export | abandon-capture NAME POINT | resolve-lifecycle ID | with-lock [--wait] [--require-backup NAME UNIX_NANOSECONDS | --backup-stopped NAME] -- COMMAND [ARGS...]>");
+    eprintln!("{HELP}");
     std::process::exit(2);
 }
 

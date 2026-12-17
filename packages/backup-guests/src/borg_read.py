@@ -14,12 +14,13 @@ from borg_manifest import lookup
 
 
 def inspect_archive(archive, filename, layout, verify):
-    if filename not in ("manifest.json", "image.json"):
+    if filename not in ("manifest.json", "image.json", "restore"):
         raise CommandError("Invalid metadata request")
-    metadata = None
+    wanted = ("manifest.json", "config/instance.json") if filename == "restore" else (filename,)
+    metadata = {}
 
     def selected(item):
-        return layout or verify or item.path == filename
+        return layout or verify or item.path in wanted
 
     for item in archive.iter_items(selected, preload=verify):
         if layout:
@@ -27,10 +28,10 @@ def inspect_archive(archive, filename, layout, verify):
             print(json.dumps(dict(path=remove_surrogates(item.path),
                                   type=stat.filemode(item.mode)[0],
                                   source=remove_surrogates(item.get("source", "")))))
-        if item.path == filename:
-            if metadata is not None or not stat.S_ISREG(item.mode) or item.get("source"):
+        if item.path in wanted:
+            if item.path in metadata or not stat.S_ISREG(item.mode) or item.get("source"):
                 raise CommandError("Invalid archive metadata file")
-            if filename == "manifest.json":
+            if item.path == "manifest.json":
                 hint = lookup(archive)
                 if hint is not None and [chunk.id for chunk in item.chunks] != [hint]:
                     raise CommandError("Manifest reference disagrees with archived file")
@@ -39,12 +40,12 @@ def inspect_archive(archive, filename, layout, verify):
                 archive.repository.preload([chunk.id for chunk in item.chunks])
             with io.TextIOWrapper(io.BytesIO()) as output, redirect_stdout(output):
                 archive.extract_item(item, stdout=True)
-                metadata = output.buffer.getvalue().decode("utf-8")
+                metadata[item.path] = output.buffer.getvalue().decode("utf-8")
         elif verify:
             archive.extract_item(item, dry_run=True)
-    if metadata is None:
+    if len(metadata) != len(wanted):
         raise CommandError("Missing archive metadata file")
-    return metadata
+    return json.dumps([metadata[path] for path in wanted]) if filename == "restore" else metadata[filename]
 
 
 class Batch:

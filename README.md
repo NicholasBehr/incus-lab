@@ -18,6 +18,13 @@ Agents use credentials restricted to `test`.
 
 ## Command reference
 
+| CLI | Runs on | Responsibility |
+| --- | --- | --- |
+| `deploy-guest` | Host | Import build images and create, rotate or retire live services. |
+| `backup-guests` | Host | Capture, inspect, verify and expire recovery points. Restore a service from local ZFS or Borg. Coordinate lifecycle locks and interrupted operations. |
+| `enroll-service` | Host or guest | Enroll and check the credentials declared for that machine. |
+| `guest-state` | Guest | Validate guest identity and persistence, initialize new volumes during provisioning and prepare the hostname. |
+
 Run `deploy-guest` and `backup-guests` as root on the Incus host. Run guest
 `enroll-service` commands as root in the instance's Incus UI terminal. Host
 credentials, including Borg enrollment, use `sudo enroll-service` in the host's
@@ -26,17 +33,18 @@ shows which are available.
 
 ### deploy-guest
 
+Manage the live service and its root image. Use `deploy-guest remove` to
+retire a service while preserving its off-host recovery points. Use
+`backup-guests remove` to delete backup history while leaving the live service alone.
+
 | Command | Purpose |
 | --- | --- |
 | `import PROJECT RUN_ID` | Verify a successful main build, import its image, and print its local alias. |
 | `create PROJECT NAME IMAGE` | Provision an instance and its declared persistence, initialize volume markers, and check health. |
 | `remove PROJECT NAME` | Show owned local resources and ask yes/no; production removal gracefully stops the guest, verifies a final off-host backup and its exact build image, then removes the guest, owned volumes and identified local history. `--yes-data-loss` explicitly approves noninteractive deletion. |
 | `rotate PROJECT NAME IMAGE` | Replace the root; display resource/storage changes and capacity, and ask yes/no when changes apply. `--yes-resources` explicitly approves noninteractive changes. |
-| `recover PROJECT [NAME [POINT]]` | Select local ZFS or Borg recovery, including reconstruction after deletion; inspect changes and confirm yes/no. `--list` prints the combined overview; `--plan` inspects a specific point; `--yes-data-loss` explicitly approves noninteractive recovery. `--replacement-image FINGERPRINT` supports a compatible image for Borg recovery. |
 
 `PROJECT` is `prod` or `test`; `IMAGE` is a local alias or full fingerprint.
-`POINT` is a local recovery snapshot name or Borg archive name. The recovery
-procedure explains image compatibility and data-loss handling; it does not silently adopt a new root.
 
 ### enroll-service
 
@@ -70,15 +78,17 @@ routes; the module owns the shared startup units.
 
 ### backup-guests
 
-All service operations in `backup-guests` target **production (`prod`) only**.
-There is no project argument. The host's configured append-only credentials are
-used automatically unless an explicit Borg environment is supplied. Recovery
-export and full-access compaction retain their separate credential boundaries.
-`deploy-guest` still takes `PROJECT` because it also manages disposable `test` guests.
+Manage recovery points, verify backups and restore services. Capture and
+repository maintenance target production. Only `restore` takes an explicit
+`PROJECT`. Use `prod` for local ZFS or Borg recovery and `test` for local
+recovery of disposable guests. `POINT` is a local snapshot or Borg archive name.
+Borg restore requires operator-supplied recovery credentials. The unattended
+runner's append-only credentials are never loaded for restore.
 
 | Command | Purpose |
 | --- | --- |
 | `run [NAME]` | Preview discovered services, volumes, pool capacity, contract violations and pending captures; ask yes/no, then back up all production services or one named service. `--plan` inspects without running; `--yes` approves unattended execution. |
+| `restore PROJECT [NAME [POINT]]` | Select local ZFS or Borg recovery, including reconstruction after deletion; inspect changes and confirm yes/no. `--list` prints the combined overview; `--plan` inspects a specific point; `--yes-data-loss` explicitly approves noninteractive recovery. `--replacement-image FINGERPRINT` supports a compatible image for Borg recovery. |
 | `history [NAME]` | List historical Borg recovery points, including removed services and source hosts, and check manifests and image references. `--verify` checks actual archived data and referenced images; `--json` provides structured output. Plain listing does not claim data verification. |
 | `prune [NAME]` | Preview Borg retention and matching managed local snapshot cleanup, then ask yes/no. `--plan` inspects without deletion; `--yes` approves unattended maintenance. Selection is this host's history, including removed services. |
 | `remove NAME` | Preview and confirm removal of this host's service history and images no remaining recovery point references. `--yes-data-loss` approves noninteractive deletion. Later compaction reclaims storage; guest data and future backups remain enabled. |
@@ -88,7 +98,7 @@ export and full-access compaction retain their separate credential boundaries.
 `run` and `prune` require a terminal unless `--plan` or `--yes` is supplied.
 Their systemd units explicitly use `--yes`; the targeted template runs
 `run NAME --yes`. For local ZFS and Borg recovery together, use
-`deploy-guest recover prod --list` or its interactive picker.
+`backup-guests restore prod --list` or its interactive picker.
 
 Advanced maintenance and interruption recovery:
 

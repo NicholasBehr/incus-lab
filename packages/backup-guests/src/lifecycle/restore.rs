@@ -1,11 +1,14 @@
 use super::*;
-use backup_guests::archive::BorgClient;
-use backup_guests::recovery::{ImageRecord, PrivateDirectory, RecoveryPoint};
+use crate::archive::BorgClient;
+use crate::recovery::{ImageRecord, PrivateDirectory, RecoveryPoint};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Plan {
+    repository_id: String,
+    archive_id: String,
+    image_id: Option<String>,
     point: RecoveryPoint,
     target_image: String,
     image: ImageRecord,
@@ -17,7 +20,7 @@ struct Plan {
     pools: BTreeMap<String, Value>,
     retained_name: String,
 }
-fn borg() -> Result<BorgClient> {
+fn borg(multiple_operations: bool) -> Result<BorgClient> {
     let repository = match (std::env::var_os("BORG_REPO"), std::env::var_os("BORG_REPO_FILE")) {
         (Some(value), None) => value.into_string().map_err(|_| "invalid BORG_REPO")?,
         (None, Some(path)) => {
@@ -27,20 +30,12 @@ fn borg() -> Result<BorgClient> {
         },
         _ => return Err("provide separate recovery credentials using BORG_REPO (or BORG_REPO_FILE), BORG_PASSCOMMAND and BORG_RSH; see docs/restore.md".into()),
     };
-    Ok(BorgClient::new(&repository)?)
-}
-fn config() -> Result<Config> {
-    let config: Config = serde_json::from_slice(&fs::read("/etc/deploy-guest.json")?)?;
-    require(
-        config.checkout.is_absolute()
-            && config.repository.split('/').count() == 2
-            && config
-                .repository
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"/_.-".contains(&b)),
-        "invalid deployment configuration",
-    )?;
-    Ok(config)
+    let client = BorgClient::new(&repository)?;
+    Ok(if multiple_operations {
+        client.reuse_ssh()?
+    } else {
+        client
+    })
 }
 fn choose<T>(items: &[T], describe: impl Fn(&T) -> String, prompt: &str) -> Result<usize> {
     require(!items.is_empty(), "no matching recovery points")?;
@@ -59,8 +54,7 @@ fn choose<T>(items: &[T], describe: impl Fn(&T) -> String, prompt: &str) -> Resu
     require(index > 0 && index <= items.len(), "invalid selection")?;
     Ok(index - 1)
 }
-fn inventory(name: &str) -> Result<Option<Value>> {
-    let values = query("prod", "instances?recursion=1")?;
+fn inventory(values: &Value, name: &str) -> Result<Option<Value>> {
     let matches: Vec<_> = values
         .as_array()
         .ok_or("invalid instance inventory")?
@@ -164,61 +158,6 @@ fn ensure_safe_instance(instance: &Value, name: &str, kind: &str, spec: &Spec) -
     }
     validate_devices(instance, name, spec)
 }
-pub(super) fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()> {
-    let devices = instance["expanded_devices"]
-        .as_object()
-        .ok_or("missing device layout")?;
-    let mut nic = 0;
-    for (key, d) in devices {
-        match d["type"].as_str() {
-            Some("nic") => {
-                require(
-                    d["network"].as_str().is_some_and(super::name) && d["nictype"].is_null(),
-                    "restore requires a managed network",
-                )?;
-                nic += 1;
-            }
-            Some("disk") if d["path"] == "/" => {
-                require(key == "root" && d["pool"] == "fast", "invalid root device")?
-            }
-            Some("disk") if d["path"] == "/persist" || d["path"] == "/persist-data" => {
-                require(
-                    spec.volumes().iter().any(|(role, _)| *role == key)
-                        && d["path"] == format!("/{key}")
-                        && d["source"] == format!("{name}-{key}")
-                        && (d["pool"] == "fast" || key == "persist-data" && d["pool"] == "bulk")
-                        && d["dependent"].as_str().unwrap_or("false") == "false"
-                        && d["io.cache"] != "unsafe"
-                        && d["source.snapshot"].is_null()
-                        && d["shift"].is_null(),
-                    "invalid persistent device",
-                )?;
-                if spec.instance_type == "virtual-machine" {
-                    require(
-                        d["io.bus"] == "virtiofs",
-                        "VM restore requires explicit VirtioFS",
-                    )?;
-                }
-            }
-            _ => {
-                return Err(
-                    "external or unsupported devices require the reviewed manual restore procedure"
-                        .into(),
-                )
-            }
-        }
-    }
-    require(
-        nic == 1
-            && devices.len() == 2 + spec.volumes().len()
-            && devices.contains_key("root")
-            && spec
-                .volumes()
-                .iter()
-                .all(|(role, _)| devices.contains_key(*role)),
-        "missing canonical restore devices",
-    )
-}
 fn volume_metadata(pool: &str, name: &str) -> Result<Option<Value>> {
     let volumes = query(
         "prod",
@@ -256,10 +195,17 @@ fn validate_volume(value: &Value, owner: Option<&str>) -> Result<()> {
 fn build_plan(
     config: &Config,
     client: &BorgClient,
-    point: RecoveryPoint,
+    source: crate::recovery::RestoreSource,
     replacement: Option<&str>,
     retained_name: String,
 ) -> Result<Plan> {
+    let crate::recovery::RestoreSource {
+        repository_id,
+        archive_id,
+        image_id,
+        point,
+        instance: archived,
+    } = source;
     let manifest = &point.manifest;
     require(
         manifest.project == "prod" && name(&manifest.instance),
@@ -271,7 +217,6 @@ fn build_plan(
         .configuration_revision
         .as_deref()
         .ok_or("backup has no source revision")?;
-    let archived = client.recovery_instance(&point)?;
     require(
         archived["config"]["volatile.base_image"] == original
             && archived["config"]["user.service.revision"] == revision,
@@ -315,12 +260,13 @@ fn build_plan(
         revision,
         &spec.instance_type,
     )?;
-    let current = inventory(&manifest.instance)?;
+    let instances = query("prod", "instances?recursion=1")?;
+    let current = inventory(&instances, &manifest.instance)?;
     if let Some(current) = &current {
         ensure_safe_instance(current, &manifest.instance, kind, &spec)?;
     }
     require(
-        inventory(&retained_name)?.is_none(),
+        inventory(&instances, &retained_name)?.is_none(),
         "retained instance name already exists",
     )?;
     let profile = query("prod", &format!("profiles/{}", spec.profile))?;
@@ -449,6 +395,9 @@ fn build_plan(
     }
     let target_image = target.to_owned();
     Ok(Plan {
+        repository_id,
+        archive_id,
+        image_id,
         point,
         target_image,
         image,
@@ -618,6 +567,21 @@ fn retain_current(plan: &Plan) -> Result<()> {
     let name = &plan.point.manifest.instance;
     if let Some(current) = &plan.current {
         if current["status"] == "Running" {
+            // The pre-restore backup has just restarted this VM. An ACPI
+            // power event sent during early boot can be lost. Wait for the
+            // agent to report guest processes before requesting shutdown.
+            // A broken guest may never start its agent, so still attempt a
+            // graceful stop after a bounded wait. Never force a power-off.
+            if plan.spec.instance_type == "virtual-machine" {
+                for _ in 0..30 {
+                    if query("prod", &format!("instances/{name}/state"))
+                        .is_ok_and(|state| state["processes"].as_i64().is_some_and(|n| n > 0))
+                    {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
             execute(incus("prod").args(["stop", name, "--timeout", "120"]))?;
         }
         require(
@@ -708,11 +672,7 @@ fn dataset(pool: &Value, project: &str, source: &str) -> Result<String> {
     )?;
     Ok(format!("{base}/custom/{project}_{source}"))
 }
-fn copy_volume(
-    plan: &Plan,
-    stage: &Path,
-    v: &backup_guests::archive::ManifestVolume,
-) -> Result<()> {
+fn copy_volume(plan: &Plan, stage: &Path, v: &crate::archive::ManifestVolume) -> Result<()> {
     let name = &plan.point.manifest.instance;
     require(
         query("prod", &format!("instances/{name}"))?["status"] == "Stopped",
@@ -934,42 +894,23 @@ fn changed_fields(path: &str, before: &Value, after: &Value, output: &mut Vec<St
     }
 }
 fn worker(path: &Path) -> Result<()> {
-    let parent = fs::read_link(format!("/proc/{}/exe", unsafe { libc::getppid() }))?;
-    require(
-        parent
-            .file_name()
-            .is_some_and(|n| n == "backup-guests" || n == ".backup-guests-wrapped"),
-        "restore worker requires the backup lifecycle supervisor",
-    )?;
+    require_supervisor()?;
     let metadata = fs::symlink_metadata(path)?;
     require(
         metadata.is_file() && metadata.uid() == 0 && metadata.permissions().mode() & 0o077 == 0,
         "restore plan must be a private root-owned file",
     )?;
     let plan: Plan = serde_json::from_slice(&fs::read(path)?)?;
-    let client = borg()?;
+    let client = borg(true)?;
+    let replacement = (plan.point.manifest.recovery_metadata.root_image != plan.target_image)
+        .then_some(plan.target_image.as_str());
     let latest = build_plan(
         &config()?,
         &client,
-        plan.point.clone(),
-        Some(&plan.target_image),
+        client.restore_source(&plan.point.archive)?,
+        replacement,
         plan.retained_name.clone(),
-    );
-    // When the original image is absent locally it must still be resolved from
-    // its archive, rather than treated as a user-supplied replacement.
-    let latest = if latest.is_err()
-        && plan.point.manifest.recovery_metadata.root_image == plan.target_image
-    {
-        build_plan(
-            &config()?,
-            &client,
-            plan.point.clone(),
-            None,
-            plan.retained_name.clone(),
-        )?
-    } else {
-        latest?
-    };
+    )?;
     if plan != latest {
         let mut paths = Vec::new();
         changed_fields(
@@ -1007,6 +948,7 @@ fn worker(path: &Path) -> Result<()> {
         )?;
     }
     import_image(&plan, &client)?;
+    drop(client);
     // Record durable, credential-free recovery instructions before mutation.
     let records = Path::new("/var/lib/incus-backup/restores");
     fs::DirBuilder::new()
@@ -1118,12 +1060,12 @@ impl Point {
     }
 }
 fn local_point(value: &str) -> bool {
-    backup_guests::local::lifecycle_point(value)
+    crate::local::lifecycle_point(value)
 }
 fn local_points(project: &str, selected: Option<&str>) -> Result<Vec<Point>> {
     // This read-only maintenance inventory includes detached/retained copies;
     // only a complete set on canonical devices can be selected for local use.
-    let snapshots = backup_guests::local::snapshots(project, None)?;
+    let snapshots = crate::local::snapshots(project, None)?;
     let instances = query(project, "instances?recursion=1")?;
     let instances = instances.as_array().ok_or("invalid instance inventory")?;
     let host = fs::read_to_string("/proc/sys/kernel/hostname")?;
@@ -1192,22 +1134,74 @@ fn recover_local(
         println!("{}", op.plan.confirmation_summary()?);
         return Ok(());
     }
-    let mut args = vec!["rollback".into(), project.into(), name.into(), point.into()];
-    if yes {
-        args.push("--yes-data-loss".into());
-    }
-    super::run(args)
+    let mut lock = supervisor()?;
+    lock.arg("--wait");
+    let (source, token) =
+        prepare_root_change(&config()?, project, name, "rollback", point, yes, &mut lock)?;
+    execute(lock.arg("--").arg(std::env::current_exe()?).args([
+        "--local-restore-worker",
+        project,
+        name,
+        point,
+        &token,
+        &serde_json::to_string(&source)?,
+    ]))
 }
-pub(super) fn run(args: &[String]) -> Result<()> {
+
+fn supervisor() -> Result<Command> {
+    let mut lock = Command::new(std::env::current_exe()?);
+    lock.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", "/root")
+        .env("LC_ALL", "C")
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .arg("with-lock");
+    Ok(lock)
+}
+
+pub const HELP: &str = "backup-guests restore PROJECT [NAME [POINT]] [--list | --plan] [--yes-data-loss] [--replacement-image FINGERPRINT]
+
+Use --list to show recovery points or --plan to inspect the selected restore.
+POINT is a local recovery snapshot or an exact Borg archive name.
+Borg restore requires prod and separate recovery credentials. Test is local only.
+Restore requires confirmation unless --yes-data-loss is supplied.";
+
+pub fn run(args: &[String]) -> Result<()> {
     require(
         unsafe { libc::geteuid() } == 0,
-        "recover must run as root on the Incus host",
+        "restore must run as root on the Incus host",
     )?;
+    if args.first().is_some_and(|s| s == "--local-restore-worker") {
+        require_supervisor()?;
+        let [_, project, instance, point, token, source] = args else {
+            return Err("invalid local restore worker arguments".into());
+        };
+        require(
+            matches!(project.as_str(), "prod" | "test")
+                && name(instance)
+                && local_point(point)
+                && hex(token, &[64]),
+            "invalid local restore worker inputs",
+        )?;
+        let source: Option<BackupSource> = serde_json::from_str(source)?;
+        return apply_operation(
+            &config()?,
+            project,
+            instance,
+            "rollback",
+            point,
+            Approvals {
+                token: Some(token),
+                backup_source: source.as_ref(),
+            },
+        );
+    }
     if args.first().is_some_and(|s| s == "--restore-worker") {
         require(args.len() == 2, "invalid worker arguments")?;
         return worker(Path::new(&args[1]));
     }
-    let project = args.get(1).map(String::as_str).ok_or("usage: deploy-guest recover PROJECT [NAME [POINT]] [--list | --plan] [--yes-data-loss] [--replacement-image FINGERPRINT]")?;
+    let project = args.get(1).map(String::as_str).ok_or(HELP)?;
     require(
         matches!(project, "prod" | "test"),
         "project must be prod or test",
@@ -1241,7 +1235,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
                 replacement = Some(args[index].as_str());
             }
             value => {
-                require(!value.starts_with('-'), "unknown recover option")?;
+                require(!value.starts_with('-'), "unknown restore option")?;
                 positional.push(value);
             }
         }
@@ -1255,6 +1249,16 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         !list_only || (!plan_only && !yes && replacement.is_none() && positional.len() < 2),
         "--list accepts optional NAME only",
     )?;
+    require(
+        !(plan_only && yes),
+        "--plan and --yes-data-loss are mutually exclusive",
+    )?;
+    if project == "test" {
+        require(
+            replacement.is_none() && positional.get(1).is_none_or(|p| local_point(p)),
+            "test restore supports local ZFS recovery points only",
+        )?;
+    }
     if positional.len() == 2 && local_point(positional[1]) {
         return recover_local(
             project,
@@ -1270,25 +1274,25 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let client = if project == "prod"
         && (std::env::var_os("BORG_REPO").is_some() || std::env::var_os("BORG_REPO_FILE").is_some())
     {
-        Some(borg()?)
+        Some(borg(!list_only)?)
     } else {
         None
     };
-    let mut points = if positional.len() < 2 {
-        local_points(project, positional.first().copied())?
-    } else {
-        Vec::new()
-    };
+    if let [service, archive] = positional.as_slice() {
+        let client = client.ok_or("Borg recovery credentials required")?;
+        let source = client.restore_source(archive)?;
+        require(
+            source.point.manifest.instance == *service,
+            "recovery point belongs to another service",
+        )?;
+        return restore_archive(client, source, replacement, plan_only, yes);
+    }
+    let mut points = local_points(project, positional.first().copied())?;
     if let Some(client) = &client {
         points.extend(
             client
-                .recovery_catalog()?
+                .recovery_points(positional.first().copied())?
                 .into_iter()
-                .filter(|p| {
-                    positional
-                        .first()
-                        .is_none_or(|name| p.manifest.instance == *name)
-                })
                 .map(Point::Archive),
         );
     } else if project == "prod" {
@@ -1303,19 +1307,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         }
         return Ok(());
     }
-    let selected = if positional.len() == 2 {
-        let matching: Vec<_> = points
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.name() == positional[1])
-            .map(|(i, _)| i)
-            .collect();
-        require(
-            matching.len() == 1,
-            "recovery point not found or ambiguous for selected service",
-        )?;
-        matching[0]
-    } else {
+    let selected = {
         let services: Vec<_> = points
             .iter()
             .map(Point::service)
@@ -1354,17 +1346,34 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         Point::Archive(point) => point,
     };
     let client = client.ok_or("Borg recovery credentials required")?;
+    let source = client.restore_source(&point.archive)?;
+    require(
+        source.point == point,
+        "recovery point changed during selection",
+    )?;
+    restore_archive(client, source, replacement, plan_only, yes)
+}
+
+fn restore_archive(
+    client: BorgClient,
+    source: crate::recovery::RestoreSource,
+    replacement: Option<&str>,
+    plan_only: bool,
+    yes: bool,
+) -> Result<()> {
+    let point = &source.point;
     let retained = format!(
         "{}-r{}",
         point.manifest.instance.chars().take(30).collect::<String>(),
         stamp()?
     );
-    let plan = build_plan(&config()?, &client, point, replacement, retained)?;
+    let plan = build_plan(&config()?, &client, source, replacement, retained)?;
+    drop(client);
     show(&plan)?;
     if plan_only {
         return Ok(());
     }
-    confirm_changes("", "recover", yes)?;
+    confirm_changes("", "restore", yes)?;
     let temp = Temp::new()?;
     let path = temp.0.join("restore-plan.json");
     let mut file = fs::OpenOptions::new()
@@ -1376,13 +1385,12 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     file.sync_all()?;
     // Preserve only the explicitly supplied Borg recovery environment. Never
     // obtain the unattended host's append-only credentials on the user's behalf.
-    let mut lock = cmd("backup-guests");
+    let mut lock = supervisor()?;
     for (key, value) in std::env::vars_os() {
         if key.to_str().is_some_and(|s| s.starts_with("BORG_")) {
             lock.env(key, value);
         }
     }
-    lock.arg("with-lock");
     if plan.current.is_some() {
         let since = stamp()?.to_string();
         progress("requesting a fresh verified backup of the current service before restore");
@@ -1402,7 +1410,12 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     execute(&mut lock)?;
     progress("restored application passed health checks; requesting a fresh verified backup");
     execute(cmd("systemctl").args(["start", &format!("backup-guests-service@{}.service", plan.point.manifest.instance)]))
-        .map_err(|e| format!("restore completed, but its post-restore backup failed: {e}; inspect backup journals before retrying").into())
+        .map_err(|e| format!("restore completed, but its post-restore backup failed: {e}; inspect backup journals before retrying"))?;
+    // The mandatory backup stops and starts the guest again. Incus may
+    // report Running before the VM agent or the service is ready.
+    healthy("prod", &plan.point.manifest.instance, &plan.spec).map_err(|e| {
+        format!("restore and backup completed but the service did not become healthy: {e}").into()
+    })
 }
 
 #[cfg(test)]

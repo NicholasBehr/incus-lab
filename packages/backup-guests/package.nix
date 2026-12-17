@@ -6,6 +6,12 @@
   openssh,
   makeWrapper,
   coreutils,
+  git,
+  nix,
+  incus,
+  systemd,
+  util-linux,
+  zfs,
   python3,
   writeShellScript,
   writeTextDir,
@@ -61,6 +67,12 @@ serviceRustPlatform.buildRustPackage {
         borgbackup
         openssh
         coreutils
+        git
+        nix
+        incus
+        systemd
+        util-linux
+        zfs
       ]
     }
   '';
