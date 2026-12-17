@@ -15,7 +15,8 @@
     wait-online.anyInterface = true;
     networks."10-uplink" = {
       matchConfig.Type = "ether";
-      matchConfig.Kind = "!bridge !veth !tun !tap !dummy";
+      # One leading ! negates the whole list. Incus owns both ends of each veth.
+      matchConfig.Kind = "!bridge veth tun tap dummy";
       networkConfig.DHCP = "yes";
       linkConfig.RequiredForOnline = "routable";
       # Either family is sufficient; a missing IPv6 uplink must not delay boot.
