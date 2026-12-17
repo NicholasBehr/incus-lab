@@ -43,5 +43,7 @@ assert builtins.all (vhost: builtins.all (listener: listener.addr == "127.0.0.1"
 );
 assert c.services.nextcloud.extraApps ? eurooffice;
 assert c.services.nextcloud.nginx.enableFastcgiRequestBuffering;
+assert c.services.nextcloud.settings.maintenance_window_start == 2;
+assert c.services.nextcloud.phpOptions."opcache.interned_strings_buffer" == "32";
 assert c.services.nextcloud.settings.trusted_proxies == [ "127.0.0.1" ];
 true
