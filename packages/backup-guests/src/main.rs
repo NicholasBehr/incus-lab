@@ -509,7 +509,6 @@ fn run_backup_locked(
     let mut failures = Vec::new();
     let repository = borg_repository()?;
     let borg = BorgClient::new(&repository)?.reuse_ssh()?;
-    timed("checking Borg repository access", || borg.preflight())?;
     let host = host_name()?;
     let host = host.as_str();
     let runtime = Path::new("/run/incus-backup");
@@ -524,6 +523,9 @@ fn run_backup_locked(
         .into_iter()
         .filter(|journal| only.is_none_or(|name| journal.instance == name))
         .collect();
+    if !pending.is_empty() {
+        timed("checking Borg repository access", || borg.preflight())?;
+    }
     let mut counts = BTreeMap::new();
     for journal in &pending {
         *counts.entry(journal.instance.clone()).or_insert(0) += 1;
@@ -561,7 +563,14 @@ fn run_backup_locked(
     // Only the consumer owns Borg, stages mounts and cleans up snapshots.
     std::thread::scope(|scope| {
         let (send, receive) = std::sync::mpsc::sync_channel(0);
-        let producer = scope.spawn(move || {
+        let needs_preflight = replayed.is_empty();
+        let first_image = plan
+            .instances
+            .iter()
+            .find(|p| p.violations.is_empty())
+            .and_then(|p| p.identity.get("volatile.base_image"))
+            .cloned();
+        let capture = move || {
             let mut capture_errors = Vec::new();
             for instance in &plan.instances {
                 if replayed.contains(&instance.name) {
@@ -621,14 +630,38 @@ fn run_backup_locked(
                 }
             }
             capture_errors
-        });
+        };
+        let mut producer = None;
+        if needs_preflight {
+            let result = timed("checking Borg repository access and planned image", || {
+                borg.preflight_capture(first_image.as_deref(), &mut verified, || {
+                    producer = Some(scope.spawn(capture));
+                })
+            });
+            if let Err(error) = result {
+                if producer.is_none() {
+                    return Err(error);
+                }
+                // Access was confirmed. Retry the speculative image read
+                // against the staged manifest before attempting an upload.
+                eprintln!("image preverification failed, will recheck at upload: {error}");
+            }
+        } else {
+            producer = Some(scope.spawn(capture));
+        }
         for captured in receive {
             if let Err(error) = archive_one(&mut verified, store, &borg, &captured, host) {
                 failures.push(format!("{}: {error}", captured.instance));
             }
         }
-        failures.extend(producer.join().expect("capture thread panicked"));
-    });
+        failures.extend(
+            producer
+                .expect("preflight started capture")
+                .join()
+                .expect("capture thread panicked"),
+        );
+        Ok::<(), String>(())
+    })?;
     if failures.is_empty() {
         Ok(())
     } else {

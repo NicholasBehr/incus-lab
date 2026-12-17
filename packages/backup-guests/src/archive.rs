@@ -99,7 +99,7 @@ pub(crate) struct RepositoryList {
 }
 
 #[derive(Deserialize)]
-struct ArchiveEntry {
+pub(crate) struct ArchiveEntry {
     name: String,
     id: String,
 }
@@ -124,24 +124,39 @@ pub(crate) struct Item {
 }
 
 impl RepositoryList {
-    pub(crate) fn validate(self) -> Result<(String, BTreeMap<String, String>), String> {
+    pub(crate) fn validate(mut self) -> Result<(String, BTreeMap<String, String>), String> {
+        let mut archives = BTreeMap::new();
+        Self::extend(&mut archives, std::mem::take(&mut self.archives))?;
+        Ok((self.validate_header()?, archives))
+    }
+
+    pub(crate) fn validate_header(self) -> Result<String, String> {
+        if !self.archives.is_empty() {
+            return Err("unexpected archives in inventory header".into());
+        }
         if !self.encryption.mode.starts_with("repokey")
             && !self.encryption.mode.starts_with("keyfile")
         {
             return Err("unencrypted Borg repository rejected".into());
         }
-        let mut archives = BTreeMap::new();
-        for entry in self.archives {
+        if !crate::recovery::fingerprint(&self.repository.id) {
+            return Err("invalid Borg repository ID".into());
+        }
+        Ok(self.repository.id)
+    }
+
+    pub(crate) fn extend(
+        archives: &mut BTreeMap<String, String>,
+        entries: Vec<ArchiveEntry>,
+    ) -> Result<(), String> {
+        for entry in entries {
             if !crate::recovery::fingerprint(&entry.id)
                 || archives.insert(entry.name, entry.id).is_some()
             {
                 return Err("invalid or duplicate Borg archive identity".into());
             }
         }
-        if !crate::recovery::fingerprint(&self.repository.id) {
-            return Err("invalid Borg repository ID".into());
-        }
-        Ok((self.repository.id, archives))
+        Ok(())
     }
 }
 
@@ -269,7 +284,8 @@ impl BorgClient {
     /// Never share a socket with a different credential or a later invocation.
     pub fn reuse_ssh(mut self) -> Result<Self, String> {
         if let Ok(ssh) = std::env::var("BORG_RSH") {
-            if self.repository.starts_with("ssh://")
+            if option_env!("BORG_WORKER").is_some()
+                && self.repository.starts_with("ssh://")
                 && ssh
                     .split_whitespace()
                     .next()
@@ -294,7 +310,10 @@ impl BorgClient {
     /// Synthetic tests can supply an isolated Borg base directory and passphrase.
     /// Production credentials should instead come from the systemd environment.
     pub fn with_environment(mut self, name: &str, value: &str) -> Self {
-        self.worker = None;
+        if self.worker.take().is_some() {
+            self.environment.remove("BORG_RSH");
+            self.ssh_directory = None;
+        }
         self.environment.insert(name.into(), value.into());
         self
     }
@@ -793,8 +812,16 @@ impl BorgClient {
             })?;
         if !exists {
             let target = format!("{}::{archive}", self.repository);
-            let mut arguments = vec![
-                "create",
+            let mut arguments = vec!["create"];
+            if option_env!("BORG_CREATE_HELPER").is_some() {
+                arguments.extend([
+                    "--expect-image",
+                    &image.repository,
+                    &image.name,
+                    &image.archive,
+                ]);
+            }
+            arguments.extend([
                 "--numeric-ids",
                 "--compression",
                 "zstd,3",
@@ -802,7 +829,7 @@ impl BorgClient {
                 "manifest.json",
                 "config",
                 "volumes/persist",
-            ];
+            ]);
             if journal.snapshots.len() == 2 {
                 arguments.push("volumes/persist-data");
             }
@@ -818,7 +845,7 @@ impl BorgClient {
                 reader.check_archive(&archive, &manifest, true)
             })
         })?;
-        verified.0.insert(image);
+        verified.0.insert(image.name.clone(), image);
         let mut archived = journal.clone();
         archived.phase = Phase::Archived;
         store.advance(&archived)?;

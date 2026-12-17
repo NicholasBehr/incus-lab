@@ -69,6 +69,18 @@ def main():
         assert answered, output
         return code, output.decode(errors='replace')
 
+    # Run alone in the marked VM. A socket directory disappearing does
+    # not imply an OpenSSH master has released its authenticated transport.
+    def no_ssh_sessions():
+        assert not run('ss', '-tnH', 'state', 'established', 'dst', '10.78.0.3:22').strip()
+
+    no_ssh_sessions()
+    command('prune', '--plan')
+    no_ssh_sessions()
+    run(backup, 'prune', '--plan', env=dict(os.environ, BORG_REPO=repository + '-absent'), good=False)
+    no_ssh_sessions()
+    print('PASS: success and repository failure both close the SSH transport', flush=True)
+
     before = inventory()
     plan = json.loads(command('run', 'hostlab-app', '--plan'))
     assert [i['name'] for i in plan['instances']] == ['hostlab-app']

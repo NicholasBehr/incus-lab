@@ -210,6 +210,25 @@ impl BorgClient {
         self.with_reader(false, |reader| {
             let points = reader.catalog(only, !verify)?;
             let mut images = BTreeMap::new();
+            if !verify {
+                let roots: Vec<_> = points
+                    .iter()
+                    .filter(|p| p.image_retained)
+                    .map(|p| &p.manifest.recovery_metadata.root_image)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                for group in roots.chunks(crate::reader::MANIFEST_BATCH) {
+                    let names = group
+                        .iter()
+                        .map(|root| image_archive(root))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    reader.prefetch_images(&names)?;
+                    for &root in group {
+                        images.insert(root.clone(), reader.image(root, false));
+                    }
+                }
+            }
             let mut results = Vec::new();
             for point in points {
                 let m = &point.manifest;
@@ -234,13 +253,13 @@ impl BorgClient {
 }
 
 #[derive(Default)]
-pub struct VerifiedImages(pub(crate) BTreeSet<ImageIdentity>);
+pub struct VerifiedImages(pub(crate) BTreeMap<String, ImageIdentity>);
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ImageIdentity {
-    repository: String,
-    name: String,
-    archive: String,
+    pub(crate) repository: String,
+    pub(crate) name: String,
+    pub(crate) archive: String,
 }
 
 impl crate::reader::Reader<'_> {
@@ -344,6 +363,37 @@ impl BorgClient {
             reader.image(&metadata.root_image, true).map(|_| ())
         })
     }
+    /// Start capture only after validating the encrypted inventory. Use the
+    /// same read phase for speculative image verification while Incus works.
+    /// The staged manifest selects the image and create rechecks it under lock.
+    pub fn preflight_capture(
+        &self,
+        value: Option<&str>,
+        verified: &mut VerifiedImages,
+        start: impl FnOnce(),
+    ) -> Result<(), String> {
+        let Some(value) =
+            value.filter(|v| fingerprint(v) && option_env!("BORG_CREATE_HELPER").is_some())
+        else {
+            self.preflight()?;
+            start();
+            return Ok(());
+        };
+        let name = image_archive(value)?;
+        let identity = self.with_reader(false, |reader| {
+            start();
+            if !reader.archives.contains_key(&name) {
+                return Ok(None);
+            }
+            crate::timed("verifying planned root image", || reader.image(value, true))?;
+            reader.image_identity(&name).map(Some)
+        })?;
+        if let Some(identity) = identity {
+            verified.0.insert(name, identity);
+        }
+        Ok(())
+    }
+
     /// Only reuse a readback made in this run and under the same authenticated
     /// Borg manifest entry. Check the binding again after committing the data.
     pub(crate) fn prepare_image(
@@ -357,12 +407,21 @@ impl BorgClient {
             return Err("invalid image project".into());
         }
         let reference = image_archive(value)?;
+        if option_env!("BORG_CREATE_HELPER").is_some() {
+            if let Some(identity) = verified.0.get(&reference) {
+                // The native create transaction checks both the image
+                // identity and whether a previous upload already committed.
+                return Ok((identity.clone(), false));
+            }
+        }
         if let Some(found) = self.with_reader(false, |reader| {
             if !reader.archives.contains_key(&reference) {
                 return Ok(None);
             }
             let identity = reader.image_identity(&reference)?;
-            if !verified.0.contains(&identity) || option_env!("BORG_READ_HELPER").is_none() {
+            if verified.0.get(&reference) != Some(&identity)
+                || option_env!("BORG_READ_HELPER").is_none()
+            {
                 crate::timed("verifying retained root image archive", || {
                     reader.image(value, true)
                 })?;

@@ -254,7 +254,18 @@ fn encrypted_archive_restores_only_declared_volumes_and_replays_after_commit() {
     let error = client
         .archive_in_run(&changed, &pending, "testhost", &stage, &mut verified)
         .unwrap_err();
-    assert!(error.contains("unsafe image archive contents"), "{error}");
+    if option_env!("BORG_CREATE_HELPER").is_some() {
+        assert!(
+            error.contains("Root image changed before backup"),
+            "{error}"
+        );
+        let error = client
+            .archive_and_record(&changed, &pending, "testhost", &stage)
+            .unwrap_err();
+        assert!(error.contains("unsafe image archive contents"), "{error}");
+    } else {
+        assert!(error.contains("unsafe image archive contents"), "{error}");
+    }
     assert_eq!(changed.pending().unwrap()[0].phase, Phase::Resumed);
     fs::remove_dir_all(root).unwrap();
 }

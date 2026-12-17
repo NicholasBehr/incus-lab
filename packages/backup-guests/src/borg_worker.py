@@ -2,6 +2,8 @@
 import os
 import select
 import socket
+import stat
+import subprocess
 import sys
 
 
@@ -82,8 +84,33 @@ def serve(path, read, remove):
                 return
 
 
+def close_connections(directory):
+    # The directory belongs to this one client. ControlPersist is only a
+    # backstop if the worker itself is killed. Never consult user ssh config.
+    for entry in os.scandir(directory):
+        try:
+            if entry.name == "worker" or not stat.S_ISSOCK(entry.stat(follow_symlinks=False).st_mode):
+                continue
+            result = subprocess.run(
+                ["ssh", "-F", "/dev/null", "-S", entry.path, "-O", "exit", "localhost"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=5)
+            if result.returncode and os.path.exists(entry.path):
+                print("Could not close SSH master", file=sys.stderr)
+        except FileNotFoundError:
+            # An idle master may have exited during directory enumeration.
+            continue
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "serve":
-        serve(*sys.argv[2:])
+        owner = os.getpid()
+        directory = os.path.dirname(sys.argv[2])
+        try:
+            serve(*sys.argv[2:])
+        finally:
+            # Forked Borg children must leave the master's socket alone.
+            if os.getpid() == owner:
+                close_connections(directory)
     else:
         submit(sys.argv[1], sys.argv[2:])

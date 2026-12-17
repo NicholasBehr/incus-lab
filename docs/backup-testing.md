@@ -118,8 +118,10 @@ The history fixture uses a **separate** encrypted repository on the synthetic
 SSH server. Seed it once. It contains 16 synthetic series of 12 points each
 derived from one real capture and sharing its retained image. The second
 fixture adds 30,000 empty files under a different directory name at each
-of eight points. Both fixtures measure metadata lookup latency. Neither
-simulates bulk transfer. Use the candidate's packaged create adapter so
+of eight points. A third fixture creates 256 points and 16 distinct tiny
+synthetic image artifacts to exercise image batching and an inventory
+spanning multiple responses. These fixtures measure metadata latency and
+do not simulate bulk transfer. Use the candidate's packaged create adapter so
 both readers see the same archives with manifest references. Omit
 `--creator "$creator"` on a fresh lab to measure legacy archives.
 
@@ -129,8 +131,10 @@ creator=$(nix-store -qR "$package" | grep -- '-backup-guests-borg-create$')
 test -x "$creator"
 python3 tests/hostlab-seed-history.py "$baseline" --creator "$creator"
 python3 tests/hostlab-seed-history.py "$baseline" --creator "$creator" --dense
+python3 tests/hostlab-seed-history.py "$baseline" --creator "$creator" --images
 bash tests/hostlab-wan-benchmark.sh "$baseline" "$candidate"
 bash tests/hostlab-wan-benchmark.sh "$baseline" "$candidate" --dense
+bash tests/hostlab-wan-benchmark.sh "$baseline" "$candidate" --images
 ```
 
 The benchmark adds 40 ms in each direction only on the nested Borg server's

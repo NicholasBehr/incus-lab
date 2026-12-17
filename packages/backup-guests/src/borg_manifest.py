@@ -1,8 +1,9 @@
 """A hint to the single encrypted manifest chunk, never a second manifest."""
 import hmac
 import stat
+import sys
 
-from borg.archiver import Archive, CommandError
+from borg.archiver import Archive, Archiver, CommandError, Manifest, with_repository
 
 PREFIX = "backup-guests:manifest:1:"
 
@@ -30,6 +31,24 @@ def lookup(archive):
 
 
 def install_writer():
+    # The private prefix is removed before Borg parses or records argv.
+    if sys.argv[1:3] == ["create", "--expect-image"]:
+        repo, image, expected = sys.argv[3:6]
+        del sys.argv[2:6]
+        native_create = Archiver.do_create.__wrapped__
+
+        @with_repository(exclusive=True, compatibility=(Manifest.Operation.WRITE,))
+        def guarded_create(self, args, repository, manifest, key):
+            if (repository.id.hex() != repo or image not in manifest.archives
+                    or manifest.archives[image].id.hex() != expected):
+                raise CommandError("Root image changed before backup")
+            # A previous attempt may have committed. Rust always verifies
+            # the completed data archive independently before journal advance.
+            if args.location.archive not in manifest.archives:
+                return native_create(self, args, repository, manifest, key)
+
+        Archiver.do_create = guarded_create
+
     add_item, save = Archive.add_item, Archive.save
 
     def remember(self, item, *args, **kwargs):

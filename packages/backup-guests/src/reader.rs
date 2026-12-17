@@ -72,8 +72,17 @@ impl BorgClient {
             output: BufReader::new(child.stdout.take().unwrap()),
         };
         let result = (move || {
-            let listed: RepositoryList = session.receive()?;
-            let (id, archives) = listed.validate()?;
+            let (listed, mut remaining): (RepositoryList, usize) = session.receive()?;
+            let id = listed.validate_header()?;
+            let mut archives = BTreeMap::new();
+            while remaining > 0 {
+                let entries: Vec<crate::archive::ArchiveEntry> = session.receive()?;
+                if entries.is_empty() || entries.len() > remaining.min(256) {
+                    return Err("invalid Borg inventory batch".into());
+                }
+                remaining -= entries.len();
+                RepositoryList::extend(&mut archives, entries)?;
+            }
             read(&mut Reader {
                 client: self,
                 id,
@@ -136,6 +145,20 @@ impl Reader<'_> {
                 Ok(manifest)
             })
             .collect()
+    }
+
+    pub(crate) fn prefetch_images(&mut self, names: &[String]) -> Result<(), String> {
+        if let Some(session) = &mut self.session {
+            if names.len() > 1 {
+                serde_json::to_writer(&mut session.input, &serde_json::json!({"images": names}))
+                    .map_err(|e| e.to_string())?;
+                session.input.write_all(b"\n").map_err(|e| e.to_string())?;
+                if !session.receive::<bool>()? {
+                    return Err("image prefetch failed".into());
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn inspect(

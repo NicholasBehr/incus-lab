@@ -82,6 +82,20 @@ class Batch:
             yield self.data[k] if k in self.data else next(stream)
 
 
+def prefetch_images(batch, key, manifest, names):
+    # Only warm the bounded ciphertext cache. The normal inspection still
+    # validates the complete layout and extracts image.json through Borg.
+    if not 1 <= len(names) <= 128:
+        raise CommandError("Invalid image batch")
+    batch.fetch(manifest.archives[name].id for name in names)
+    archives = [Archive(batch, key, manifest, name) for name in names]
+    batch.fetch(chunk for archive in archives for chunk in archive.metadata.items)
+    batch.fetch(chunk.id for archive in archives
+                for item in archive.iter_items(lambda item: item.path == "image.json")
+                for chunk in item.chunks)
+    print("true", flush=True)
+
+
 def manifests(batch, key, manifest, names, shallow):
     if not 1 <= len(names) <= 128:
         raise CommandError("Invalid manifest batch")
@@ -125,18 +139,23 @@ def read(self, args, repository, manifest, key):
     if not __version__.startswith("1."):
         raise CommandError("Borg 1.x required")
     archives = manifest.archives.list_considering(args)
-    print(json.dumps(dict(repository=dict(id=repository.id.hex()),
-                          encryption=dict(mode=key.ARG_NAME),
-                          archives=[dict(name=a.name, id=a.id.hex()) for a in archives])),
-          flush=True)
+    header = dict(repository=dict(id=repository.id.hex()),
+                  encryption=dict(mode=key.ARG_NAME), archives=[])
+    print(json.dumps([header, len(archives)]))
+    for start in range(0, len(archives), 256):
+        print(json.dumps([dict(name=a.name, id=a.id.hex()) for a in archives[start:start + 256]]))
+    sys.stdout.flush()
     batch = Batch(repository)
     for line in requests:
         request = json.loads(line)
         if isinstance(request, dict):
             try:
-                manifests(batch, key, manifest, request["manifests"], request.get("shallow", False))
+                if "images" in request:
+                    prefetch_images(batch, key, manifest, request["images"])
+                else:
+                    manifests(batch, key, manifest, request["manifests"], request.get("shallow", False))
             except Exception as error:
-                raise CommandError(f"Cannot read manifest batch: {error}") from error
+                raise CommandError(f"Cannot read metadata batch: {error}") from error
             continue
         name, filename, layout, verify = request
         try:

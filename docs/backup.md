@@ -206,9 +206,26 @@ The Rust runner starts a command-scoped worker for multi-step operations using
 the configured SSH transport. The worker imports Borg once. Each request runs
 in a fresh child with its own repository, cache state and adapter hooks. The
 parent never opens a repository. Append-only and full-access commands have
-independent workers and sockets. Private recovery export runs separately.
+independent workers and sockets. On command exit, including errors, the
+worker asks OpenSSH to terminate its private masters and Rust waits for the
+worker. A ten-second idle timeout provides a fallback if the worker itself
+is killed. Private recovery export runs separately.
 
-History, removal and retention read manifest metadata in groups of up to 128.
+When no journal needs replay, the runner starts the first capture after
+validating the repository inventory. It uses that same read phase to verify
+the first planned image while Incus captures and resumes the guest. Only
+the staged manifest determines which image the backup actually references.
+Before creating a service archive, the packaged writer checks the repository
+and image archive IDs under Borg's exclusive lock. A changed image aborts
+creation. An already committed archive still requires independent readback.
+Writes remain serialized and the journal advances only after readback checks
+the image identity again and verifies the service archive.
+
+The reader sends the inventory to Rust in groups of 256 entries. Rust keeps
+the complete validated inventory for the read phase, including for approval
+comparisons. History, removal and retention read manifest metadata in groups
+of up to 128. Ordinary history also batches distinct retained image headers,
+item lists and metadata chunks, then checks each image's full layout.
 An in-memory cache holds up to 16 MiB of encrypted metadata under one Borg
 read lock. Borg authenticates and decodes the chunks, including cache hits.
 The cache ends with the read phase.
