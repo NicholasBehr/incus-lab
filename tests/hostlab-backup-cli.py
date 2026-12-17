@@ -140,7 +140,7 @@ def main():
     record = json.loads(marker.read_text())
     assert record['command'] == ['backup-guests', 'remove', 'hostlab-app']
     assert record['details']['archives'] == before
-    assert all(inventory().get(name) == identity for name, identity in before.items())
+    assert before.items() <= inventory().items()
     run('flock', '--exclusive', '/var/lib/incus-backup/journals/.lock',
         'borg', 'delete', repository + '::cli-removal-drift')
     assert inventory() == before
@@ -155,7 +155,7 @@ def main():
             run('borg', 'create', repository + '::cli-approval-drift', 'payload', cwd=directory)
         code, output = terminal(['prune', 'hostlab-app'], True, prune_drift)
     assert code != 0 and 'changed after approval' in output and not marker.exists()
-    assert all(inventory().get(name) == identity for name, identity in before.items())
+    assert before.items() <= inventory().items()
     run(backup, 'with-lock', '--', 'borg', 'delete', repository + '::cli-approval-drift')
     other = {name: identity for name, identity in inventory().items() if '--prod--hostlab-app--' not in name}
     code, output = terminal(['prune', 'hostlab-app'], True)

@@ -101,6 +101,36 @@ IDs after each mutation and runs Borg's full data check after compaction.
 Repository setup and these independent assertions are outside the timings.
 Discard the outer VM after testing to remove all synthetic state.
 
+### Scale and latency
+
+On a fresh disposable lab after setup, the following adds nine containers
+with independent ZFS volumes. Together with the original services, five
+guests run and seven stay stopped. Alternate the order of the two binaries
+on subsequent runs, recording completed archives and checking guest states.
+
+```sh
+"$runner" with-lock -- bash tests/hostlab-scale-guests.sh "$cimage"
+time "$baseline" run --yes
+time "$candidate" run --yes
+```
+
+The history fixture uses a **separate** encrypted repository on the synthetic
+SSH server. Seed it once. It contains 16 synthetic series of 12 points each
+derived from one real capture and sharing its retained image. This measures
+catalog latency with small files, not bulk transfer throughput.
+
+```sh
+python3 tests/hostlab-seed-history.py "$baseline"
+bash tests/hostlab-wan-benchmark.sh "$baseline" "$candidate"
+```
+
+The benchmark adds 40 ms in each direction only on the nested Borg server's
+interface pair, checks the measured round trip and compares command output.
+Run it alone. Its exit trap removes the delay queues. Discard the outer lab
+if a hard interruption prevents cleanup.
+
+### Recovery and failure tests
+
 Run these **serially** inside the VM. Finish Nix image builds before deleting
 or rebuilding guest roots: a concurrent sandboxed build can retain mount
 references and make ZFS root deletion report `dataset is busy`.

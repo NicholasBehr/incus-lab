@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod incus_api;
 pub mod incus_backend;
 pub mod journal;
 pub mod local;
@@ -23,3 +24,4 @@ pub fn timed<T>(message: &str, operation: impl FnOnce() -> Result<T, String>) ->
     );
     result
 }
+mod worker;

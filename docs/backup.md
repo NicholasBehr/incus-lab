@@ -90,10 +90,12 @@ The credential-bearing `backup-guests-service@NAME.service` template calls
 `run --yes` for all production services. Interactive operators can invoke the
 binary directly without choosing a systemd unit or supplying backup credentials.
 
-Each data archive and its referenced image archive form a complete recovery set for one service. Scheduled runs capture
-services sequentially, not at one shared instant. A targeted run adds a new archive
-for that service and leaves other services' archives unchanged; it does not fill
-an archive with older data from other services. Restore each service from its
+Each data archive and its referenced image archive form a complete recovery set
+for one service. Scheduled runs capture one guest at a time. Once a running
+guest has resumed, its upload can overlap capture of the next service.
+The handoff has no queue, so the producer can get at most one capture ahead
+of the uploader. A targeted run adds a new archive for that service and leaves
+other services' archives unchanged. Restore each service from its
 chosen archive. Applications needing consistency across multiple services require
 additional coordination; the shared repository alone does not provide it.
 
@@ -103,6 +105,12 @@ capture it requires at least 10% free pool capacity and `minimumFreeBytes`
 intended snapshot set, gracefully stops a running instance, verifies it is
 stopped, and snapshots every owned volume before restarting it. Intentionally
 stopped instances stay stopped. No forced shutdown is used.
+
+The Rust client talks directly to the local Incus Unix socket for discovery,
+guest state changes, snapshots and recovery metadata. It waits for the exact
+asynchronous operation to complete. Image export still uses the Incus CLI to
+handle split artifacts. The two YAML views use JSON syntax, valid in YAML 1.2,
+and come from the same instance response as the structured restore input.
 
 Upload reads read-only ZFS snapshot mounts at stable per-service staging paths
 under `/run/incus-backup`, never live persistence directories. Replay also
@@ -194,11 +202,27 @@ manifest. Use unscoped history to inspect all services. Approval prompts and
 writes end the read phase. Subsequent checks open a fresh repository view.
 Multi-command operations can reuse the configured OpenSSH connection through a
 private, per-client socket. No shared SSH agent or persistent catalog is needed.
+The Rust runner starts a command-scoped worker for multi-step operations using
+the configured SSH transport. The worker imports Borg once. Each request runs
+in a fresh child with its own repository, cache state and adapter hooks. The
+parent never opens a repository. Append-only and full-access commands have
+independent workers and sockets. Private recovery export runs separately.
+
+History, removal and retention read manifest metadata in groups of 32.
+An in-memory cache holds up to 16 MiB of encrypted metadata under one Borg
+read lock. Borg authenticates and decodes the chunks, including cache hits.
+The cache ends with the read phase. Data verification still reads archive
+contents and checks file layouts and retained images.
 Repository verification checks encryption and repository identity under the
 same lock as Borg's full `check --verify-data`. Recovery export reads the
 repository ID and encrypted key together and checks the ID in the key header.
 
 ## Interruption and lifecycle recovery
+
+An interrupted run can leave more than one service with an unfinished
+journal. Inspect each independently. The runner scans the durable journals
+under the lifecycle lock, processes previous work first and excludes those
+services from fresh capture for the rest of the run.
 
 | Durable phase | Next action |
 | --- | --- |

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def run(*args, good=True, **kwargs):
@@ -119,18 +120,23 @@ def main():
     # A deletion failure preserves the existing durable operation marker.
     locked('zfs', 'release', 'fixture-review', held)
     incus('storage', 'volume', 'delete', 'fast', clone)
-    shims = work / 'bin'
-    shims.mkdir()
-    real_incus = shutil.which('incus')
-    shim = shims / 'incus'
-    shim.write_text('#!/bin/sh\ncase " $* " in *" snapshot delete "*) exit 86;; esac\nexec ' + real_incus + ' "$@"\n')
-    shim.chmod(0o755)
     previous_path = os.environ['PATH']
-    os.environ['PATH'] = f'{shims}:{previous_path}'
-    failure = run(backup, 'prune', '--yes', good=False)
-    assert marker.exists() and 'resolve-lifecycle' in failure
-    assert 'resolve-lifecycle' in run(backup, 'prune', '--yes', good=False)
-    os.environ['PATH'] = previous_path
+    endpoint = work / 'api'
+    with subprocess.Popen([sys.executable, Path(__file__).with_name('incus-fixture.py'),
+                           endpoint, 'delete']) as fixture:
+        try:
+            for _ in range(100):
+                if endpoint.is_socket():
+                    break
+                time.sleep(0.05)
+            assert endpoint.is_socket()
+            failure = run('unshare', '--mount', '--propagation', 'private', 'sh', '-ec',
+                          'mount --bind "$1" /var/lib/incus/unix.socket; exec "$2" prune --yes',
+                          'sh', endpoint, backup, good=False)
+            assert marker.exists() and 'resolve-lifecycle' in failure
+            assert 'resolve-lifecycle' in run(backup, 'prune', '--yes', good=False)
+        finally:
+            fixture.terminate()
     run(backup, 'resolve-lifecycle', json.loads(marker.read_text())['id'])
     # Exercise the scheduled runner with the same native tools and Incus
     # dependencies declared by the module, using this synthetic repository.

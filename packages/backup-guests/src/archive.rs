@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
-use std::process::Command;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ManifestVolume {
@@ -149,7 +148,8 @@ impl RepositoryList {
 pub struct BorgClient {
     pub(crate) repository: String,
     pub(crate) environment: BTreeMap<String, String>,
-    ssh_directory: Option<crate::recovery::PrivateDirectory>,
+    pub(crate) worker: Option<crate::worker::Worker>,
+    pub(crate) ssh_directory: Option<crate::recovery::PrivateDirectory>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -260,6 +260,7 @@ impl BorgClient {
         Ok(Self {
             repository: repository.into(),
             environment: BTreeMap::new(),
+            worker: None,
             ssh_directory: None,
         })
     }
@@ -284,6 +285,7 @@ impl BorgClient {
                     ),
                 );
                 self.ssh_directory = Some(dir);
+                self.start_worker()?;
             }
         }
         Ok(self)
@@ -292,6 +294,7 @@ impl BorgClient {
     /// Synthetic tests can supply an isolated Borg base directory and passphrase.
     /// Production credentials should instead come from the systemd environment.
     pub fn with_environment(mut self, name: &str, value: &str) -> Self {
+        self.worker = None;
         self.environment.insert(name.into(), value.into());
         self
     }
@@ -320,8 +323,8 @@ impl BorgClient {
         } else {
             "borg"
         };
-        let mut command = Command::new(program);
-        command.args(arguments).envs(&self.environment);
+        let mut command = self.command(program);
+        command.args(arguments);
         if let Some(directory) = directory {
             command.current_dir(directory);
         }
@@ -429,16 +432,24 @@ impl BorgClient {
                 .filter(|name| !name.contains(".checkpoint"))
                 .cloned()
                 .collect::<Vec<_>>();
-            for archive in archives.iter().filter(|name| name.starts_with(&namespace)) {
-                let manifest = reader
-                    .manifest(archive)
-                    .map_err(|error| format!("invalid retention manifest {archive}: {error}"))?;
-                if only.is_some_and(|name| manifest.instance != name) {
-                    continue;
+            let selected: Vec<_> = archives
+                .iter()
+                .filter(|name| name.starts_with(&namespace))
+                .cloned()
+                .collect();
+            for chunk in selected.chunks(crate::reader::MANIFEST_BATCH) {
+                for (archive, manifest) in chunk.iter().zip(
+                    reader
+                        .manifests(chunk)
+                        .map_err(|e| format!("invalid retention manifest: {e}"))?,
+                ) {
+                    if only.is_some_and(|name| manifest.instance != name) {
+                        continue;
+                    }
+                    let prefix = format!("{host}--prod--{}--backup-guests-", manifest.instance);
+                    groups.entry(prefix).or_default().insert(archive.clone());
+                    manifests.insert(archive.clone(), manifest);
                 }
-                let prefix = format!("{host}--prod--{}--backup-guests-", manifest.instance);
-                groups.entry(prefix).or_default().insert(archive.clone());
-                manifests.insert(archive.clone(), manifest);
             }
             Ok((
                 (reader.id.clone(), std::mem::take(&mut reader.archives)),
@@ -449,12 +460,13 @@ impl BorgClient {
             return Err("Borg repository changed after approval; retry".into());
         }
         for (prefix, expected) in &groups {
-            let selected: BTreeSet<_> = archives
+            // Inventory keys are sorted. Search just the contiguous series,
+            // still rejecting overlapping prefixes and extra archives.
+            let start = archives.partition_point(|name| name < prefix);
+            let selected = archives[start..]
                 .iter()
-                .filter(|name| name.starts_with(prefix))
-                .cloned()
-                .collect();
-            if &selected != expected {
+                .take_while(|name| name.starts_with(prefix));
+            if selected.ne(expected.iter()) {
                 return Err(format!("ambiguous retention series: {prefix}"));
             }
         }

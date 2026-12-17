@@ -5,7 +5,7 @@ use crate::recovery::fingerprint;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Removal {
@@ -38,22 +38,26 @@ impl BorgClient {
             let archives = reader.archives.clone();
             let mut points = BTreeMap::new();
             let mut retained_images = BTreeSet::new();
-            for archive in archives.keys() {
-                if !archive.contains("--prod--")
-                    && !archive.contains("--test--")
-                    && !archive.contains("--backup-guests-")
-                {
-                    continue;
-                }
-                // Checkpoints and malformed identities fail closed before deletion.
-                let manifest = reader.manifest(archive)?;
-                if manifest.host == host
-                    && manifest.project == project
-                    && manifest.instance == service
-                {
-                    points.insert(archive.clone(), manifest);
-                } else {
-                    retained_images.insert(manifest.recovery_metadata.image_archive);
+            let selected: Vec<_> = archives
+                .keys()
+                .filter(|name| {
+                    name.contains("--prod--")
+                        || name.contains("--test--")
+                        || name.contains("--backup-guests-")
+                })
+                .cloned()
+                .collect();
+            // Checkpoints and malformed identities fail closed before deletion.
+            for chunk in selected.chunks(crate::reader::MANIFEST_BATCH) {
+                for (archive, manifest) in chunk.iter().zip(reader.manifests(chunk)?) {
+                    if manifest.host == host
+                        && manifest.project == project
+                        && manifest.instance == service
+                    {
+                        points.insert(archive.clone(), manifest);
+                    } else {
+                        retained_images.insert(manifest.recovery_metadata.image_archive);
+                    }
                 }
             }
             if points.is_empty() {
@@ -131,9 +135,9 @@ impl BorgClient {
     ) -> Result<Vec<u8>, String> {
         let helper = option_env!("BORG_REMOVE_HELPER")
             .ok_or("backup mutation requires the packaged Borg adapter (build through Nix)")?;
-        let mut child = Command::new(helper)
+        let mut child = self
+            .command(helper)
             .args(args)
-            .envs(&self.environment)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

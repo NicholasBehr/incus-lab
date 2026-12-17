@@ -1,10 +1,10 @@
 //! A read phase ends before approval, mutation or revalidation. Never reuse a
 //! manifest across these boundaries, even for a repository with the same URL.
-use crate::archive::{BorgClient, Item, RepositoryList};
+use crate::archive::{BorgClient, Item, Manifest, RepositoryList};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Stdio};
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -56,8 +56,8 @@ impl BorgClient {
                 session: None,
             });
         };
-        let mut command = Command::new(helper);
-        command.envs(&self.environment).arg("list");
+        let mut command = self.command(helper);
+        command.arg("list");
         if checkpoints {
             command.arg("--consider-checkpoints");
         }
@@ -91,7 +91,42 @@ impl BorgClient {
     }
 }
 
+pub(crate) const MANIFEST_BATCH: usize = 32;
+
 impl Reader<'_> {
+    /// Pipeline the archive, item and manifest fetches over Borg RPC. Bound
+    /// each request so neither side has to buffer an entire long history.
+    pub(crate) fn manifests(&mut self, chunk: &[String]) -> Result<Vec<Manifest>, String> {
+        // Drain this bounded response before validating individual entries.
+        // Rejecting an early manifest must not break the helper's output pipe.
+        let mut records = Vec::with_capacity(chunk.len());
+        if let Some(session) = &mut self.session {
+            serde_json::to_writer(&mut session.input, &serde_json::json!({"manifests":chunk}))
+                .map_err(|e| e.to_string())?;
+            session.input.write_all(b"\n").map_err(|e| e.to_string())?;
+        }
+        for name in chunk {
+            let metadata = if let Some(session) = &mut self.session {
+                session
+                    .receive::<String>()
+                    .map_err(|e| format!("manifest {name}: {e}"))?
+            } else {
+                self.inspect(name, "manifest.json", false, false)?.metadata
+            };
+            records.push(metadata);
+        }
+        chunk
+            .iter()
+            .zip(records)
+            .map(|(name, metadata)| {
+                let manifest =
+                    serde_json::from_str(&metadata).map_err(|e| format!("manifest {name}: {e}"))?;
+                crate::recovery::validate_manifest(&manifest, name)?;
+                Ok(manifest)
+            })
+            .collect()
+    }
+
     pub fn inspect(
         &mut self,
         name: &str,

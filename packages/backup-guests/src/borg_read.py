@@ -3,7 +3,9 @@ import io
 import json
 import stat
 import sys
+from collections import OrderedDict
 from contextlib import redirect_stdout
+from itertools import islice
 
 from borg import __version__
 from borg.archiver import Archive, Archiver, CommandError, Manifest, main, with_repository
@@ -40,6 +42,64 @@ def inspect_archive(archive, filename, layout, verify):
     return metadata
 
 
+class Batch:
+    """Prefetch ciphertext only. Borg still authenticates and decodes each item."""
+
+    def __init__(self, repository):
+        self.repository = repository
+        self.data = OrderedDict()
+        self.available = 16 * 1024 * 1024
+
+    def fetch(self, ids):
+        # Cache only encrypted metadata under this one manifest lock. Large
+        # entries and evictions fall through to normal repository reads.
+        keys = [k for k in dict.fromkeys(islice(ids, 64)) if k not in self.data]
+        for key, value in zip(keys, self.repository.get_many(keys), strict=True):
+            while self.data and self.available < len(value):
+                self.available += len(self.data.popitem(last=False)[1])
+            if len(value) <= self.available:
+                self.data[key] = value
+                self.available -= len(value)
+
+    def get(self, key):
+        return self.data[key] if key in self.data else self.repository.get(key)
+
+    def preload(self, ids):
+        self.repository.preload([k for k in ids if k not in self.data])
+
+    def get_many(self, ids, is_preloaded=False):
+        missing = [k for k in ids if k not in self.data]
+        stream = self.repository.get_many(missing, is_preloaded=is_preloaded)
+        if len(missing) == len(ids):
+            yield from stream
+            return
+        for k in ids:
+            yield self.data[k] if k in self.data else next(stream)
+
+
+def manifests(batch, key, manifest, names):
+    if not 1 <= len(names) <= 32:
+        raise CommandError("Invalid manifest batch")
+    batch.fetch(manifest.archives[name].id for name in names)
+    archives = [Archive(batch, key, manifest, name) for name in names]
+    batch.fetch(chunk for archive in archives for chunk in archive.metadata.items)
+    selected = []
+    for archive in archives:
+        items = archive.iter_items(lambda item: item.path == "manifest.json")
+        item = next(items, None)
+        if (item is None or next(items, None) is not None
+                or not stat.S_ISREG(item.mode) or item.get("source")):
+            raise CommandError(f"Invalid manifest in {archive.name_in_manifest}")
+        selected.append((archive, item))
+    batch.fetch(chunk.id for _, item in selected for chunk in item.chunks)
+    for archive, item in selected:
+        batch.preload([chunk.id for chunk in item.chunks])
+        with io.TextIOWrapper(io.BytesIO()) as output, redirect_stdout(output):
+            archive.extract_item(item, stdout=True)
+            metadata = output.buffer.getvalue().decode("utf-8")
+        print(json.dumps(metadata), flush=True)
+
+
 @with_repository(compatibility=(Manifest.Operation.READ,))
 def read(self, args, repository, manifest, key):
     if not __version__.startswith("1."):
@@ -49,10 +109,18 @@ def read(self, args, repository, manifest, key):
                           encryption=dict(mode=key.ARG_NAME),
                           archives=[dict(name=a.name, id=a.id.hex()) for a in archives])),
           flush=True)
+    batch = Batch(repository)
     for line in requests:
-        name, filename, layout, verify = json.loads(line)
+        request = json.loads(line)
+        if isinstance(request, dict):
+            try:
+                manifests(batch, key, manifest, request["manifests"])
+            except Exception as error:
+                raise CommandError(f"Cannot read manifest batch: {error}") from error
+            continue
+        name, filename, layout, verify = request
         try:
-            archive = Archive(repository, key, manifest, name)
+            archive = Archive(batch if batch.data else repository, key, manifest, name)
             metadata = inspect_archive(archive, filename, layout, verify)
         except Exception as error:
             # A failed read may leave prefetched chunks outstanding. Abort the

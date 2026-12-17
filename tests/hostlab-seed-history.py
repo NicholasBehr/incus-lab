@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Populate a separate encrypted scale fixture from an existing synthetic capture."""
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+
+repo = "ssh://borg@10.78.0.3/./repo"
+if (not Path("/etc/incus-backup-synthetic-host-lab").is_file()
+        or socket.gethostname().split(".")[0] != "backup-guests-lab"
+        or any(k.startswith("BORG_") for k in os.environ)):
+    sys.exit("requires the disposable backup lab")
+config = json.loads(Path("/etc/backup-guests-environment.json").read_text())
+if config["BORG_REPO"] != repo or "/root/borg-backup-key" not in config["BORG_RSH"]:
+    sys.exit("unexpected lab credentials")
+if len(sys.argv) != 2:
+    sys.exit("usage: hostlab-seed-history.py /path/to/backup-guests")
+source = json.loads(subprocess.check_output(
+    [sys.argv[1], "history", "hostlab-app", "--json"]))[0]
+env = dict(os.environ, **{k: v for k, v in config.items() if v})
+target = repo + "-scale"
+full = dict(env, BORG_RSH=env["BORG_RSH"].replace("/root/borg-backup-key", "/root/borg-hostlab-key"))
+subprocess.run(["borg", "init", "--encryption=repokey", target], env=full, check=True)
+with tempfile.TemporaryDirectory() as tmp:
+    def borg(*args):
+        subprocess.run(["borg", *args], cwd=tmp, env=env, check=True)
+
+    image = source["manifest"]["recovery_metadata"]["image_archive"]
+    borg("extract", repo + "::" + image)
+    borg("create", target + "::" + image, "image.json", *json.loads(Path(tmp, "image.json").read_text())["files"])
+    borg("extract", "--numeric-ids", repo + "::" + source["archive"])
+    for index in range(16):
+        service = f"scale-{index:02}"
+        for version in range(12):
+            point = f"backup-guests-scale-{version:03}"
+            manifest = json.loads(json.dumps(source["manifest"]).replace("hostlab-app", service))
+            manifest["recovery_point"] = point
+            for v in manifest["volumes"]:
+                v["snapshot"] = point
+            Path(tmp, "manifest.json").write_text(json.dumps(manifest))
+            borg("create", "--timestamp", f"2025-01-{version + 1:02}T00:00:00",
+                 f"{target}::backup-guests-lab--prod--{service}--{point}",
+                 "manifest.json", "config", "volumes/persist", "volumes/persist-data")
+        print(service, flush=True)
+    borg("check", "--verify-data", target)

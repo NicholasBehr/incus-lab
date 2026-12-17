@@ -147,11 +147,7 @@ fn command(program: &str, args: &[&str]) -> Result<String, String> {
     }
     String::from_utf8(result.stdout).map_err(|e| e.to_string())
 }
-fn query(path: &str) -> Result<Value, String> {
-    let result: Value = serde_json::from_str(&command("incus", &["--force-local", "query", path])?)
-        .map_err(|e| e.to_string())?;
-    Ok(result.get("metadata").unwrap_or(&result).clone())
-}
+use crate::incus_api::query;
 fn array(value: &Value) -> Result<&Vec<Value>, String> {
     value
         .as_array()

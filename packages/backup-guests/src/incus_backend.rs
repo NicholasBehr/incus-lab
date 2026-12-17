@@ -1,6 +1,8 @@
+use crate::incus_api::{change, query};
 use crate::journal::SnapshotIntent;
 use crate::snapshot::{InstanceState, SnapshotBackend};
 use serde::Deserialize;
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::process::Command;
 
@@ -64,6 +66,17 @@ impl IncusCli {
         if !safe_name(&volume.volume) || !safe_name(&volume.snapshot) {
             return Err("unsafe snapshot identity".into());
         }
+        if self.remote.is_none() {
+            return change(
+                "DELETE",
+                &format!(
+                    "{}/{}?project=prod",
+                    self.snapshot_path(volume)?,
+                    volume.snapshot
+                ),
+                None,
+            );
+        }
         self.run(&[
             "storage",
             "volume",
@@ -113,6 +126,25 @@ impl IncusCli {
         })
     }
 
+    fn snapshot_path(&self, v: &SnapshotIntent) -> Result<String, String> {
+        if !safe_name(&v.volume) || !safe_name(&v.snapshot) || !safe_name(&v.pool) {
+            return Err("unsafe snapshot identity".into());
+        }
+        Ok(format!(
+            "/1.0/storage-pools/{}/volumes/custom/{}/snapshots",
+            v.pool, v.volume
+        ))
+    }
+
+    fn set_state(&self, name: &str, action: &str) -> Result<(), String> {
+        let name = self.target(name)?;
+        change(
+            "PUT",
+            &format!("/1.0/instances/{name}/state?project=prod"),
+            Some(json!({"action":action,"timeout":120,"force":false,"stateful":false})),
+        )
+    }
+
     fn run(&self, arguments: &[&str]) -> Result<Vec<u8>, String> {
         let mut command = Command::new("incus");
         if self.remote.is_none() {
@@ -135,7 +167,7 @@ impl IncusCli {
     fn query<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {
         let target = match &self.remote {
             Some(remote) => format!("{remote}:{path}"),
-            None => path.into(),
+            None => return query(path),
         };
         metadata(&self.run(&["query", &target])?)
     }
@@ -260,23 +292,35 @@ impl SnapshotBackend for IncusCli {
 
     fn snapshot_exists(&self, project: &str, volume: &SnapshotIntent) -> Result<bool, String> {
         self.check_scope(project)?;
-        let snapshots: Vec<ListedSnapshot> = metadata(&self.run(&[
-            "storage",
-            "volume",
-            "snapshot",
-            "list",
-            &self.target(&volume.pool)?,
-            &volume.volume,
-            "--format=json",
-            "--project",
-            project,
-        ])?)?;
+        let snapshots: Vec<ListedSnapshot> = if self.remote.is_none() {
+            query(&format!(
+                "{}?project=prod&recursion=1",
+                self.snapshot_path(volume)?
+            ))?
+        } else {
+            metadata(&self.run(&[
+                "storage",
+                "volume",
+                "snapshot",
+                "list",
+                &self.target(&volume.pool)?,
+                &volume.volume,
+                "--format=json",
+                "--project",
+                project,
+            ])?)?
+        };
         let expected = format!("{}/{}", volume.volume, volume.snapshot);
-        Ok(snapshots.iter().any(|entry| entry.name == expected))
+        Ok(snapshots
+            .iter()
+            .any(|entry| entry.name == expected || entry.name == volume.snapshot))
     }
 
     fn stop_gracefully(&self, project: &str, name: &str) -> Result<(), String> {
         self.check_scope(project)?;
+        if self.remote.is_none() {
+            return self.set_state(name, "stop");
+        }
         self.run(&[
             "stop",
             &self.target(name)?,
@@ -290,6 +334,13 @@ impl SnapshotBackend for IncusCli {
 
     fn create_snapshot(&self, project: &str, volume: &SnapshotIntent) -> Result<(), String> {
         self.check_scope(project)?;
+        if self.remote.is_none() {
+            return change(
+                "POST",
+                &format!("{}?project=prod", self.snapshot_path(volume)?),
+                Some(json!({"name":volume.snapshot,"expires_at":"0001-01-01T00:00:00Z"})),
+            );
+        }
         self.run(&[
             "storage",
             "volume",
@@ -307,6 +358,9 @@ impl SnapshotBackend for IncusCli {
 
     fn start(&self, project: &str, name: &str) -> Result<(), String> {
         self.check_scope(project)?;
+        if self.remote.is_none() {
+            return self.set_state(name, "start");
+        }
         self.run(&["start", &self.target(name)?, "--project", project])?;
         Ok(())
     }

@@ -131,9 +131,7 @@ pub fn backing_snapshot(
     ));
     plain_directory(&mount)?;
     let pool_path = format!("/1.0/storage-pools/{}", intent.pool);
-    let pool_raw = command("incus", &["--force-local", "query", &pool_path])?;
-    let pool: Value = serde_json::from_str(&pool_raw).map_err(|error| error.to_string())?;
-    let pool = pool.get("metadata").unwrap_or(&pool);
+    let pool: Value = crate::incus_api::query(&pool_path)?;
     if pool.get("name").and_then(Value::as_str) != Some(intent.pool.as_str())
         || pool.get("driver").and_then(Value::as_str) != Some("zfs")
     {
@@ -339,11 +337,9 @@ impl Stage {
                 "/1.0/storage-pools/{}/volumes/custom/{}?project={}",
                 intent.pool, intent.volume, journal.project
             );
-            let raw = command("incus", &["--force-local", "query", &path])?;
-            let details: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
-            let payload = details.get("metadata").unwrap_or(&details);
+            let details: Value = crate::incus_api::query(&path)?;
             let properties: BTreeMap<String, String> =
-                serde_json::from_value(payload["config"].clone())
+                serde_json::from_value(details["config"].clone())
                     .map_err(|error| error.to_string())?;
             volume_properties.insert(intent.volume.clone(), properties);
             volume_metadata.push(details);
@@ -362,27 +358,17 @@ impl Stage {
             expanded_config: BTreeMap<String, String>,
             expanded_devices: BTreeMap<String, BTreeMap<String, String>>,
         }
-        let raw = command(
-            "incus",
-            &[
-                "--force-local",
-                "query",
-                &format!(
-                    "/1.0/instances/{}?project={}",
-                    journal.instance, journal.project
-                ),
-            ],
-        )?;
-        let details: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let details: Value = crate::incus_api::query(&format!(
+            "/1.0/instances/{}?project={}",
+            journal.instance, journal.project
+        ))?;
         fs::write(
             root.join("config/instance.json"),
-            serde_json::to_vec_pretty(details.get("metadata").unwrap_or(&details))
-                .map_err(|e| e.to_string())?,
+            serde_json::to_vec_pretty(&details).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         let instance: RecoveryInstance =
-            serde_json::from_value(details.get("metadata").unwrap_or(&details).clone())
-                .map_err(|e| e.to_string())?;
+            serde_json::from_value(details.clone()).map_err(|e| e.to_string())?;
         let mut persistence_devices = BTreeMap::new();
         let mut external_dependencies = BTreeMap::new();
         for (name, device) in instance.expanded_devices {
@@ -439,39 +425,38 @@ impl Stage {
             },
         };
         manifest.validate(journal, host)?;
-        let instance = &journal.instance;
-        let project = &journal.project;
-        fs::write(
-            root.join("config/instance.yaml"),
-            command(
-                "incus",
-                &[
-                    "--force-local",
-                    "config",
-                    "show",
-                    instance,
-                    "--project",
-                    project,
-                ],
-            )?,
-        )
-        .map_err(|error| error.to_string())?;
-        fs::write(
-            root.join("config/expanded.yaml"),
-            command(
-                "incus",
-                &[
-                    "--force-local",
-                    "config",
-                    "show",
-                    instance,
-                    "--expanded",
-                    "--project",
-                    project,
-                ],
-            )?,
-        )
-        .map_err(|error| error.to_string())?;
+        // JSON is a YAML 1.2 subset. Store both writable configuration
+        // views from the very same response as the recovery metadata.
+        for (file, prefix) in [("instance.yaml", ""), ("expanded.yaml", "expanded_")] {
+            let mut view = serde_json::Map::new();
+            for field in [
+                "architecture",
+                "config",
+                "devices",
+                "ephemeral",
+                "profiles",
+                "stateful",
+                "description",
+            ] {
+                let key = if matches!(field, "config" | "devices") {
+                    format!("{prefix}{field}")
+                } else {
+                    field.to_owned()
+                };
+                view.insert(
+                    field.into(),
+                    details
+                        .get(&key)
+                        .ok_or_else(|| format!("missing Incus configuration field {key}"))?
+                        .clone(),
+                );
+            }
+            fs::write(
+                root.join("config").join(file),
+                serde_json::to_vec_pretty(&view).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+        }
         fs::write(
             root.join("config/volumes.json"),
             serde_json::to_vec_pretty(&volume_metadata).map_err(|error| error.to_string())?,

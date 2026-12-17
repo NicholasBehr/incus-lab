@@ -259,7 +259,8 @@ impl crate::reader::Reader<'_> {
     fn catalog(&mut self, only: Option<&str>) -> Result<Vec<RecoveryPoint>, String> {
         let mut result = Vec::new();
         let candidate = only.map(|name| format!("--prod--{name}--backup-guests-"));
-        for archive in self.archives.keys().cloned().collect::<Vec<_>>() {
+        let mut names = Vec::new();
+        for archive in self.archives.keys() {
             // Borg may leave committed checkpoint archives after an interrupted
             // create. They are not complete service recovery points.
             if archive.ends_with(".checkpoint")
@@ -275,37 +276,34 @@ impl crate::reader::Reader<'_> {
             {
                 continue;
             }
-            if !safe_name(&archive) {
+            if !safe_name(archive) {
                 return Err("unsafe archive name".into());
             }
-            let manifest = self.manifest(&archive)?;
-            // Delimiters may occur inside a service name. Only authenticated
-            // manifest classification decides whether this is production history.
-            if manifest.project != "prod" || only.is_some_and(|name| manifest.instance != name) {
-                continue;
+            names.push(archive.clone());
+        }
+        for chunk in names.chunks(crate::reader::MANIFEST_BATCH) {
+            for (archive, manifest) in chunk.iter().zip(self.manifests(chunk)?) {
+                // Delimiters may occur inside a service name. Only authenticated
+                // manifest classification decides whether this is production history.
+                if manifest.project != "prod" || only.is_some_and(|name| manifest.instance != name)
+                {
+                    continue;
+                }
+                let retained = self
+                    .archives
+                    .contains_key(&manifest.recovery_metadata.image_archive);
+                result.push(RecoveryPoint {
+                    archive: archive.clone(),
+                    manifest,
+                    image_retained: retained,
+                });
             }
-            let retained = self
-                .archives
-                .contains_key(&manifest.recovery_metadata.image_archive);
-            result.push(RecoveryPoint {
-                archive: archive.clone(),
-                manifest,
-                image_retained: retained,
-            });
         }
         result.sort_by_key(|p| {
             std::cmp::Reverse(p.manifest.recovery_metadata.capture_timestamp_unix)
         });
         Ok(result)
     }
-    pub(crate) fn manifest(&mut self, name: &str) -> Result<Manifest, String> {
-        let inspection = self.inspect(name, "manifest.json", false, false)?;
-        let manifest = serde_json::from_str(&inspection.metadata)
-            .map_err(|e| format!("manifest {name}: {e}"))?;
-        validate_manifest(&manifest, name)?;
-        Ok(manifest)
-    }
-
     pub(crate) fn image(&mut self, value: &str, verify: bool) -> Result<ImageRecord, String> {
         let inspection = self.inspect(&image_archive(value)?, "image.json", true, verify)?;
         let record: ImageRecord =
@@ -373,22 +371,7 @@ impl BorgClient {
         })? {
             return Ok(found);
         }
-        let output = Command::new("incus")
-            .args([
-                "--force-local",
-                "query",
-                &format!("/1.0/images/{value}?project={project}"),
-            ])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(format!(
-                "exact root image {value} unavailable; retain/import it before retrying backup"
-            ));
-        }
-        let metadata: serde_json::Value =
-            serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
-        let metadata = metadata.get("metadata").unwrap_or(&metadata);
+        let metadata: serde_json::Value=crate::incus_api::query(&format!("/1.0/images/{value}?project={project}")).map_err(|e|format!("exact root image {value} unavailable; retain/import it before retrying backup: {e}"))?;
         if metadata["fingerprint"] != value {
             return Err("local image fingerprint mismatch".into());
         }
