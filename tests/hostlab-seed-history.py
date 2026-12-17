@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Populate a separate encrypted scale fixture from an existing synthetic capture."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -16,25 +17,36 @@ if (not Path("/etc/incus-backup-synthetic-host-lab").is_file()
 config = json.loads(Path("/etc/backup-guests-environment.json").read_text())
 if config["BORG_REPO"] != repo or "/root/borg-backup-key" not in config["BORG_RSH"]:
     sys.exit("unexpected lab credentials")
-if len(sys.argv) != 2:
-    sys.exit("usage: hostlab-seed-history.py /path/to/backup-guests")
+parser = argparse.ArgumentParser()
+parser.add_argument("runner")
+parser.add_argument("--creator", default="borg", help="packaged Borg create adapter or plain borg")
+parser.add_argument("--dense", action="store_true", help="8 points with 30,000 extra files each")
+options = parser.parse_args()
 source = json.loads(subprocess.check_output(
-    [sys.argv[1], "history", "hostlab-app", "--json"]))[0]
+    [options.runner, "history", "hostlab-app", "--json"]))[0]
 env = dict(os.environ, **{k: v for k, v in config.items() if v})
-target = repo + "-scale"
+target = repo + ("-dense" if options.dense else "-scale")
 full = dict(env, BORG_RSH=env["BORG_RSH"].replace("/root/borg-backup-key", "/root/borg-hostlab-key"))
 subprocess.run(["borg", "init", "--encryption=repokey", target], env=full, check=True)
 with tempfile.TemporaryDirectory() as tmp:
     def borg(*args):
-        subprocess.run(["borg", *args], cwd=tmp, env=env, check=True)
+        program = options.creator if args[0] == "create" and "manifest.json" in args else "borg"
+        subprocess.run([program, *args], cwd=tmp, env=env, check=True)
 
     image = source["manifest"]["recovery_metadata"]["image_archive"]
     borg("extract", repo + "::" + image)
     borg("create", target + "::" + image, "image.json", *json.loads(Path(tmp, "image.json").read_text())["files"])
     borg("extract", "--numeric-ids", repo + "::" + source["archive"])
-    for index in range(16):
+    if options.dense:
+        tree = Path(tmp, "volumes/persist/dense")
+        tree.mkdir()
+        for i in range(30000):
+            (tree / str(i)).touch()
+    for index in range(1 if options.dense else 16):
         service = f"scale-{index:02}"
-        for version in range(12):
+        for version in range(8 if options.dense else 12):
+            if options.dense:
+                tree = tree.rename(tree.with_name(f"tree{version}"))
             point = f"backup-guests-scale-{version:03}"
             manifest = json.loads(json.dumps(source["manifest"]).replace("hostlab-app", service))
             manifest["recovery_point"] = point

@@ -10,6 +10,7 @@ from itertools import islice
 from borg import __version__
 from borg.archiver import Archive, Archiver, CommandError, Manifest, main, with_repository
 from borg.helpers import remove_surrogates
+from borg_manifest import lookup
 
 
 def inspect_archive(archive, filename, layout, verify):
@@ -29,6 +30,10 @@ def inspect_archive(archive, filename, layout, verify):
         if item.path == filename:
             if metadata is not None or not stat.S_ISREG(item.mode) or item.get("source"):
                 raise CommandError("Invalid archive metadata file")
+            if filename == "manifest.json":
+                hint = lookup(archive)
+                if hint is not None and [chunk.id for chunk in item.chunks] != [hint]:
+                    raise CommandError("Manifest reference disagrees with archived file")
             # Use Borg's own extraction, including damaged-chunk and size checks.
             if not verify:
                 archive.repository.preload([chunk.id for chunk in item.chunks])
@@ -53,7 +58,7 @@ class Batch:
     def fetch(self, ids):
         # Cache only encrypted metadata under this one manifest lock. Large
         # entries and evictions fall through to normal repository reads.
-        keys = [k for k in dict.fromkeys(islice(ids, 64)) if k not in self.data]
+        keys = [k for k in dict.fromkeys(islice(ids, 128)) if k not in self.data]
         for key, value in zip(keys, self.repository.get_many(keys), strict=True):
             while self.data and self.available < len(value):
                 self.available += len(self.data.popitem(last=False)[1])
@@ -77,22 +82,37 @@ class Batch:
             yield self.data[k] if k in self.data else next(stream)
 
 
-def manifests(batch, key, manifest, names):
-    if not 1 <= len(names) <= 32:
+def manifests(batch, key, manifest, names, shallow):
+    if not 1 <= len(names) <= 128:
         raise CommandError("Invalid manifest batch")
     batch.fetch(manifest.archives[name].id for name in names)
-    archives = [Archive(batch, key, manifest, name) for name in names]
-    batch.fetch(chunk for archive in archives for chunk in archive.metadata.items)
     selected = []
-    for archive in archives:
+    for name in names:
+        archive = Archive(batch, key, manifest, name)
+        hint = lookup(archive) if shallow else None
+        selected.append((None if hint else archive, hint))
+
+    batch.fetch(chunk for archive, _ in selected if archive for chunk in archive.metadata.items)
+    records = []
+    chunks = []
+    for archive, hint in selected:
+        if hint is not None:
+            chunks.append(hint)
+            records.append((None, None, hint))
+            continue
         items = archive.iter_items(lambda item: item.path == "manifest.json")
         item = next(items, None)
         if (item is None or next(items, None) is not None
                 or not stat.S_ISREG(item.mode) or item.get("source")):
             raise CommandError(f"Invalid manifest in {archive.name_in_manifest}")
-        selected.append((archive, item))
-    batch.fetch(chunk.id for _, item in selected for chunk in item.chunks)
-    for archive, item in selected:
+        chunks.extend(chunk.id for chunk in item.chunks)
+        records.append((archive, item, None))
+    batch.fetch(chunks)
+    for archive, item, hint in records:
+        if hint is not None:
+            data = key.decrypt(hint, batch.get(hint))
+            print(json.dumps(bytes(data).decode("utf-8")), flush=True)
+            continue
         batch.preload([chunk.id for chunk in item.chunks])
         with io.TextIOWrapper(io.BytesIO()) as output, redirect_stdout(output):
             archive.extract_item(item, stdout=True)
@@ -114,7 +134,7 @@ def read(self, args, repository, manifest, key):
         request = json.loads(line)
         if isinstance(request, dict):
             try:
-                manifests(batch, key, manifest, request["manifests"])
+                manifests(batch, key, manifest, request["manifests"], request.get("shallow", False))
             except Exception as error:
                 raise CommandError(f"Cannot read manifest batch: {error}") from error
             continue

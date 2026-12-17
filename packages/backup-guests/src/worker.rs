@@ -57,6 +57,8 @@ impl BorgClient {
         if let Some(worker) = &self.worker {
             let mode = if Some(program) == option_env!("BORG_READ_HELPER") {
                 "read"
+            } else if Some(program) == option_env!("BORG_CREATE_HELPER") {
+                "create"
             } else if Some(program) == option_env!("BORG_REMOVE_HELPER") {
                 "remove"
             } else {

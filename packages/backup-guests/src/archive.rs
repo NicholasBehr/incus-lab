@@ -316,13 +316,16 @@ impl BorgClient {
         arguments: &[&str],
         directory: Option<&Path>,
     ) -> Result<std::process::Output, String> {
-        let program = if matches!(arguments, ["check", "--verify-data", _])
-            || (arguments.first() == Some(&"prune") && arguments.contains(&"--dry-run"))
-        {
-            option_env!("BORG_READ_HELPER").unwrap_or("borg")
-        } else {
-            "borg"
-        };
+        let program =
+            if arguments.first() == Some(&"create") && arguments.contains(&"manifest.json") {
+                option_env!("BORG_CREATE_HELPER").unwrap_or("borg")
+            } else if matches!(arguments, ["check", "--verify-data", _])
+                || (arguments.first() == Some(&"prune") && arguments.contains(&"--dry-run"))
+            {
+                option_env!("BORG_READ_HELPER").unwrap_or("borg")
+            } else {
+                "borg"
+            };
         let mut command = self.command(program);
         command.args(arguments);
         if let Some(directory) = directory {

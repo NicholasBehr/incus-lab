@@ -91,18 +91,29 @@ impl BorgClient {
     }
 }
 
-pub(crate) const MANIFEST_BATCH: usize = 32;
+pub(crate) const MANIFEST_BATCH: usize = 128;
 
 impl Reader<'_> {
     /// Pipeline the archive, item and manifest fetches over Borg RPC. Bound
     /// each request so neither side has to buffer an entire long history.
     pub(crate) fn manifests(&mut self, chunk: &[String]) -> Result<Vec<Manifest>, String> {
+        self.read_manifests(chunk, false)
+    }
+
+    pub(crate) fn read_manifests(
+        &mut self,
+        chunk: &[String],
+        shallow: bool,
+    ) -> Result<Vec<Manifest>, String> {
         // Drain this bounded response before validating individual entries.
         // Rejecting an early manifest must not break the helper's output pipe.
         let mut records = Vec::with_capacity(chunk.len());
         if let Some(session) = &mut self.session {
-            serde_json::to_writer(&mut session.input, &serde_json::json!({"manifests":chunk}))
-                .map_err(|e| e.to_string())?;
+            serde_json::to_writer(
+                &mut session.input,
+                &serde_json::json!({"manifests":chunk,"shallow":shallow}),
+            )
+            .map_err(|e| e.to_string())?;
             session.input.write_all(b"\n").map_err(|e| e.to_string())?;
         }
         for name in chunk {

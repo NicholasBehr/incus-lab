@@ -45,7 +45,11 @@ def execute(channel, listener, scripts):
     os.fchdir(fds[3])
     os.close(fds[3])
     sys.argv = ["borg", *args]
-    if mode == "native":
+    if mode == "create":
+        from borg_manifest import install_writer
+        install_writer()
+        main()
+    elif mode == "native":
         main()
     else:
         runpy.run_path(scripts[mode], run_name="__main__")

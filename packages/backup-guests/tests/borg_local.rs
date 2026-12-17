@@ -567,6 +567,7 @@ fn retained_image_is_shared_verified_and_required_for_recovery() {
     assert!(client.history(Some("fixt"), false).unwrap().is_empty());
     let history = client.history(Some("fixture"), true).unwrap();
     assert_eq!(history, vec![(catalog[0].clone(), Ok(()))]);
+    assert_eq!(client.history(Some("fixture"), false).unwrap(), history);
     assert_eq!(catalog[0].archive, archive);
     client.verify_recovery_point(&catalog[0]).unwrap();
     assert!(catalog[0].image_retained);
@@ -619,6 +620,31 @@ fn retained_image_is_shared_verified_and_required_for_recovery() {
     assert!(local_image_recovery
         .join("volumes/persist/marker")
         .is_file());
+
+    if option_env!("BORG_CREATE_HELPER").is_some() {
+        // Recreating an archive can copy its comment verbatim. Keep the
+        // original chunk reachable via the checkpoint, but change the file.
+        let target = format!("{repo}::{archive}");
+        let info = borg(&["info", "--json", &target], &root, None);
+        let info: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+        let comment = info["archives"][0]["comment"].as_str().unwrap();
+        assert!(comment.starts_with("backup-guests:manifest:1:"));
+        assert!(borg(&["delete", &target], &root, None).status.success());
+        manifest.recovery_metadata.capture_timestamp_unix += 1;
+        fs::write(
+            stage.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(borg(
+            &["create", "--comment", comment, &target, "manifest.json"],
+            &root,
+            Some(&stage)
+        )
+        .status
+        .success());
+        assert_eq!(client.history(None, false).unwrap()[0].0.manifest, manifest);
+    }
     fs::remove_dir_all(root).unwrap();
 }
 

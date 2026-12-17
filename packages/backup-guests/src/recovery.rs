@@ -199,7 +199,7 @@ impl BorgClient {
         Ok(format!("{}::{archive}", self.repository))
     }
     pub fn recovery_catalog(&self) -> Result<Vec<RecoveryPoint>, String> {
-        self.with_reader(false, |reader| reader.catalog(None))
+        self.with_reader(false, |reader| reader.catalog(None, false))
     }
 
     pub fn retained_image(&self, value: &str) -> Result<ImageRecord, String> {
@@ -208,7 +208,7 @@ impl BorgClient {
 
     pub fn history(&self, only: Option<&str>, verify: bool) -> Result<Vec<HistoryEntry>, String> {
         self.with_reader(false, |reader| {
-            let points = reader.catalog(only)?;
+            let points = reader.catalog(only, !verify)?;
             let mut images = BTreeMap::new();
             let mut results = Vec::new();
             for point in points {
@@ -256,7 +256,7 @@ impl crate::reader::Reader<'_> {
         })
     }
 
-    fn catalog(&mut self, only: Option<&str>) -> Result<Vec<RecoveryPoint>, String> {
+    fn catalog(&mut self, only: Option<&str>, shallow: bool) -> Result<Vec<RecoveryPoint>, String> {
         let mut result = Vec::new();
         let candidate = only.map(|name| format!("--prod--{name}--backup-guests-"));
         let mut names = Vec::new();
@@ -282,7 +282,7 @@ impl crate::reader::Reader<'_> {
             names.push(archive.clone());
         }
         for chunk in names.chunks(crate::reader::MANIFEST_BATCH) {
-            for (archive, manifest) in chunk.iter().zip(self.manifests(chunk)?) {
+            for (archive, manifest) in chunk.iter().zip(self.read_manifests(chunk, shallow)?) {
                 // Delimiters may occur inside a service name. Only authenticated
                 // manifest classification decides whether this is production history.
                 if manifest.project != "prod" || only.is_some_and(|name| manifest.instance != name)

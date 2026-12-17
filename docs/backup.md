@@ -208,11 +208,23 @@ in a fresh child with its own repository, cache state and adapter hooks. The
 parent never opens a repository. Append-only and full-access commands have
 independent workers and sockets. Private recovery export runs separately.
 
-History, removal and retention read manifest metadata in groups of 32.
+History, removal and retention read manifest metadata in groups of up to 128.
 An in-memory cache holds up to 16 MiB of encrypted metadata under one Borg
 read lock. Borg authenticates and decodes the chunks, including cache hits.
-The cache ends with the read phase. Data verification still reads archive
-contents and checks file layouts and retained images.
+The cache ends with the read phase.
+
+For ordinary `history`, new service archives can skip downloading the file
+list. The encrypted Borg archive comment contains a reference to the single
+chunk holding the actual `manifest.json`. A keyed digest binds that reference
+to the archive name and ordered item stream. The reader checks the binding
+against the current archive header and fetches the chunk through Borg.
+There is no second copy of the manifest or separate catalog to refresh.
+Existing archives, multi-chunk manifests and copied comments with stale
+bindings use the file list. No migration is required.
+
+Post-upload readback checks the reference against the archived file.
+`history --verify`, recovery, removal and retention still traverse the
+archive items. Data verification checks contents, layouts and retained images.
 Repository verification checks encryption and repository identity under the
 same lock as Borg's full `check --verify-data`. Recovery export reads the
 repository ID and encrypted key together and checks the ID in the key header.

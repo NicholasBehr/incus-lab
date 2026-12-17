@@ -8,13 +8,16 @@
   coreutils,
   python3,
   writeShellScript,
+  writeTextDir,
 }:
 let
+  manifestModule = writeTextDir "borg_manifest.py" (builtins.readFile ./src/borg_manifest.py);
+  borgPath = lib.escapeShellArg "${manifestModule}:${borgbackup}/${python3.sitePackages}:${python3.pkgs.makePythonPath borgbackup.propagatedBuildInputs}";
   adapter =
     name: script:
     writeShellScript "backup-guests-borg-${name}" ''
       export PYTHONNOUSERSITE=1
-      export PYTHONPATH=${lib.escapeShellArg "${borgbackup}/${python3.sitePackages}:${python3.pkgs.makePythonPath borgbackup.propagatedBuildInputs}"}
+      export PYTHONPATH=${borgPath}
       exec ${python3.interpreter} ${script} "$@"
     '';
 in
@@ -40,10 +43,11 @@ serviceRustPlatform.buildRustPackage {
     openssh
   ];
   nativeBuildInputs = [ makeWrapper ];
+  BORG_CREATE_HELPER = adapter "create" ./src/borg_manifest.py;
   BORG_WORKER = writeShellScript "backup-guests-borg-worker" ''
     if [ "$1" = serve ]; then
       export PYTHONNOUSERSITE=1
-      export PYTHONPATH=${lib.escapeShellArg "${borgbackup}/${python3.sitePackages}:${python3.pkgs.makePythonPath borgbackup.propagatedBuildInputs}"}
+      export PYTHONPATH=${borgPath}
       exec ${python3.interpreter} -P ${./src/borg_worker.py} "$@" ${./src/borg_read.py} ${./src/borg_remove.py}
     fi
     exec ${python3.interpreter} -IS ${./src/borg_worker.py} "$@"

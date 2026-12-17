@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Restrict both delay queues to the nested, synthetic Borg server.
 set -euo pipefail
-[[ -f /etc/incus-backup-synthetic-host-lab && $# == 2 ]]
+[[ -f /etc/incus-backup-synthetic-host-lab ]]
+[[ $# == 2 || ( $# == 3 && $3 == --dense ) ]]
 [[ $(hostname -s) == backup-guests-lab ]]
 [[ -z $(compgen -e | grep '^BORG_' || true) ]]
 modprobe sch_netem
@@ -26,16 +27,18 @@ settings = json.loads(Path("/etc/backup-guests-environment.json").read_text())
 if settings["BORG_REPO"] != "ssh://borg@10.78.0.3/./repo" or "/root/borg-backup-key" not in settings["BORG_RSH"]:
     sys.exit("unexpected lab configuration")
 env = dict(os.environ, **{k: v for k, v in settings.items() if v})
-env["BORG_REPO"] += "-scale"
-for command in ("history scale-00 --json", "history --json", "prune --plan", "history scale-00 --verify"):
+dense = len(sys.argv) == 4
+env["BORG_REPO"] += "-dense" if dense else "-scale"
+commands = ("history scale-00 --json", "history --json", "prune --plan", "history scale-00 --verify")
+for command in (("history --json",) if dense else commands):
     results = []
-    for binary in sys.argv[1:]:
+    for binary in sys.argv[1:3]:
         start = time.monotonic()
         results.append(subprocess.check_output([binary, *command.split()], env=env,
                                                stderr=subprocess.PIPE, timeout=300))
         print(binary, command, round(time.monotonic() - start, 3), flush=True)
     if results[0] != results[1]:
         sys.exit(f"{command}: output mismatch")
-    if command == "history --json" and len(json.loads(results[0])) != 192:
+    if command == "history --json" and len(json.loads(results[0])) != (8 if dense else 192):
         sys.exit("incomplete scale fixture")
 PY
