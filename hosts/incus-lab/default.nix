@@ -14,6 +14,7 @@
 
   services.incusBackup = {
     enable = true;
+    maintenance.enable = true;
     package = pkgs.callPackage ../../packages/backup-guests/package.nix { };
     repositoryFile = "/var/lib/incus-backup-credentials/repository";
     passphraseFile = "/var/lib/incus-backup-credentials/passphrase";

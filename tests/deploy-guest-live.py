@@ -51,7 +51,7 @@ def main():
         unit = run("systemctl", "cat", "backup-guests.service")
         assert "BORG_REPO=ssh://borg@10.78.0.3/./repo" in unit, "synthetic Borg only"
         backup = next(Path(p) for p in references if Path(p).name.endswith("-backup-guests-0.1.0"))
-        unit, count = re.subn(r"(?m)^ExecStart=.*?/bin/backup-guests run --yes$", f"ExecStart={backup}/bin/backup-guests run %i --yes --wait", unit)
+        unit, count = re.subn(r"(?m)^ExecStart=.*?/bin/backup-guests run --yes(?: --wait)?$", f"ExecStart={backup}/bin/backup-guests run %i --yes --wait", unit)
         assert count == 1
         template.write_text(unit)
         run("systemctl", "daemon-reload")

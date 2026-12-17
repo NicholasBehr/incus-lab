@@ -11,11 +11,14 @@ runner uses the host's local Incus socket and ZFS tools.
 
 The [bare-metal configuration](../hosts/incus-lab/default.nix) enables backup
 timers. In the host timezone (`Europe/Zurich`), capture runs daily at 02:00
-and repository verification on Sunday at 03:00. If scheduled pruning is
-enabled separately (`services.incusBackup.maintenance.enable`), its default
-is Sunday at 05:00. Timers catch up missed runs. Commands share a nonblocking
-host-wide lock. Allow each job time to finish and monitor failures and the
-age of each service's latest verified point. Use the
+and full repository verification runs on Sunday at 03:00. The host enables
+weekly pruning on Sunday at 05:00 (`services.incusBackup.maintenance.enable`).
+Persistent timers catch up missed runs. When queued together, systemd orders
+capture before verification and both before pruning. Each scheduled command
+uses `--wait` for the shared host backup and lifecycle lock, so a long run
+delays the next job. Manual commands fail on contention by default.
+Pruning still checks for pending operations and performs its own full data
+check. Monitor failures and the age of each service's latest verified point. Use the
 [backup lab](backup-testing.md) for disposable Incus, ZFS and Borg tests.
 
 ## Credential enrollment
@@ -339,7 +342,7 @@ so a failure can leave some series pruned. Local cleanup waits for a fresh
 listing that agrees with Borg's retention decisions.
 A named prune selects exactly that service on this host, including its retained
 volume copies; other services remain untouched. Retention keeps 7 daily, 4 weekly,
-12 monthly and 3 yearly points per service according to
+and 3 monthly points per service according to
 [Borg 1 retention semantics](https://borgbackup.readthedocs.io/en/stable/usage/prune.html).
 It discovers historical services from repository manifests, so a
 deleted service still has a retention series even after all its local volumes

@@ -69,7 +69,7 @@ let
       Type = "oneshot";
       User = "root";
       ExecStart =
-        if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests run --yes";
+        if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests run --yes --wait";
       LoadCredential = borgCredentials;
       StateDirectory = "incus-backup";
       StateDirectoryMode = "0700";
@@ -199,15 +199,19 @@ in
           inherit (backupService)
             path
             requires
-            after
             wants
             unitConfig
             ;
+          # Order persistent timers on catch-up without pulling other jobs in.
+          after = backupService.after ++ [
+            "backup-guests.service"
+            "backup-guests-verify.service"
+          ];
           serviceConfig = {
             Type = "oneshot";
             User = "root";
             ExecStart =
-              if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests prune --yes";
+              if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests prune --yes --wait";
             LoadCredential = borgCredentials;
             StateDirectory = "incus-backup";
             StateDirectoryMode = "0700";
@@ -231,13 +235,17 @@ in
           description = "Verify production Incus Borg backup data";
           path = borgPath;
           environment = borgEnvironment;
-          after = [ "network-online.target" ];
+          after = [
+            "network-online.target"
+            "backup-guests.service"
+          ];
           wants = [ "network-online.target" ];
           unitConfig.RequiresMountsFor = [ "/persist" ];
           serviceConfig = {
             Type = "oneshot";
             User = "root";
-            ExecStart = if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests verify";
+            ExecStart =
+              if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests verify --wait";
             LoadCredential = borgCredentials;
             StateDirectory = "incus-backup";
             StateDirectoryMode = "0700";

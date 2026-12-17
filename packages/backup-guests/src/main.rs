@@ -669,10 +669,10 @@ fn run_backup_locked(
     }
 }
 
-fn verify_backup() -> Result<(), String> {
+fn verify_backup(wait: bool) -> Result<(), String> {
     let repository = borg_repository()?;
     let borg = BorgClient::new(&repository)?;
-    let _store = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))?;
+    let _store = JournalStore::open_with_wait(Path::new("/var/lib/incus-backup/journals"), wait)?;
     borg.verify_data()?;
     println!("Borg repository data verified");
     Ok(())
@@ -680,9 +680,10 @@ fn verify_backup() -> Result<(), String> {
 
 fn maintenance(scope: &cli::Scope) -> Result<(), String> {
     load_environment()?;
-    let borg = BorgClient::new(&borg_repository()?)?.reuse_ssh()?;
-    let store = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))?;
+    let store =
+        JournalStore::open_with_wait(Path::new("/var/lib/incus-backup/journals"), scope.wait)?;
     store.require_no_lifecycle()?;
+    let borg = BorgClient::new(&borg_repository()?)?.reuse_ssh()?;
     let journals = store.pending()?;
     if journals
         .iter()
@@ -1078,9 +1079,9 @@ const HELP: &str = "backup-guests manages recovery points and restores services.
   run [NAME] [--plan | --yes [--wait]]
   history [NAME] [--verify] [--json]
   restore PROJECT [NAME [POINT]] [--list | --plan] [--yes-data-loss] [--replacement-image FINGERPRINT]
-  prune [NAME] [--plan | --yes]
+  prune [NAME] [--plan | --yes [--wait]]
   remove NAME [--yes-data-loss]
-  verify
+  verify [--wait]
   compact
   recovery-export
   abandon-capture NAME POINT
@@ -1312,9 +1313,10 @@ fn main() {
         }
         return;
     }
-    if args.len() == 2 && matches!(args[1].as_str(), "verify" | "compact") {
+    let wait_for_verify = matches!(&args[1..], [cmd, flag] if cmd == "verify" && flag == "--wait");
+    if wait_for_verify || (args.len() == 2 && matches!(args[1].as_str(), "verify" | "compact")) {
         let result = if args[1] == "verify" {
-            load_environment().and_then(|()| verify_backup())
+            load_environment().and_then(|()| verify_backup(wait_for_verify))
         } else {
             // Compaction never silently acquires the host append-only credential.
             (|| {

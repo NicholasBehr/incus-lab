@@ -309,8 +309,10 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
     point.project = "prod".into();
     let stage = stage(&root, &point);
     let mut expected = Vec::new();
-    for service in ["deleted-service", "deleted-service--extra"] {
-        for index in 1..=3 {
+    // The second series has 15 distinct months. Its oldest point is in a
+    // separate year, so either a yearly tier or a fourth monthly slot keeps it.
+    for (service, monthly) in [("deleted-service", false), ("deleted-service--extra", true)] {
+        for index in 1..=if monthly { 15 } else { 3 } {
             let mut manifest: Manifest =
                 serde_json::from_slice(&fs::read(stage.join("manifest.json")).unwrap()).unwrap();
             manifest.instance = service.into();
@@ -328,7 +330,12 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
             .unwrap();
             let name = format!("testhost--prod--{service}--backup-guests-123-{index}");
             let target = format!("{repo}::{name}");
-            let timestamp = format!("2020-01-01T00:00:0{index}");
+            let timestamp = if monthly {
+                let month = 11 + index - 1;
+                format!("{}-{:02}-15T12:00:00", 2019 + month / 12, month % 12 + 1)
+            } else {
+                format!("2020-01-01T00:00:0{index}")
+            };
             assert!(borg(
                 &[
                     "create",
@@ -342,7 +349,7 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
             )
             .status
             .success());
-            if index == 1 || index == 3 {
+            if (monthly && index > 1) || (!monthly && index != 2) {
                 expected.push(name);
             }
         }
@@ -384,7 +391,7 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
             .lines()
             .filter(|n| n.starts_with("testhost--prod--deleted-service--extra--"))
             .count(),
-        3
+        15
     );
     assert!(!names
         .lines()
@@ -402,7 +409,10 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
         .collect();
     preview_names.sort();
     let before = borg(&["list", "--short", repo], &root, None);
-    assert_eq!(String::from_utf8(before.stdout).unwrap().lines().count(), 8);
+    assert_eq!(
+        String::from_utf8(before.stdout).unwrap().lines().count(),
+        20
+    );
     let committed = client.apply_retention("testhost", None, &preview).unwrap();
     assert!(client.apply_retention("testhost", None, &preview).is_err());
     let mut committed_names: Vec<_> = committed
@@ -417,7 +427,7 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
         .collect();
     committed_names.sort();
     assert_eq!(committed_names, preview_names);
-    assert_eq!(committed_names.len(), 4);
+    assert_eq!(committed_names.len(), 16);
     client.compact().unwrap();
     let after = borg(&["list", "--short", repo], &root, None);
     let mut actual: Vec<_> = String::from_utf8(after.stdout)
