@@ -62,6 +62,38 @@ Once enrollment and application checks pass, use the
 [backup runbook](backup.md) to capture and verify the first off-host recovery
 point for both volumes and the image.
 
+## Administration overview
+
+The guest schedules eligible daily cron jobs for 02:00–06:00 UTC and allocates
+32 MiB for OPcache interned strings. After root rotation, check that
+`nextcloud-occ config:system:get maintenance_window_start` prints `2`.
+Recheck OPcache in Administration Settings → Overview after normal traffic
+has warmed the cache.
+
+If Overview reports pending MIME type migrations, verify a fresh recovery
+point for both volumes and the image. During low usage, have the operator run
+the following once in the guest, coordinated with backups and root rotation.
+The repair can run other expensive steps and may take a long time.
+
+```sh
+nextcloud-occ maintenance:repair --include-expensive
+nextcloud-occ setupchecks
+```
+
+Nextcloud 35.0.4 recommends PostgreSQL 14 through 18. Nextcloud and Office
+share a PostgreSQL 19 cluster in this guest. Keep the package and existing
+data directory together. Switching the package to 18 cannot downgrade the
+cluster, and changing the directory could start an empty cluster. Recheck
+support on upgrade. Any move to 18 requires a separately rehearsed logical
+migration of both databases and verification of both applications.
+
+Log Reader requires file logging. This guest uses PHP error logging, so
+inspect the PHP-FPM journal with `journalctl -u phpfpm-nextcloud`. The NixOS
+module disables Nextcloud's built-in integrity checker for the packaged code.
+The single PHP server needs no multi-server ID. AppAPI deployment is relevant
+only for external apps. Set a phone region if local numbers are needed, and
+configure and test outgoing mail before relying on email delivery.
+
 ## Rehearsal and recovery
 
 Build `nextcloud-container-image` and `nextcloud-container-metadata` sequentially

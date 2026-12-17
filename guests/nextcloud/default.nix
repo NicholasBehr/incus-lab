@@ -131,6 +131,7 @@ in
     extraApps = {
       inherit (pkgs.nextcloud35Packages.apps) eurooffice;
     };
+    phpOptions."opcache.interned_strings_buffer" = "32";
     poolSettings = {
       pm = "ondemand";
       "pm.max_children" = 8;
@@ -140,6 +141,7 @@ in
     settings = {
       datadirectory = nextcloudData;
       log_type = "errorlog";
+      maintenance_window_start = 2; # UTC, after the scheduled backup start in Zurich.
       trusted_proxies = [ "127.0.0.1" ];
       "simpleSignUpLink.shown" = false;
     };
