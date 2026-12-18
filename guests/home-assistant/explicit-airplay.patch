@@ -1,0 +1,469 @@
+diff --git a/homeassistant/components/apple_tv/__init__.py b/homeassistant/components/apple_tv/__init__.py
+--- a/homeassistant/components/apple_tv/__init__.py
++++ b/homeassistant/components/apple_tv/__init__.py
+@@ -28,11 +28,17 @@
+ 
+ from .const import (
+     CONF_CREDENTIALS,
++    CONF_EXPLICIT_AIRPLAY,
+     CONF_IDENTIFIERS,
+     CONF_START_OFF,
+     DOMAIN,
+     SIGNAL_CONNECTED,
+     SIGNAL_DISCONNECTED,
++)
++from .explicit_airplay import (
++    ExplicitAirPlayError,
++    async_device,
++    async_tailscale_address,
+ )
+ from .services import async_setup_services
+ 
+@@ -270,6 +276,15 @@
+             config_entry.data.get(CONF_IDENTIFIERS, [config_entry.unique_id])
+         )
+         address: str = config_entry.data[CONF_ADDRESS]
++        if CONF_EXPLICIT_AIRPLAY in config_entry.data:
++            try:
++                endpoint = await async_tailscale_address(address)
++                return await async_device(
++                    endpoint, config_entry.data[CONF_EXPLICIT_AIRPLAY]
++                )
++            except ExplicitAirPlayError as err:
++                _LOGGER.debug("Explicit AirPlay endpoint unavailable: %s", err)
++                return None
+         hass = self.hass
+ 
+         # Only scan for and set up protocols that was successfully paired
+diff --git a/homeassistant/components/apple_tv/config_flow.py b/homeassistant/components/apple_tv/config_flow.py
+--- a/homeassistant/components/apple_tv/config_flow.py
++++ b/homeassistant/components/apple_tv/config_flow.py
+@@ -36,7 +36,20 @@
+ from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
+ 
+ from . import AppleTvConfigEntry
+-from .const import CONF_CREDENTIALS, CONF_IDENTIFIERS, CONF_START_OFF, DOMAIN
++from .const import (
++    CONF_CREDENTIALS,
++    CONF_EXPLICIT_AIRPLAY,
++    CONF_IDENTIFIERS,
++    CONF_START_OFF,
++    DOMAIN,
++)
++from .explicit_airplay import (
++    AirPlayDetails,
++    ExplicitAirPlayError,
++    async_device,
++    async_read_details,
++    async_tailscale_address,
++)
+ 
+ _LOGGER = logging.getLogger(__name__)
+ 
+@@ -108,6 +121,8 @@
+     VERSION = 1
+ 
+     scan_filter: str | None = None
++    explicit_airplay: bool = False
++    airplay_details: AirPlayDetails | None = None
+     atv: BaseConfig | None = None
+     atv_identifiers: list[str] | None = None
+     _host: str  # host in zeroconf discovery info, should not be accessed by other flows
+@@ -170,7 +185,11 @@
+             "name": entry_data[CONF_NAME],
+             "type": "Apple TV",
+         }
+-        self.scan_filter = self.unique_id
++        self.airplay_details = entry_data.get(CONF_EXPLICIT_AIRPLAY)
++        self.explicit_airplay = self.airplay_details is not None
++        self.scan_filter = (
++            entry_data[CONF_ADDRESS] if self.explicit_airplay else self.unique_id
++        )
+         return await self.async_step_restore_device()
+ 
+     async def async_step_restore_device(
+@@ -191,9 +210,13 @@
+         """Handle the initial step."""
+         errors = {}
+         if user_input is not None:
+-            self.scan_filter = user_input[DEVICE_INPUT]
++            self.scan_filter = user_input[DEVICE_INPUT].strip()
++            self.explicit_airplay = user_input.get(CONF_EXPLICIT_AIRPLAY, False)
++            self.airplay_details = None
+             try:
+                 await self.async_find_device()
++            except ExplicitAirPlayError:
++                errors["base"] = "explicit_airplay_failed"
+             except DeviceNotFound:
+                 errors["base"] = "no_devices_found"
+             except DeviceAlreadyConfigured:
+@@ -211,7 +234,12 @@
+ 
+         return self.async_show_form(
+             step_id="user",
+-            data_schema=probatio.Schema({probatio.Required(DEVICE_INPUT): str}),
++            data_schema=probatio.Schema(
++                {
++                    probatio.Required(DEVICE_INPUT): str,
++                    probatio.Optional(CONF_EXPLICIT_AIRPLAY, default=False): bool,
++                }
++            ),
+             errors=errors,
+         )
+ 
+@@ -239,11 +267,11 @@
+         # looking up the device by all its identifiers
+         # in the next block.
+         await self.async_set_unique_id(unique_id)
+-        self._abort_if_unique_id_configured(updates={CONF_ADDRESS: host})
++        self._abort_if_discovered_device_configured(host)
+ 
+         if existing_unique_id := self._entry_unique_id_from_identifers({unique_id}):
+             await self.async_set_unique_id(existing_unique_id)
+-            self._abort_if_unique_id_configured(updates={CONF_ADDRESS: host})
++            self._abort_if_discovered_device_configured(host)
+ 
+         self._async_abort_entries_match({CONF_ADDRESS: host})
+ 
+@@ -253,6 +281,23 @@
+         # device, one per protocol, which is undesired.
+         self.scan_filter = host
+         return await self.async_find_device_wrapper(self.async_found_zeroconf_device)
++
++    @callback
++    def _abort_if_discovered_device_configured(self, host: str) -> None:
++        """Keep the explicit Tailscale address if LAN advertisements appear."""
++        entry = (
++            self.hass.config_entries.async_entry_for_domain_unique_id(
++                DOMAIN, self.unique_id
++            )
++            if self.unique_id is not None
++            else None
++        )
++        updates = (
++            None
++            if entry and CONF_EXPLICIT_AIRPLAY in entry.data
++            else {CONF_ADDRESS: host}
++        )
++        self._abort_if_unique_id_configured(updates=updates)
+ 
+     async def _async_aggregate_discoveries(self, host: str, unique_id: str) -> None:
+         """Wait for multiple zeroconf services to be discovered an aggregate them."""
+@@ -325,9 +370,7 @@
+         await self.async_set_unique_id(self.device_identifier)
+         # but be sure to update the address if its changed so the scanner
+         # will probe the new address
+-        self._abort_if_unique_id_configured(
+-            updates={CONF_ADDRESS: str(self.atv.address)}
+-        )
++        self._abort_if_discovered_device_configured(str(self.atv.address))
+         return await self.async_step_confirm()
+ 
+     async def async_find_device_wrapper(
+@@ -342,6 +385,8 @@
+         """
+         try:
+             await self.async_find_device(allow_exist)
++        except ExplicitAirPlayError:
++            return self.async_abort(reason="explicit_airplay_failed")
+         except DeviceNotFound:
+             return self.async_abort(reason="no_devices_found")
+         except DeviceAlreadyConfigured:
+@@ -354,9 +399,18 @@
+ 
+     async def async_find_device(self, allow_exist: bool = False) -> None:
+         """Scan for the selected device to discover services."""
+-        self.atv, self.atv_identifiers = await device_scan(
+-            self.hass, self.scan_filter, self.hass.loop
+-        )
++        if self.explicit_airplay:
++            if not self.scan_filter:
++                raise ExplicitAirPlayError("Expected a Tailscale IPv4 address")
++            address = await async_tailscale_address(self.scan_filter)
++            if self.airplay_details is None:
++                self.airplay_details = await async_read_details(address)
++            self.atv = await async_device(address, self.airplay_details)
++            self.atv_identifiers = self.atv.all_identifiers
++        else:
++            self.atv, self.atv_identifiers = await device_scan(
++                self.hass, self.scan_filter, self.hass.loop
++            )
+         if not self.atv:
+             raise DeviceNotFound
+ 
+@@ -376,6 +430,10 @@
+                 entry.data.get(CONF_IDENTIFIERS, [entry.unique_id])
+             )
+             if all_identifiers.isdisjoint(existing_identifiers):
++                continue
++            if self.explicit_airplay or CONF_EXPLICIT_AIRPLAY in entry.data:
++                if not allow_exist:
++                    raise DeviceAlreadyConfigured
+                 continue
+             combined_identifiers = existing_identifiers | all_identifiers
+             if entry.data.get(
+@@ -470,6 +528,12 @@
+             pair_args["name"] = "Home Assistant"
+         if self.protocol is Protocol.DMAP:
+             pair_args["zeroconf"] = await zeroconf.async_get_instance(self.hass)
++
++        if self.explicit_airplay:
++            try:
++                await async_tailscale_address(str(self.atv.address))
++            except ExplicitAirPlayError:
++                return self.async_abort(reason="explicit_airplay_failed")
+ 
+         # Initiate the pairing process
+         abort_reason = None
+@@ -617,6 +681,10 @@
+             CONF_IDENTIFIERS: self.atv_identifiers,
+         }
+ 
++        if self.explicit_airplay:
++            assert self.airplay_details is not None
++            data[CONF_EXPLICIT_AIRPLAY] = self.airplay_details
++
+         existing_entry = await self.async_set_unique_id(
+             self.device_identifier, raise_on_progress=False
+         )
+diff --git a/homeassistant/components/apple_tv/const.py b/homeassistant/components/apple_tv/const.py
+--- a/homeassistant/components/apple_tv/const.py
++++ b/homeassistant/components/apple_tv/const.py
+@@ -3,6 +3,7 @@
+ DOMAIN = "apple_tv"
+ 
+ CONF_CREDENTIALS = "credentials"
++CONF_EXPLICIT_AIRPLAY = "explicit_airplay"
+ CONF_IDENTIFIERS = "identifiers"
+ 
+ CONF_START_OFF = "start_off"
+diff --git a/homeassistant/components/apple_tv/explicit_airplay.py b/homeassistant/components/apple_tv/explicit_airplay.py
+--- /dev/null
++++ b/homeassistant/components/apple_tv/explicit_airplay.py
+@@ -0,0 +1,162 @@
++"""Build an AirPlay configuration without Zeroconf on a Tailscale link."""
++
++import asyncio
++from io import BytesIO
++from ipaddress import IPv4Address, IPv4Network
++import json
++from struct import error as StructError
++from typing import TypedDict
++
++from pyatv import exceptions
++from pyatv.conf import AppleTV
++from pyatv.const import PairingRequirement, Protocol
++from pyatv.core.mdns import Response, Service
++from pyatv.interface import DeviceInfo
++from pyatv.protocols import airplay
++from pyatv.protocols.airplay.utils import (
++    AirPlayMajorVersion,
++    get_protocol_version,
++    parse_features,
++)
++from pyatv.settings import AirPlayVersion
++from pyatv.support.collections import CaseInsensitiveDict
++from pyatv.support.device_info import lookup_version
++from pyatv.support.dns import parse_txt_dict
++from pyatv.support.http import http_connect
++from pyatv.support.rtsp import RtspSession
++
++TAILSCALE_IPV4 = IPv4Network("100.64.0.0/10")
++AIRPLAY_PORT = 7000
++AIRPLAY_TYPE = "_airplay._tcp.local"
++
++# Preserve protocol capabilities and access requirements without persisting
++# unrelated metadata or private material from the receiver's plist.
++AIRPLAY_PROPERTIES = {
++    "acl", "act", "deviceid", "features", "flags", "ft",
++    "model", "osvers", "pi", "psi", "pw", "sf",
++}
++
++
++class AirPlayDetails(TypedDict):
++    """Persisted receiver details for explicit AirPlay."""
++
++    name: str
++    properties: dict[str, str]
++
++
++class ExplicitAirPlayError(ValueError):
++    """An explicit endpoint is unavailable or unsupported."""
++
++
++async def async_tailscale_address(host: str) -> IPv4Address:
++    """Require a Tailscale IPv4 address and a route through the guest's tunnel."""
++    try:
++        address = IPv4Address(host)
++    except ValueError as err:
++        raise ExplicitAirPlayError("Expected a Tailscale IPv4 address") from err
++    if address not in TAILSCALE_IPV4:
++        raise ExplicitAirPlayError("Expected a Tailscale IPv4 address")
++    try:
++        process = await asyncio.create_subprocess_exec(
++            "ip", "-j", "-4", "route", "get", str(address),
++            stdout=asyncio.subprocess.PIPE,
++            stderr=asyncio.subprocess.DEVNULL,
++        )
++        output, _ = await process.communicate()
++        routes = json.loads(output) if process.returncode == 0 else []
++    except (OSError, ValueError) as err:
++        raise ExplicitAirPlayError("Cannot resolve the Tailscale route") from err
++    if not routes or routes[0].get("dev") != "tailscale0":
++        raise ExplicitAirPlayError("Receiver has no route through tailscale0")
++    return address
++
++
++async def async_read_details(address: IPv4Address) -> AirPlayDetails:
++    """Read the receiver's AirPlay contact and capabilities using RTSP."""
++    try:
++        async with asyncio.timeout(8):
++            connection = await http_connect(str(address), AIRPLAY_PORT)
++            try:
++                info = await RtspSession(connection).info()
++            finally:
++                connection.close()
++        txt = info.get("txtAirPlay")
++        properties = CaseInsensitiveDict()
++        if isinstance(txt, bytes):
++            properties.update({
++                key: value.decode("utf-8", "replace")
++                for key, value in parse_txt_dict(BytesIO(txt), len(txt)).items()
++                if key.lower() in AIRPLAY_PROPERTIES
++            })
++        if "features" not in properties and "ft" not in properties:
++            advertised = info["features"]
++            features = (
++                int(parse_features(advertised))
++                if isinstance(advertised, str)
++                else int(advertised)
++            )
++            properties["features"] = f"0x{features & 0xffffffff:08x},0x{features >> 32:08x}"
++        if "features" not in properties:
++            properties["features"] = properties["ft"]
++        for field, key in (("deviceid", "deviceID"), ("model", "model")):
++            if field not in properties and isinstance(info.get(key), str):
++                properties[field] = info[key]
++        if "flags" not in properties and "sf" not in properties:
++            properties["flags"] = hex(int(info["statusFlags"]))
++        if "osvers" not in properties:
++            properties["osvers"] = lookup_version(info.get("osBuildVersion")) or ""
++        name = info.get("name")
++    except (
++        OSError,
++        TimeoutError,
++        KeyError,
++        TypeError,
++        ValueError,
++        EOFError,
++        StructError,
++        exceptions.ProtocolError,
++        exceptions.ConnectionFailedError,
++    ) as err:
++        raise ExplicitAirPlayError("Could not read AirPlay receiver details") from err
++    return {
++        "name": name if isinstance(name, str) and name else "Apple TV",
++        "properties": dict(properties),
++    }
++
++
++async def async_device(address: IPv4Address, details: AirPlayDetails) -> AppleTV:
++    """Build the config used by both native pairing and ordinary reconnects."""
++    properties = CaseInsensitiveDict(details["properties"])
++    version = properties.get("osvers", "").split(".", 1)[0]
++    if (
++        not properties.get("deviceid")
++        or not properties.get("model", "").startswith("AppleTV")
++        or not version.isascii()
++        or not version.isdecimal()
++        or int(version) < 13
++    ):
++        raise ExplicitAirPlayError("Receiver did not identify a supported Apple TV")
++
++    record = Service(AIRPLAY_TYPE, details["name"], address, AIRPLAY_PORT, properties)
++    result = airplay.airplay_service_handler(record, Response([record], False, None))
++    if result is None:
++        raise ExplicitAirPlayError("Receiver did not provide an AirPlay service")
++    name, service = result
++    device_info = DeviceInfo(airplay.device_info(AIRPLAY_TYPE, properties))
++    try:
++        await airplay.service_info(service, device_info, {Protocol.AirPlay: service})
++        protocol_version = get_protocol_version(service, AirPlayVersion.Auto)
++    except ValueError as err:
++        raise ExplicitAirPlayError("Receiver advertised invalid AirPlay capabilities") from err
++    if (
++        protocol_version is not AirPlayMajorVersion.AirPlayV2
++        or service.requires_password
++        or service.pairing in {PairingRequirement.Disabled, PairingRequirement.Unsupported}
++    ):
++        raise ExplicitAirPlayError("Receiver does not support AirPlay 2 PIN pairing")
++
++    # Apple TV exposes the playback tunnel after authenticated HAP pairing.
++    service.pairing = PairingRequirement.Mandatory
++    config = AppleTV(address, name, device_info=device_info)
++    config.add_service(service)
++    return config
+diff --git a/homeassistant/components/apple_tv/strings.json b/homeassistant/components/apple_tv/strings.json
+--- a/homeassistant/components/apple_tv/strings.json
++++ b/homeassistant/components/apple_tv/strings.json
+@@ -8,6 +8,7 @@
+       "inconsistent_device": "Expected protocols were not found during discovery. This normally indicates a problem with multicast DNS (Zeroconf). Please try adding the device again.",
+       "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]",
+       "ipv6_not_supported": "IPv6 is not supported.",
++      "explicit_airplay_failed": "Could not read a supported Apple TV over Tailscale. Check the IPv4 address, access policy, and AirPlay settings.",
+       "no_devices_found": "[%key:common::config_flow::abort::no_devices_found%]",
+       "setup_failed": "Failed to set up device.",
+       "unknown": "[%key:common::config_flow::error::unknown%]"
+@@ -16,6 +17,7 @@
+       "already_configured": "[%key:common::config_flow::abort::already_configured_device%]",
+       "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]",
+       "invalid_pin": "Invalid PIN",
++      "explicit_airplay_failed": "Could not read a supported Apple TV over Tailscale. Check the IPv4 address, access policy, and AirPlay settings.",
+       "no_devices_found": "[%key:common::config_flow::abort::no_devices_found%]",
+       "unknown": "[%key:common::config_flow::error::unknown%]"
+     },
+@@ -54,9 +56,10 @@
+       },
+       "user": {
+         "data": {
+-          "device_input": "[%key:common::config_flow::data::device%]"
++          "device_input": "[%key:common::config_flow::data::device%]",
++          "explicit_airplay": "Connect directly over Tailscale"
+         },
+-        "description": "Start by entering the device name (e.g. Kitchen or Bedroom) or IP address of the Apple TV you want to add.\n\nIf you cannot see your device or experience any issues, try specifying the device IP address.",
++        "description": "Start by entering the device name (e.g. Kitchen or Bedroom) or IP address of the Apple TV you want to add.\n\nIf you cannot see your device or experience any issues, try specifying the device IP address. For Tailscale, enter the Apple TV Tailscale IPv4 address and select Connect directly over Tailscale.",
+         "title": "Set up a new Apple TV"
+       }
+     }
+diff --git a/homeassistant/components/apple_tv/translations/en.json b/homeassistant/components/apple_tv/translations/en.json
+--- a/homeassistant/components/apple_tv/translations/en.json
++++ b/homeassistant/components/apple_tv/translations/en.json
+@@ -8,6 +8,7 @@
+             "inconsistent_device": "Expected protocols were not found during discovery. This normally indicates a problem with multicast DNS (Zeroconf). Please try adding the device again.",
+             "invalid_auth": "Invalid authentication",
+             "ipv6_not_supported": "IPv6 is not supported.",
++            "explicit_airplay_failed": "Could not read a supported Apple TV over Tailscale. Check the IPv4 address, access policy, and AirPlay settings.",
+             "no_devices_found": "No devices found on the network",
+             "setup_failed": "Failed to set up device.",
+             "unknown": "Unexpected error"
+@@ -16,6 +17,7 @@
+             "already_configured": "Device is already configured",
+             "invalid_auth": "Invalid authentication",
+             "invalid_pin": "Invalid PIN",
++            "explicit_airplay_failed": "Could not read a supported Apple TV over Tailscale. Check the IPv4 address, access policy, and AirPlay settings.",
+             "no_devices_found": "No devices found on the network",
+             "unknown": "Unexpected error"
+         },
+@@ -54,9 +56,10 @@
+             },
+             "user": {
+                 "data": {
+-                    "device_input": "Device"
++                    "device_input": "Device",
++                    "explicit_airplay": "Connect directly over Tailscale"
+                 },
+-                "description": "Start by entering the device name (e.g. Kitchen or Bedroom) or IP address of the Apple TV you want to add.\n\nIf you cannot see your device or experience any issues, try specifying the device IP address.",
++                "description": "Start by entering the device name (e.g. Kitchen or Bedroom) or IP address of the Apple TV you want to add.\n\nIf you cannot see your device or experience any issues, try specifying the device IP address. For Tailscale, enter the Apple TV Tailscale IPv4 address and select Connect directly over Tailscale.",
+                 "title": "Set up a new Apple TV"
+             }
+         }

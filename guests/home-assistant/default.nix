@@ -244,10 +244,22 @@ in
 
   services.home-assistant = {
     enable = true;
-    package = pkgs.home-assistant.overrideAttrs (old: {
-      doInstallCheck = false;
-      patches = (old.patches or [ ]) ++ [ ./declarative-onboarding.patch ];
-    });
+    package =
+      (pkgs.home-assistant.override {
+        packageOverrides = _final: prev: {
+          # https://github.com/home-assistant/core/issues/184270
+          pyatv = prev.pyatv.overridePythonAttrs (old: {
+            patches = (old.patches or [ ]) ++ [ ./pyatv-unicast-services.patch ];
+          });
+        };
+      }).overrideAttrs
+        (old: {
+          doInstallCheck = false;
+          patches = (old.patches or [ ]) ++ [
+            ./declarative-onboarding.patch
+            ./explicit-airplay.patch
+          ];
+        });
     configDir = "/persist/home-assistant";
     # Avoid default_config's Bluetooth, multicast discovery and cloud services.
     # Include dependencies in the immutable image; never install them at runtime.
@@ -333,18 +345,26 @@ in
       };
     };
     home-assistant = {
+      path = [ pkgs.iproute2 ];
       preStart = lib.mkBefore ''
         if [ ! -e /persist/home-assistant/automations.yaml ]; then
           echo '[]' > /persist/home-assistant/automations.yaml
         fi
       '';
-      wants = [ "mosquitto.service" ];
+      wants = [
+        "mosquitto.service"
+        "network-online.target"
+      ];
       requires = [ "home-assistant-state.service" ];
       bindsTo = [ "nftables.service" ];
+      # Zeroconf selects source addresses at startup. Order after the boot
+      # activation attempt but allow local setup before Tailscale enrollment.
       after = [
         "home-assistant-state.service"
         "mosquitto.service"
         "nftables.service"
+        "network-online.target"
+        "service-tailscale-activate.service"
       ];
       serviceConfig.PrivateDevices = true;
     };

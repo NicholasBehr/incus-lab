@@ -218,14 +218,19 @@ else:
 print("PASS: automatic MQTT enrollment" if mode == "seed" else "PASS: original MQTT entry retained")
 
 # The integration picker can list Apple TV even when its Python imports fail.
-# Open the same form as the UI, then cancel before submitting a device address.
+# Open the same form as the UI, then check that direct setup rejects a LAN
+# address before it can attempt discovery or pairing.
 flow_url = "/api/config/config_entries/flow"
 apple = request(flow_url, {"handler": "apple_tv"}, token=token)
 try:
     assert apple["type"] == "form" and apple["step_id"] == "user", apple["type"]
+    result = request(f"{flow_url}/{apple['flow_id']}", {
+        "device_input": "192.0.2.1", "explicit_airplay": True,
+    }, token=token)
+    assert result["errors"]["base"] == "explicit_airplay_failed", result["step_id"]
 finally:
     request(f"{flow_url}/{apple['flow_id']}", token=token, method="DELETE")
-print("PASS: Apple TV setup form loaded")
+print("PASS: Apple TV setup loaded and rejected a non-Tailscale direct address")
 
 assert not {"met", "google_translate", "radio_browser", "shopping_list"}.intersection(
     entry["domain"] for entry in entries
