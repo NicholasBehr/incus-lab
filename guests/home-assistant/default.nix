@@ -252,6 +252,7 @@ in
     # Avoid default_config's Bluetooth, multicast discovery and cloud services.
     # Include dependencies in the immutable image; never install them at runtime.
     extraComponents = [
+      "apple_tv"
       "mqtt"
       "mobile_app"
     ];

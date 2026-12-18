@@ -199,7 +199,7 @@ else:
     tokens = login(proof)
 
 token = tokens["access_token"]
-# The image must enroll MQTT itself. Do not submit a config flow from this test.
+# The image must enroll MQTT itself. Do not start an MQTT flow from this test.
 for _ in range(60):
     config = request("/api/config", token=token)
     entries = request("/api/config/config_entries/entry", token=token)
@@ -216,6 +216,17 @@ if mode == "seed":
 else:
     assert mqtt[0]["entry_id"] == proof["mqtt_entry_id"], "MQTT entry was replaced"
 print("PASS: automatic MQTT enrollment" if mode == "seed" else "PASS: original MQTT entry retained")
+
+# The integration picker can list Apple TV even when its Python imports fail.
+# Open the same form as the UI, then cancel before submitting a device address.
+flow_url = "/api/config/config_entries/flow"
+apple = request(flow_url, {"handler": "apple_tv"}, token=token)
+try:
+    assert apple["type"] == "form" and apple["step_id"] == "user", apple["type"]
+finally:
+    request(f"{flow_url}/{apple['flow_id']}", token=token, method="DELETE")
+print("PASS: Apple TV setup form loaded")
+
 assert not {"met", "google_translate", "radio_browser", "shopping_list"}.intersection(
     entry["domain"] for entry in entries
 ), "onboarding installed undeclared integrations"

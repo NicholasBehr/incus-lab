@@ -1,0 +1,13 @@
+alias: Living room – turn off Hue when Apple TV plays video
+mode: single
+triggers:
+  - trigger: template
+    value_template: >-
+      {{ is_state('media_player.apple_tv', 'playing')
+         and state_attr('media_player.apple_tv', 'media_content_type')
+             in ['video', 'tvshow', 'movie'] }}
+actions:
+  - action: mqtt.publish
+    data:
+      topic: zigbee2mqtt/hue_livingroom/set
+      payload: '{"state":"OFF"}'

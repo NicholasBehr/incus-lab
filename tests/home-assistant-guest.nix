@@ -62,6 +62,7 @@ assert proxy.locations."/zigbee2mqtt/".proxyWebsockets;
 assert builtins.elem "nftables.service" c.systemd.services.home-assistant.bindsTo;
 assert !(c.services.home-assistant.config ? zha);
 assert !(builtins.elem "zha" c.services.home-assistant.extraComponents);
+assert builtins.elem "apple_tv" c.services.home-assistant.extraComponents;
 assert builtins.elem "mqtt" c.services.home-assistant.extraComponents;
 assert c.services.home-assistant.config ? mobile_app;
 assert c.services.home-assistant.config.automation == "!include automations.yaml";

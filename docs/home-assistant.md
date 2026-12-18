@@ -14,7 +14,8 @@ scenes, then rebuild and rotate the root. `configuration.yaml` links to the
 immutable configuration. Create automations in Home Assistant. Its editor
 writes `/persist/home-assistant/automations.yaml`, initialized only if missing.
 Frontend, history and logbook are enabled. `default_config` is omitted
-to avoid Bluetooth, multicast discovery and unrequested cloud integrations.
+to avoid enabling unrelated integrations. Apple TV loads Zeroconf for discovery,
+but the isolated bridge does not forward LAN multicast.
 Home Assistant uses its default HTTP settings. The guest firewall limits port
 8123 to loopback. Tailscale Serve terminates TLS on tailnet port 443 and forwards
 the byte stream to Nginx on `127.0.0.1:8081`. Nginx routes `/zigbee2mqtt/`
@@ -157,6 +158,29 @@ Mobile registration, webhooks and WebSockets use that single HTTPS endpoint;
 there is no extra port or public webhook. Callbacks need a working tailnet
 connection. Standard push notifications can additionally depend on external
 platform push services and Internet access; this does not provide offline push.
+
+## Apple TV and the living room light
+
+After rotating to an image with `apple_tv`, use **Settings → Devices & services
+→ Add integration → Apple TV**. Manual pairing needs a reachable address.
+The LAN address is blocked by design. Try the Apple TV's Tailscale IPv4 address
+if it has joined the tailnet and policy allows access. Pairing still requires
+the TV to respond to discovery and control requests over that path. Enter the
+pairing PIN in Home Assistant.
+
+If selecting Apple TV immediately gives `Invalid handler specified`, check
+the deployed image revision and Home Assistant logs before troubleshooting
+connectivity. The picker can list Apple TV even when its setup code fails
+to import. Look for `apple_tv.config_flow`, `pyatv` or `ModuleNotFoundError`
+under **Settings → System → Logs**. Runtime pip is disabled, so missing
+dependencies require an updated image.
+
+Check the player entity and its `media_content_type` in **Developer tools →
+States** during playback. Paste [the automation](livingroom-apple-tv.yaml)
+into a new automation's YAML editor, replacing both occurrences of
+`media_player.apple_tv` with the actual entity ID. It sends one off command
+when video starts or resumes. Music and unknown types are ignored. Pausing
+or stopping leaves the light alone, and the wall switch still works.
 
 ## Upgrade and recovery
 

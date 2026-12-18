@@ -1,0 +1,27 @@
+alias: Living room – Shelly switch and Hue strip
+mode: queued
+triggers:
+  - trigger: mqtt
+    topic: zigbee2mqtt/button_livingroom
+variables:
+  press: "{{ trigger.payload_json.action | default('') }}"
+  commands:
+    1_single: {state: "ON", gradient_scene: blossom}
+    1_double: {state: "ON", gradient_scene: beginnings}
+    2_single: {state: "ON", color_temp: warm, brightness: 254}
+    2_double: {state: "ON", color_temp: warm, brightness: 127}
+    3_single:
+      state: "ON"
+      brightness: 127
+      effect: sparkle
+      effect_speed: 0.6
+      effect_color: "#FFAA55"
+    4_single: {state: "TOGGLE"}
+conditions:
+  - condition: template
+    value_template: "{{ press in commands }}"
+actions:
+  - action: mqtt.publish
+    data:
+      topic: zigbee2mqtt/hue_livingroom/set
+      payload: "{{ commands[press] | to_json }}"
