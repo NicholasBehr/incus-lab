@@ -162,11 +162,35 @@ platform push services and Internet access; this does not provide offline push.
 ## Apple TV and the living room light
 
 After rotating to an image with `apple_tv`, use **Settings → Devices & services
-→ Add integration → Apple TV**. Manual pairing needs a reachable address.
-The LAN address is blocked by design. Try the Apple TV's Tailscale IPv4 address
-if it has joined the tailnet and policy allows access. Pairing still requires
-the TV to respond to discovery and control requests over that path. Enter the
-pairing PIN in Home Assistant.
+→ Add integration → Apple TV**. Enter the Apple TV's Tailscale IPv4 address and
+select **Connect directly over Tailscale**. Wake the Apple TV and make sure
+AirPlay is enabled. Continue when Home Assistant shows the device
+confirmation, then enter the PIN displayed by the Apple TV.
+
+Direct setup reads AirPlay 2 details over TCP 7000. Both setup and reconnect
+require a route through the guest's `tailscale0` interface. Pairing and
+playback also use additional TCP ports advertised by the Apple TV inside the
+AirPlay session. Scope any tailnet grant to the Home Assistant guest and
+Apple TV device. Direct setup needs no UDP 5353 grant, LAN opening or subnet
+router. Leave Home Assistant's network adapters on **Autoconfigure**.
+
+An existing entry added through discovery must be removed and added again to
+use direct setup. Existing entries keep their discovery-based behavior. The
+image also patches directed mDNS discovery for devices that do reply with the
+requested address. See the [discovery lab results](apple-tv-discovery-lab.md).
+
+To troubleshoot mDNS separately, copy
+[the standalone probe](apple-tv-discovery-probe.sh) into the guest and run it
+from the Incus terminal with the Apple TV's Tailscale IPv4 address.
+
+```sh
+bash apple-tv-discovery-probe.sh APPLE_TV_TAILSCALE_IPV4
+```
+
+The probe uses the running Home Assistant installation's pyatv and applies the
+correction in its own process. It sends one directed scan over `tailscale0`
+from an ephemeral UDP source port. It does not restart the service, pair the
+device, or modify configuration.
 
 If selecting Apple TV immediately gives `Invalid handler specified`, check
 the deployed image revision and Home Assistant logs before troubleshooting
@@ -175,12 +199,21 @@ to import. Look for `apple_tv.config_flow`, `pyatv` or `ModuleNotFoundError`
 under **Settings → System → Logs**. Runtime pip is disabled, so missing
 dependencies require an updated image.
 
-Check the player entity and its `media_content_type` in **Developer tools →
-States** during playback. Paste [the automation](livingroom-apple-tv.yaml)
-into a new automation's YAML editor, replacing both occurrences of
-`media_player.apple_tv` with the actual entity ID. It sends one off command
-when video starts or resumes. Music and unknown types are ignored. Pausing
-or stopping leaves the light alone, and the wall switch still works.
+Check the player entity in **Developer tools → States** during playback.
+Paste [the automation](livingroom-apple-tv.yaml)
+into a new automation's YAML editor, replacing every occurrence of
+`media_player.apple_tv` with the actual player entity ID and adjusting
+`light.hue_livingroom` if your MQTT light has a different entity ID. If you
+already imported the previous automation, replace its YAML. When playback
+starts, the automation turns off a light that was on and remembers that
+until the player reports pause, idle, or off for three
+seconds. It then restores the light if it is still off. A brief seek or
+pause preserves the original light state. A light that was already off
+stays off. Turning the light on manually during playback cancels the
+pending restore. The automation uses playback state alone, so YouTube
+works when the media type is missing. Music playback also triggers it.
+A player disconnect leaves the light alone. Home Assistant restarts
+and automation reloads clear the pending restore.
 
 ## Upgrade and recovery
 

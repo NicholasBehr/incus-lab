@@ -1,0 +1,38 @@
+diff --git a/pyatv/core/scan.py b/pyatv/core/scan.py
+--- a/pyatv/core/scan.py
++++ b/pyatv/core/scan.py
+@@ -640,7 +640,13 @@ class ZeroconfUnicastScanner(ZeroconfScanner):
+     async def _lookup_services_and_models(
+         self, zc_timeout: float
+     ) -> Tuple[Dict[IPv4Address, List[AsyncServiceInfo]], Dict[str, str]]:
+         """Lookup services and aggregate them by address."""
++        # scan() registers the protocol services after creating the scanner.
++        # Include them in the directed PTR queries and accept matching replies.
++        for infos_by_type in self.infos_by_address_type.values():
++            for service_type in self._services:
++                infos_by_type.setdefault(f"{service_type}.", None)
++
+         infos = self._build_service_info_queries()
+         if await self._load_from_cache_or_send_queries(infos, zc_timeout):
+             return self._process_matching_service_infos()
+diff --git a/tests/core/test_scan.py b/tests/core/test_scan.py
+--- a/tests/core/test_scan.py
++++ b/tests/core/test_scan.py
+@@ -388,8 +388,13 @@ async def test_scan_with_zeroconf_unicast_not_found():
+     target = last_call[1]
+     assert target == "127.0.0.1"
+     dns_outgoing: DNSOutgoing = last_call[0]
+-    assert len(dns_outgoing.questions) == 1
+-    question = dns_outgoing.questions[0]
+-    assert question.name == "_device-info._tcp.local."
+-    assert question.unicast is True
++    questions = {question.name: question for question in dns_outgoing.questions}
++    expected = {
++        "_device-info._tcp.local.",
++        "_airplay._tcp.local.",
++        "_companion-link._tcp.local.",
++        "_raop._tcp.local.",
++    }
++    assert expected <= questions.keys()
++    assert all(question.unicast is True for question in questions.values())
+     assert not results

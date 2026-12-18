@@ -60,6 +60,11 @@ assert proxy.locations."/".proxyWebsockets;
 assert proxy.locations."/zigbee2mqtt/".proxyPass == "http://127.0.0.1:8080";
 assert proxy.locations."/zigbee2mqtt/".proxyWebsockets;
 assert builtins.elem "nftables.service" c.systemd.services.home-assistant.bindsTo;
+assert builtins.elem "network-online.target" c.systemd.services.home-assistant.wants;
+assert builtins.elem "network-online.target" c.systemd.services.home-assistant.after;
+assert builtins.elem "service-tailscale-activate.service" c.systemd.services.home-assistant.after;
+assert
+  !(builtins.elem "service-tailscale-activate.service" c.systemd.services.home-assistant.requires);
 assert !(c.services.home-assistant.config ? zha);
 assert !(builtins.elem "zha" c.services.home-assistant.extraComponents);
 assert builtins.elem "apple_tv" c.services.home-assistant.extraComponents;
