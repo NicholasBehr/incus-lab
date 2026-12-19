@@ -78,19 +78,24 @@ containers or KVM. This is required for a VM used as a NixOS image builder.
 
 | Project | Memory budget | CPU allocation budget | `fast` budget | `bulk` budget |
 | --- | --- | --- | --- | --- |
-| `prod` | 16 GiB | No project cap | 2 TiB | 8 TiB |
+| `prod` | 20 GiB | No project cap | 2.5 TiB | 8 TiB |
 | `test` | 6 GiB | 8 | 512 GiB | 1 TiB |
 
 Memory and CPU project limits sum configured instance limits, rather than current
 usage. Every instance must declare the corresponding limit, directly or through
 a profile. Stopped instances still consume these allocation budgets. These limits
-do not reserve physical CPUs or RAM. The memory budgets leave roughly 10 GiB for
-the host, ZFS ARC and VM overhead; monitor actual host memory pressure.
+do not reserve physical CPUs or RAM. One T3 guest, Nextcloud, Paperless,
+Home Assistant and the planned Immich guest use the full production allocation. On the 32 GiB
+host, that leaves 12 GiB with no test guests and 6 GiB at the full test
+allocation for the host, ZFS ARC and VM overhead. Monitor memory pressure
+during indexing and backups before increasing either budget.
 
 Per-pool project budgets cover instance volumes, custom volumes and images.
-Give custom volumes explicit sizes. These budgets leave initial headroom, but do
-not replace monitoring ZFS physical usage, snapshots and the host datasets on
-`fast`. Revisit budgets as workloads grow.
+Give custom volumes explicit sizes. The [fast pool layout](../modules/nixos/storage/zfs-layout.nix)
+uses two mirrored pairs. On a 3.5 TiB pool the two project caps leave about
+512 GiB for the host, snapshots and free space. Check both project limits
+and actual ZFS usage before [retaining an old service during recovery](restore.md).
+Allow space and memory quota for both the stopped original and its replacement.
 
 Use `fast` for root disks and each production service's required `/persist`
 filesystem volume. An optional, service-owned `/persist-data` volume may live
