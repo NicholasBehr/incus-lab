@@ -49,6 +49,8 @@ in
             }
             chain input {
               type filter hook input priority filter - 10; policy accept;
+              # Prevent dnsmasq from forwarding guest queries through host split DNS.
+              iifname { ${bridges} } meta l4proto { tcp, udp } th dport 53 counter drop
               iifname { "lo", "tailscale0" } accept
               ct state { established, related } accept
               meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert, mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } accept
@@ -66,7 +68,7 @@ in
               udp sport 68 udp dport 67 accept
               udp sport 546 udp dport 547 accept
               meta l4proto ipv6-icmp icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } accept
-              oifname { ${bridges} } udp sport { 53, 67, 547 } accept
+              oifname { ${bridges} } udp sport { 67, 547 } accept
               jump destination
             }
             chain forward {

@@ -12,11 +12,39 @@ Ordinary host and guest applications may reach the public Internet and receive
 replies. New application connections to the host, LAN or other guests must use
 Tailscale, except for the dedicated Home Assistant radio connection described
 below. Each guest enrolls independently; the host neither advertises routes
-nor forwards decrypted tailnet traffic. Public DNS resolvers are configured rather
-than trusting DHCP-supplied LAN resolvers. DNS/DHCP for guests is available on the
-Incus bridge; neighbor discovery and essential ICMP remain available. mDNS and
+nor forwards decrypted tailnet traffic. Both bridges provide DHCP and advertise
+the [public DNS servers](../modules/nixos/networking/public-dns.nix) directly
+over DHCP and IPv6 router advertisements. The host ignores LAN-supplied DNS.
+Neighbor discovery and essential ICMP remain available. mDNS and
 LLMNR are disabled in the host resolver. Multicast discovery does not grant a
 route around the LAN or bridge application restrictions.
+
+## Bridge DNS migration and checks
+
+Preseed explicitly clears `raw.dnsmasq` on existing bridges so Incus can apply
+its AppArmor profile. Guests query the public resolvers directly. The firewall
+blocks guest TCP and UDP queries to host port 53 to keep the host's Tailscale
+DNS view private. Check for static bridge DNS addresses before the update.
+During the planned maintenance window, renew old leases or start guests after
+`incus-preseed.service` completes. Guests still using the bridge address for DNS
+will need fresh resolver settings.
+
+On the host, verify both networks and running dnsmasq profiles after preseed.
+
+```sh
+for bridge in incusbr0 incusha0; do
+  sudo incus network get "$bridge" raw.dnsmasq --project default
+  sudo incus network get "$bridge" dns.nameservers --project default
+done
+sudo sh -c 'for pid in $(pgrep -x dnsmasq); do cat /proc/$pid/attr/current; done'
+sudo journalctl -b -u incus.service -u incus-preseed.service
+```
+
+Expect an empty override, the four public resolver addresses and an enforcing
+dnsmasq profile for each bridge. Verify a fresh lease and public name resolution
+on each network. A DHCP bind error confined to teardown needs no change if the
+next startup binds both sockets and guests obtain leases. Investigate errors
+that recur while running or leave a bridge without DHCP.
 
 ## Tailscale transport exception
 

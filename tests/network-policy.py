@@ -213,6 +213,12 @@ try:
         check(family+" host tailnet", "host", ts, True)
         check(family+" marked direct transport", "host", lan, True, 41641, True, 0x80000)
         check(family+" guest WAN", "guest1", wan, True)
+        for udp in (False, True):
+            protocol = "UDP" if udp else "TCP"
+            serve("lan", wan, 53, udp)
+            serve("host", host, 53, udp)
+            check(f"{family} public DNS {protocol}", "guest1", wan, True, 53, udp)
+            check(f"{family} host DNS {protocol} denied", "guest1", host, False, 53, udp)
         check(family+" guest LAN denied", "guest1", lan, False)
         check(family+" guest host SSH denied", "guest1", host, False, 22)
         check(family+" same bridge denied", "guest1", guest, False)
