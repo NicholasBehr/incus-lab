@@ -28,12 +28,7 @@
     };
   };
   # Avoid granting arbitrary LAN DNS access to host applications.
-  networking.nameservers = [
-    "1.1.1.1"
-    "9.9.9.9"
-    "2606:4700:4700::1111"
-    "2620:fe::fe"
-  ];
+  networking.nameservers = import ./public-dns.nix;
   services.resolved.settings.Resolve = {
     LLMNR = false;
     MulticastDNS = false;

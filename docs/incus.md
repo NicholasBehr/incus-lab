@@ -9,6 +9,30 @@ Snapshots and backup exports are explicitly allowed in both restricted projects;
 storage access is limited to `fast` and `bulk`. Automation should use credentials
 restricted to its project.
 
+## Host shutdown
+
+The host gives each running guest up to 180 seconds to shut down cleanly.
+Guests that finish sooner release their slot immediately. This covers containers
+and VMs in both projects. A stuck guest can delay a reboot and Incus can still
+force it off at the deadline. Explicit stops for deployment and backup keep
+their own timeouts.
+
+Incus 7.7 blocks `boot.host_shutdown_timeout` on both instances and profiles in
+restricted projects. Keep low-level configuration blocked. The host package
+applies [a small patch](../modules/nixos/incus-host-shutdown.patch) to the
+server shutdown default. The fallback does not appear in expanded instance
+configuration. On Incus upgrades, review `instanceShutdown` and test a disposable
+guest that takes longer than 30 seconds to exit.
+
+The reboot into the new host generation still shuts down with the previous
+daemon. Follow the [host update procedure](host-operations.md) and arrange
+graceful guest shutdown first. After a subsequent shutdown, check the previous
+host journal for forced stops with
+`journalctl -b -1 -u incus.service -u incus-startup.service`.
+If a guest repeatedly hits the deadline, capture its shutdown journal from
+outside the guest during planned maintenance. A missing previous boot in the
+guest journal cannot identify which unit was slow.
+
 ## Resource budgets
 
 Both default profiles provide 2 CPUs, 2 GiB RAM and a 32 GiB root disk on `fast`.

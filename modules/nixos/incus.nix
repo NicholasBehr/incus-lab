@@ -72,7 +72,12 @@ in
     virtualisation.incus = {
       enable = true;
       # Standalone live certificate replacement requires a recent Incus CLI/server.
-      package = pkgs.incus;
+      # Restricted projects forbid boot.host_shutdown_timeout even on profiles.
+      # Change only the server shutdown fallback, preserving low-level restrictions,
+      # instance restart state, and the timeouts for explicit stop operations.
+      package = pkgs.incus.overrideAttrs (old: {
+        patches = old.patches ++ [ ./incus-host-shutdown.patch ];
+      });
       ui.enable = true;
     };
 

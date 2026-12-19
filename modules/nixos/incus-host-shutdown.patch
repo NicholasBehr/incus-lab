@@ -1,0 +1,11 @@
+--- a/cmd/incusd/instances.go
++++ b/cmd/incusd/instances.go
+@@ -649,7 +649,7 @@
+ func instanceShutdown(s *state.State, inst instance.Instance, forceCh <-chan struct{}, forceTimeout time.Duration) {
+ 	// Determine how long to wait for the instance to shutdown cleanly.
+-	timeoutSeconds := 30
++	timeoutSeconds := 180
+ 	value, ok := inst.ExpandedConfig()["boot.host_shutdown_timeout"]
+ 	if ok {
+ 		timeoutSeconds, _ = strconv.Atoi(value)
+ 	}

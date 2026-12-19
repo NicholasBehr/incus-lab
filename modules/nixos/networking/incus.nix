@@ -17,15 +17,15 @@
         "ipv6.nat" = "true";
         "ipv6.dhcp.stateful" = "true";
         "dns.mode" = "none";
-        "raw.dnsmasq" =
-          "no-resolv\nserver=1.1.1.1\nserver=9.9.9.9\nserver=2606:4700:4700::1111\nserver=2620:fe::fe";
+        # Preseed merges existing keys. Clear the old override explicitly so
+        # Incus confines dnsmasq and advertises public resolvers directly.
+        "raw.dnsmasq" = "";
+        "dns.nameservers" = lib.concatStringsSep "," (import ./public-dns.nix);
       };
     }) config.lab.network.guestBridges;
   };
   networking.firewall.interfaces = lib.mapAttrs (_: _: {
-    allowedTCPPorts = [ 53 ];
     allowedUDPPorts = [
-      53
       67
       547
     ];

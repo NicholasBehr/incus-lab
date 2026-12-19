@@ -39,25 +39,12 @@
         config.size = "4GiB";
       }
     ];
+  };
 
-    # The outer test project's bridge uses 10.77.0.0/24. Give the nested
-    # synthetic services a distinct network so the VM keeps its default route.
-    networks = lib.mkForce [
-      {
-        name = "incusbr0";
-        type = "bridge";
-        config = {
-          "ipv4.address" = "10.78.0.1/24";
-          "ipv4.nat" = "true";
-          "ipv6.address" = "fd77:1ab1::1/64";
-          "ipv6.nat" = "true";
-          "ipv6.dhcp.stateful" = "true";
-          "dns.mode" = "none";
-          "raw.dnsmasq" =
-            "no-resolv\nserver=1.1.1.1\nserver=9.9.9.9\nserver=2606:4700:4700::1111\nserver=2620:fe::fe";
-        };
-      }
-    ];
+  # Keep the real bridge policy but avoid the outer test project subnet.
+  lab.network.guestBridges.incusbr0 = {
+    ipv4 = lib.mkForce "10.78.0.1/24";
+    ipv6 = lib.mkForce "fd77:1ab1::1/64";
   };
 
   # There is no boot-time bulk import: Incus creates both lab pools itself.
