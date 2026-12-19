@@ -3,8 +3,8 @@ let
   # Admission budgets, not reservations of physical resources.
   budgets = {
     prod = {
-      "limits.memory" = "16GiB";
-      "limits.disk.pool.fast" = "2TiB";
+      "limits.memory" = "20GiB";
+      "limits.disk.pool.fast" = "2560GiB";
       "limits.disk.pool.bulk" = "8TiB";
     };
     test = {
