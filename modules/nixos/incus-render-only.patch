@@ -1,0 +1,50 @@
+--- a/cmd/incusd/api_project.go
++++ b/cmd/incusd/api_project.go
+@@ -1945,12 +1945,12 @@
+ 		"restricted.virtual-machines.nesting": isEitherAllowOrBlock,
+ 
+ 		// gendoc:generate(entity=project, group=restricted, key=restricted.devices.unix-char)
+-		// Possible values are `allow` or `block`.
++		// Possible values are `allow`, `block` or `render-only`.
+ 		// ---
+ 		//  type: string
+ 		//  defaultdesc: `block`
+ 		//  shortdesc: Whether to prevent using devices of type `unix-char`
+-		"restricted.devices.unix-char": isEitherAllowOrBlock,
++		"restricted.devices.unix-char": validate.Optional(validate.IsOneOf("block", "allow", "render-only")),
+ 
+ 		// gendoc:generate(entity=project, group=restricted, key=restricted.devices.unix-block)
+ 		// Possible values are `allow` or `block`.
+--- a/internal/server/project/permissions.go
++++ b/internal/server/project/permissions.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"maps"
+ 	"math"
+ 	"net/http"
+ 	"net/url"
+@@ -909,6 +910,22 @@
+ 
+ 		case "restricted.devices.unix-char":
+ 			devicesChecks["unix-char"] = func(device map[string]string) error {
++				// unix-char is container-only. Match the entire device so that
++				// major/minor overrides and any future options fail closed.
++				if restrictionValue == "render-only" {
++					if !maps.Equal(device, map[string]string{
++						"type":   "unix-char",
++						"source": "/dev/dri/renderD128",
++						"path":   "/dev/dri/renderD128",
++						"gid":    "303",
++						"mode":   "0660",
++					}) {
++						return errors.New("Only the canonical DRM render node mapping is allowed")
++					}
++
++					return nil
++				}
++
+ 				if restrictionValue != "allow" {
+ 					return errors.New("Unix character devices are forbidden")
+ 				}
