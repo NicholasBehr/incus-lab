@@ -74,6 +74,8 @@ in
               else
                 "incusbr0";
             "restricted.devices.nic" = "managed";
+            # Allow explicit GPU attachments. Default profiles stay CPU-only.
+            "restricted.devices.gpu" = "allow";
             "restricted.devices.disk" = "managed";
             "restricted.containers.privilege" = "unprivileged";
             "restricted.containers.nesting" = "allow";

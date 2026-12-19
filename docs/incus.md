@@ -9,6 +9,18 @@ Snapshots and backup exports are explicitly allowed in both restricted projects;
 storage access is limited to `fast` and `bulk`. Automation should use credentials
 restricted to its project.
 
+Both `prod` and `test` permit explicit Incus `gpu` devices for video processing.
+No default profile attaches one. [Incus applies this permission to the entire
+project](https://linuxcontainers.org/incus/docs/main/reference/projects/#restricted-devices-gpu).
+It cannot restrict access to one vendor, instance or render node. Use an
+explicit Intel selector on containers and leave the host GPU bound to its
+driver. A container can receive both DRM card and render nodes. The same
+permission admits physical GPU devices on VMs. Starting such a VM can detach
+the only GPU from the host driver and interrupt the console and other guests'
+transcoding. Do not pass the host GPU through to a VM. This is an operator
+rule that the project switch cannot enforce. Neither project grants arbitrary
+host character devices.
+
 ## Host shutdown
 
 The host gives each running guest up to 180 seconds to shut down cleanly.
