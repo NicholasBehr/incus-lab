@@ -1,0 +1,21 @@
+{
+  schema = 1;
+  instance_type = "container";
+  profile = "default";
+  root_size = "32GiB";
+  volumes = {
+    persist = {
+      pool = "fast";
+      size = "32GiB";
+    };
+    persist-data = {
+      pool = "fast";
+      size = "1TB";
+    };
+  };
+  nesting = false;
+  intel_render = true;
+  cpu = "4";
+  memory = "6GiB";
+  health = [ [ "/run/current-system/sw/bin/immich-health" ] ];
+}

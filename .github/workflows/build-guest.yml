@@ -9,6 +9,7 @@ on:
         type: choice
         options:
           - t3code
+          - immich
           - paperless
           - nextcloud
           - home-assistant
@@ -59,6 +60,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
           case "$GUEST" in
             t3code) output=t3code-container; project="runtime"; payload=rootfs.tar.xz ;;
+            immich) output=immich-container; project="runtime"; payload=rootfs.tar.xz ;;
             paperless) output=paperless-container; project="runtime"; payload=rootfs.tar.xz ;;
             nextcloud) output=nextcloud-container; project="runtime"; payload=rootfs.tar.xz ;;
             home-assistant) output=home-assistant-container; project="runtime"; payload=rootfs.tar.xz ;;

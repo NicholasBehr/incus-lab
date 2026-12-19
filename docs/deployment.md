@@ -53,6 +53,7 @@ use `sudo incus --force-local exec NAME --project prod -- /run/current-system/sw
 
 Follow the service guide for credential enrollment and health checks.
 [T3 Code](t3code.md#enrollment-and-health) ·
+[Immich](immich.md#provisioning-and-capacity) ·
 [Paperless](paperless.md#provision-and-enroll) ·
 [Nextcloud](nextcloud.md#provision-and-enroll) ·
 [Home Assistant](home-assistant.md#deployment-and-mobile-app)
