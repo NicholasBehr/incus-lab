@@ -3,7 +3,7 @@ mode: single
 max_exceeded: silent
 triggers:
   - trigger: template
-    value_template: "{{ is_state('media_player.apple_tv', 'playing') }}"
+    value_template: "{{ is_state('media_player.living_room_heimkino', 'playing') }}"
 conditions:
   - condition: state
     entity_id: light.hue_livingroom
@@ -17,9 +17,7 @@ actions:
       - trigger: template
         id: playback_ended
         value_template: >-
-          {{ states('media_player.apple_tv') in ['paused', 'idle', 'off'] }}
-        for:
-          seconds: 3
+          {{ states('media_player.living_room_heimkino') in ['paused', 'idle', 'off'] }}
       - trigger: state
         id: light_turned_on
         entity_id: light.hue_livingroom

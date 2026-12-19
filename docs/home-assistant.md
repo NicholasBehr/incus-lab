@@ -200,15 +200,13 @@ under **Settings → System → Logs**. Runtime pip is disabled, so missing
 dependencies require an updated image.
 
 Check the player entity in **Developer tools → States** during playback.
-Paste [the automation](livingroom-apple-tv.yaml)
-into a new automation's YAML editor, replacing every occurrence of
-`media_player.apple_tv` with the actual player entity ID and adjusting
-`light.hue_livingroom` if your MQTT light has a different entity ID. If you
+Paste [the automation](livingroom-apple-tv.yaml) into a new automation's YAML
+editor. If your entities use different IDs, replace every occurrence of
+`media_player.living_room_heimkino` and `light.hue_livingroom` as needed. If you
 already imported the previous automation, replace its YAML. When playback
-starts, the automation turns off a light that was on and remembers that
-until the player reports pause, idle, or off for three
-seconds. It then restores the light if it is still off. A brief seek or
-pause preserves the original light state. A light that was already off
+starts, the automation turns off a light that was on. It restores the
+light as soon as the player reports pause, idle, or off, if the light is
+still off. A resume starts a new playback session. A light that was already off
 stays off. Turning the light on manually during playback cancels the
 pending restore. The automation uses playback state alone, so YouTube
 works when the media type is missing. Music playback also triggers it.
