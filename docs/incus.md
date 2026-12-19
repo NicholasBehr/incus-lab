@@ -9,6 +9,41 @@ Snapshots and backup exports are explicitly allowed in both restricted projects;
 storage access is limited to `fast` and `bulk`. Automation should use credentials
 restricted to its project.
 
+## Container render access
+
+Both `prod` and `test` block Incus `gpu` and `pci` devices, including VM
+passthrough. Neither default profile attaches a render device. Containers
+can opt in through this exact [Incus unix-char device](https://linuxcontainers.org/incus/docs/main/reference/devices_unix_char/).
+
+```yaml
+render:
+  type: unix-char
+  source: /dev/dri/renderD128
+  path: /dev/dri/renderD128
+  gid: "303"
+  mode: "0660"
+```
+
+The host keeps its GPU driver. Only grant service processes that need
+acceleration membership in the guest's `render` group (GID 303). Any container
+in either project can request this mapping. [DRM render nodes](https://docs.kernel.org/gpu/drm-uapi.html#render-nodes)
+exclude display control but allow other GPU work alongside video processing.
+Workloads share the driver and can contend for GPU time.
+
+Incus 7.7 normally allows or blocks all character devices. The host's
+[policy patch](../modules/nixos/incus-render-only.patch) adds
+`restricted.devices.unix-char=render-only`. It checks the complete device
+definition on profiles and instances. Other paths, major/minor overrides
+and extra options are rejected. Incus resolves the required device on the
+host at container start. Verify that `/sys/class/drm/renderD128/device/vendor`
+is `0x8086` before enabling Intel Quick Sync and after changing hardware.
+The policy selects a path and cannot guarantee which GPU owns it.
+
+On Incus upgrades, run `checks.x86_64-linux.incus-management` with the
+patched daemon. Before reverting to an unpatched daemon, remove all render
+mappings and reset the project setting to `block` in both projects. Never
+substitute unrestricted `unix-char` access.
+
 ## Host shutdown
 
 The host gives each running guest up to 180 seconds to shut down cleanly.

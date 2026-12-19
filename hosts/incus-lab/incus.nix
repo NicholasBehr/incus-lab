@@ -74,6 +74,10 @@ in
               else
                 "incusbr0";
             "restricted.devices.nic" = "managed";
+            # Share only the host's DRM render node with opt-in containers.
+            "restricted.devices.gpu" = "block";
+            "restricted.devices.pci" = "block";
+            "restricted.devices.unix-char" = "render-only";
             "restricted.devices.disk" = "managed";
             "restricted.containers.privilege" = "unprivileged";
             "restricted.containers.nesting" = "allow";
