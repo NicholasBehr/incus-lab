@@ -91,6 +91,7 @@
           installPhase = "touch $out";
           postInstall = null;
         });
+      immichPackage = pkgs.callPackage ./guests/immich/package.nix { };
       paperlessPackage = pkgs.callPackage ./guests/paperless/package.nix {
         inherit pyproject-nix uv2nix pyproject-build-systems;
       };
@@ -106,6 +107,10 @@
           impermanence.nixosModules.impermanence
           (import ./guests/t3code { skills = t3codeSkills; })
         ];
+      };
+      immich = mkSystem {
+        inherit system;
+        modules = [ (import ./guests/immich { package = immichPackage; }) ];
       };
       paperless = mkSystem {
         inherit system;
@@ -164,7 +169,12 @@
     {
       nixosConfigurations = hosts // {
         backup-lab = backupLab;
-        inherit t3code paperless nextcloud;
+        inherit
+          t3code
+          immich
+          paperless
+          nextcloud
+          ;
         home-assistant = homeAssistant;
       };
       nixosModules.nix-maintenance = ./modules/nixos/nix-maintenance.nix;
@@ -204,6 +214,10 @@
         enroll-service = serviceEnrollPackage;
         guest-state = guestStatePackage;
         deploy-guest = serviceDeployPackage;
+        immich = immichPackage;
+        immich-ml = immichPackage.machine-learning;
+        immich-container-image = immich.config.system.build.tarball;
+        immich-container-metadata = immich.config.system.build.metadata;
         paperless-ngx = paperlessPackage;
         paperless-container-image = paperless.config.system.build.tarball;
         paperless-container-metadata = paperless.config.system.build.metadata;
@@ -264,6 +278,7 @@
               hosts.incus-lab
               vmHost
               t3code
+              immich
               paperless
               nextcloud
               homeAssistant
@@ -274,6 +289,10 @@
             ];
           };
           pkgs.runCommand "nix-maintenance" { } "touch $out";
+        immich = immich.config.system.build.toplevel;
+        immich-guest =
+          assert import ./tests/immich-guest.nix { guest = immich; };
+          pkgs.runCommand "immich-guest" { } "touch $out";
         paperless = paperless.config.system.build.toplevel;
         paperless-guest =
           assert import ./tests/paperless-guest.nix {

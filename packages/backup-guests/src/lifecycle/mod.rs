@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod render;
 pub mod restore;
 pub mod storage;
 use storage::{Recovery, StoragePlan, Volume};
@@ -31,6 +32,8 @@ pub struct Spec {
     pub root_size: String,
     pub volumes: BTreeMap<String, Volume>,
     pub nesting: bool,
+    #[serde(default)]
+    pub intel_render: bool,
     pub cpu: String,
     pub memory: String,
     pub health: Vec<Vec<String>>,
@@ -473,6 +476,7 @@ pub fn recovery_spec(config: &Config, kind: &str, revision: &str) -> Result<Spec
             && name(&spec.profile),
         "unsupported deployment schema, instance type or profile",
     )?;
+    spec.validate_render_request(kind)?;
     storage::validate_layout(&spec.volumes)?;
     storage::bytes(&spec.root_size)?;
     require(
@@ -570,9 +574,10 @@ pub fn validate_instance(
     let devices = instance["expanded_devices"]
         .as_object()
         .ok_or("missing expanded devices")?;
+    spec.validate_render_device(instance)?;
     require(
-        devices.len() == spec.volumes.len() + 2,
-        "expected only root, declared persistence and one network device",
+        devices.len() == spec.volumes.len() + 2 + usize::from(spec.intel_render),
+        "expected only root, one network device and declared service devices",
     )?;
     let mut nic = 0;
     for (key, d) in devices {
@@ -583,6 +588,7 @@ pub fn validate_instance(
             .map(String::as_str)
             .collect();
         match key.as_str() {
+            "render" if spec.intel_render => continue,
             "root" => require(
                 d["type"] == "disk"
                     && d["path"] == "/"
@@ -720,6 +726,7 @@ fn operation(
         (spec, revision, plan)
     };
     validate_instance(&old, project, name, &spec)?;
+    spec.check_render_host(project)?;
     // Use one action name for the plan and its subsequently locked execution.
     plan.operation = action.into();
     if action == "rotate" {
@@ -887,12 +894,14 @@ pub fn config() -> Result<Config> {
     Ok(config)
 }
 pub fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()> {
+    spec.validate_render_device(instance)?;
     let devices = instance["expanded_devices"]
         .as_object()
         .ok_or("missing device layout")?;
     let mut nic = 0;
     for (key, d) in devices {
         match d["type"].as_str() {
+            Some("unix-char") if key == "render" && spec.intel_render => continue,
             Some("nic") => {
                 require(
                     d["network"].as_str().is_some_and(crate::lifecycle::name)
@@ -933,7 +942,7 @@ pub fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()>
     }
     require(
         nic == 1
-            && devices.len() == 2 + spec.volumes().len()
+            && devices.len() == 2 + spec.volumes.len() + usize::from(spec.intel_render)
             && devices.contains_key("root")
             && spec
                 .volumes()

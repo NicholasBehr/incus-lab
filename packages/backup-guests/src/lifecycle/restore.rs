@@ -235,6 +235,7 @@ fn build_plan(
         "backup and pinned definition disagree on instance type",
     )?;
     ensure_safe_instance(&archived, &manifest.instance, kind, &spec)?;
+    spec.check_render_host("prod")?;
     let target = replacement.unwrap_or(original);
     require(
         hex(target, &[64]),
@@ -836,6 +837,7 @@ fn provision(plan: &Plan, stage: &Path) -> Result<()> {
         ),
     ]);
     execute(&mut command)?;
+    plan.spec.attach_render_device("prod", name)?;
     for v in &plan.point.manifest.volumes {
         let mut c = incus("prod");
         c.args([
@@ -1476,6 +1478,7 @@ mod tests {
                 },
             )]),
             nesting: false,
+            intel_render: false,
             cpu: "1".into(),
             memory: "256MiB".into(),
             health: vec![vec!["/bin/true".into()]],

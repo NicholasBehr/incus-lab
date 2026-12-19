@@ -231,6 +231,32 @@ workload migrations need separate disposable acceptance.
 Failed journals remain for inspection. Export needed logs, then delete only
 the task-owned outer test VM to discard the lab and its synthetic credentials.
 
+## Immich recovery
+
+Use a fresh outer test VM with 6 GiB RAM, four CPUs and a 96 GiB root.
+Build the Immich container metadata and rootfs from the same checkout and
+copy both files into the VM. Inside the marked lab, grow the disposable
+loop-backed pool with `incus storage set fast size=32GiB` before running
+`hostlab-setup.sh` as above. From the checkout inside the VM run
+
+```sh
+bash tests/hostlab-immich.sh /root/metadata.tar.xz /root/rootfs.tar.xz
+```
+
+The script uses an isolated Git revision, two 4 GiB ZFS volumes and a
+synthetic Immich library. Its image metadata installs a software transcoding
+override for the nested VM. The application rootfs is unchanged. Test Quick
+Sync separately in an outer [Immich test container](immich.md#acceptance-tests).
+
+After a clean shutdown backup, a recovery plan and an independent SHA-256
+comparison of every archived media volume file, the script deletes the
+fixture instance, both volumes and its local image. It restores the archived
+image and volumes with `backup-guests restore`, checks the media hashes,
+repeats the application tests, checks the new backup and runs
+`borg check --verify-data`. Immich rewrites each `.immich` storage probe on
+startup. The test checks its timestamp format after boot. All probes remain
+in the backup. Discard the outer VM after inspecting the results.
+
 ## Interactive restore CLI acceptance
 
 Build `deploy-guest` from the same checkout and copy its closure into the

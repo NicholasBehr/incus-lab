@@ -1,0 +1,34 @@
+--- a/dist/services/queue.service.js
++++ b/dist/services/queue.service.js
+@@ -24,6 +24,7 @@
+     async onConfigInit({ newConfig: config }) {
+         if (this.worker === ImmichWorker.Microservices) {
++            this.jobRepository.startWorkers();
+             this.updateConcurrency(config);
+             return;
+         }
+         this.nightlyJobsLock = await this.databaseRepository.tryLock(DatabaseLock.NightlyJobs);
+@@ -54,9 +55,6 @@
+     onBootstrap() {
+         this.jobRepository.setup(this.services);
+-        if (this.worker === ImmichWorker.Microservices) {
+-            this.jobRepository.startWorkers();
+-        }
+-        else if (this.worker === ImmichWorker.Api) {
++        if (this.worker === ImmichWorker.Api) {
+             this.jobRepository.watchWorkers();
+         }
+     }
+--- a/dist/repositories/job.repository.js
++++ b/dist/repositories/job.repository.js
+@@ -177,6 +177,10 @@
+             else {
+                 itemsByQueue[queueName] ||= [];
++                // BullMQ addBulk reads opts, not the single-job options field.
++                if ([JobName.SmartSearch, JobName.AssetDetectFaces, JobName.Ocr].includes(item.name)) {
++                    job.opts = { ...job.options, attempts: 7, backoff: { type: 'exponential', delay: 10000 } };
++                }
+                 itemsByQueue[queueName].push(job);
+             }
+         }
+         for (const [queueName, jobs] of Object.entries(itemsByQueue)) {
