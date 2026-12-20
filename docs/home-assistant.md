@@ -108,7 +108,7 @@ and `systemctl status zigbee2mqtt`. Home Assistant runs independently.
 
 ## Deployment and mobile app
 
-Follow [deployment](deployment.md), choosing **Build guest → home-assistant**.
+Follow [deployment](deployment.md) for the `home-assistant-latest` release.
 Outputs are `home-assistant-container-image` and `home-assistant-container-metadata`.
 On the operator's host, create the non-ephemeral service from the imported alias:
 

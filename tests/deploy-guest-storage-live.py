@@ -86,6 +86,7 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
     guest_dir = repo / "guests/deploy-fixture"
     guest_dir.mkdir(parents=True)
     (guest_dir / "deployment.nix").write_text(definition.read_text())
+    (guest_dir / "VERSION").write_text("1.0.0\n")
     run("git", "init", repo)
     run("git", "-C", repo, "add", ".")
     run("git", "-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=Synthetic fixture",
@@ -94,6 +95,7 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
     changed_definition = definition.read_text().replace('size = "256MiB"', 'size = "384MiB"').replace('size = "512MiB"', 'size = "768MiB"').replace('persist-data = {\n      pool = "fast"', 'persist-data = {\n      pool = "bulk"')
     assert changed_definition != definition.read_text() and 'pool = "bulk"' in changed_definition
     (guest_dir / "deployment.nix").write_text(changed_definition)
+    (guest_dir / "VERSION").write_text("1.1.0\n")
     run("git", "-C", repo, "add", ".")
     run("git", "-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=Synthetic fixture",
         "-c", "user.email=fixture@invalid", "commit", "-m", "Move secondary and resize both volumes")
@@ -114,7 +116,7 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
     files = {"metadata.tar.xz": pinned, "rootfs.tar.xz": rootfs}
     for name, content in {
         "source-revision.txt": revision + "\n",
-        "release.txt": "guest=deploy-fixture\nproject=runtime\npayload=rootfs.tar.xz\nmetadata=metadata.tar.xz\n",
+        "release.txt": "guest=deploy-fixture\nversion=1.0.0\nproject=runtime\npayload=rootfs.tar.xz\nmetadata=metadata.tar.xz\n",
         "flake.lock": "{}\n",
     }.items():
         path = work / name
@@ -129,7 +131,7 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
     data = {
         "run": {"status": "completed", "conclusion": "success", "head_branch": "main", "head_sha": revision,
                 "path": ".github/workflows/build-guest.yml", "event": "workflow_dispatch"},
-        "artifacts": {"total_count": 1, "artifacts": [{"name": f"deploy-fixture-{revision}", "id": 1,
+        "artifacts": {"total_count": 1, "artifacts": [{"name": f"deploy-fixture-1.0.0-{revision[:8]}", "id": 1,
                        "expired": False, "digest": "sha256:" + digest(artifact)}]},
     }
     (work / "responses.json").write_text(json.dumps(data))
@@ -302,16 +304,20 @@ sys.exit(result.returncode)
             item = tarfile.TarInfo("./service-source-revision")
             item.size = len(content)
             target.addfile(item, io.BytesIO(content))
+        files["release.txt"].write_text(files["release.txt"].read_text().replace("1.0.0", "1.1.0"))
         files["source-revision.txt"].write_text(target_revision + "\n")
         sums.write_text("".join(f"{digest(path)}  {name}\n" for name, path in files.items() if name != "SHA256SUMS"))
         with zipfile.ZipFile(artifact, "w", compression=zipfile.ZIP_STORED, strict_timestamps=False) as archive:
             for name, path in files.items():
                 archive.write(path, name)
         data["run"]["head_sha"] = target_revision
-        data["artifacts"]["artifacts"][0].update(name=f"deploy-fixture-{target_revision}", digest="sha256:" + digest(artifact))
+        data["artifacts"]["artifacts"][0].update(name=f"deploy-fixture-1.1.0-{target_revision[:8]}", digest="sha256:" + digest(artifact))
         (work / "responses.json").write_text(json.dumps(data))
         target_alias = run(executable, "import", project, "1").strip().splitlines()[-1]
+        assert target_alias == alias == "deploy-fixture-latest"
         target_image = json.loads(incus("query", f"/1.0/images/aliases/{target_alias}?project={project}"))["target"]
+        assert target_image != fingerprint
+        assert json.loads(incus("query", f"/1.0/images/{fingerprint}?project={project}"))["aliases"] == []
         run(executable, "rotate", project, "deploy-fixture", target_image, good=False)
         assert not journal.exists()
         terminal("rotate", target_image, "no", good=False)

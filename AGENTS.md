@@ -3,6 +3,15 @@
 These rules apply to every present and future Incus service in this repository.
 See `docs/service-contract.md` for procedures and examples.
 
+## Guest release versions
+
+- Run `nix run path:.#guest-changes -- origin/main` against the current PR base before opening or updating a PR. Include a `guests/<service>/VERSION` increase for every affected production guest, including changes from shared modules and dependency pins. Rerun the check after editing the versions.
+- Choose the highest applicable impact for each service across the whole PR. Version the guest and its deployment contract independently of the upstream application. Use stable `MAJOR.MINOR.PATCH` and reset lower components to zero.
+  - **Major** for an incompatible change to configuration, APIs, persistent data or deployment requirements, such as a migration that prevents the previous root from reading the data.
+  - **Minor** for backward-compatible functionality, such as a new optional integration.
+  - **Patch** for compatible fixes, security updates and maintenance rebuilds that add no functionality.
+- Explain each version choice in the PR, including operator action and recovery implications where relevant. CI checks that the version increased. Reviewers assess whether the chosen increment reflects the impact.
+
 ## Formatting before push
 
 - Check changed Nix files with `nix run path:.#formatter.x86_64-linux -- --check path/to/file.nix` from the repository root. Omit `--check` to format those files.

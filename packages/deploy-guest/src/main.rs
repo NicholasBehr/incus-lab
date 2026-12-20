@@ -1,3 +1,4 @@
+mod releases;
 mod remove;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -6,27 +7,9 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use backup_guests::{lifecycle::*, local::BackupSource};
-fn utc_timestamp() -> Result<String> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
-    let seconds: libc::time_t = now.as_secs().try_into()?;
-    let mut value = std::mem::MaybeUninit::<libc::tm>::uninit();
-    if unsafe { libc::gmtime_r(&seconds, value.as_mut_ptr()) }.is_null() {
-        return Err("cannot format image creation time as UTC".into());
-    }
-    let value = unsafe { value.assume_init() };
-    Ok(format!(
-        "{:04}{:02}{:02}T{:02}{:02}{:02}",
-        value.tm_year + 1900,
-        value.tm_mon + 1,
-        value.tm_mday,
-        value.tm_hour,
-        value.tm_min,
-        value.tm_sec
-    ))
-}
 fn image_alias(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 255
@@ -121,23 +104,16 @@ fn run_revision(run: &Value) -> Result<&str> {
         run["conclusion"] == "success"
             && run["status"] == "completed"
             && run["head_branch"] == "main"
-            && run["path"] == ".github/workflows/build-guest.yml"
-            && run["event"] == "workflow_dispatch",
-        "run must be a successful Build guest dispatch from main",
+            && ((run["path"] == ".github/workflows/build-guest.yml"
+                && run["event"] == "workflow_dispatch")
+                || (run["path"] == ".github/workflows/ci.yml" && run["event"] == "push")),
+        "run must be a successful CI push or Build guest dispatch from main",
     )?;
     let rev = run["head_sha"]
         .as_str()
         .ok_or("run has no source revision")?;
     require(hex(rev, &[40, 64]), "invalid source revision")?;
     Ok(rev)
-}
-fn artifact_kind<'a>(artifact_name: &'a str, revision: &str) -> Result<&'a str> {
-    let suffix = format!("-{revision}");
-    let kind = artifact_name
-        .strip_suffix(&suffix)
-        .ok_or("artifact name does not match the workflow revision")?;
-    require(name(kind), "artifact has an invalid service name")?;
-    Ok(kind)
 }
 fn checksums(text: &str, expected: &BTreeSet<String>) -> Result<BTreeMap<String, String>> {
     let mut sums = BTreeMap::new();
@@ -160,9 +136,17 @@ struct PreparedImport {
     kind: String,
     revision: String,
     metadata: String,
+    version: String,
+    fingerprint: String,
+    artifact_id: u64,
 }
 
-fn prepare_import(config: &Config, run: &str, temp: &Temp) -> Result<PreparedImport> {
+fn prepare_import(
+    config: &Config,
+    run: &str,
+    guest: Option<&str>,
+    temp: &Temp,
+) -> Result<PreparedImport> {
     require(
         !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()),
         "invalid GitHub Actions run ID",
@@ -186,21 +170,20 @@ fn prepare_import(config: &Config, run: &str, temp: &Temp) -> Result<PreparedImp
         .iter()
         .filter(|a| {
             a["expired"] == false
-                && a["name"]
-                    .as_str()
-                    .is_some_and(|artifact_name| artifact_kind(artifact_name, revision).is_ok())
+                && a["name"].as_str().is_some_and(|artifact_name| {
+                    releases::release(artifact_name, revision)
+                        .is_ok_and(|(kind, _)| guest.is_none_or(|g| g == kind))
+                })
         })
         .collect();
     require(
         matches.len() == 1,
-        "expected exactly one unexpired service artifact",
+        "expected one unexpired release; specify a service for multi-guest runs",
     )?;
     let artifact = matches[0];
-    let kind = artifact_kind(
-        artifact["name"].as_str().ok_or("artifact has no name")?,
-        revision,
-    )?
-    .to_owned();
+    let (kind, version) =
+        releases::release(artifact["name"].as_str().ok_or("missing name")?, revision)?;
+    let kind = kind.to_owned();
     progress(&format!(
         "run succeeded for {kind} at {revision}; validating its service definition"
     ));
@@ -215,6 +198,16 @@ fn prepare_import(config: &Config, run: &str, temp: &Temp) -> Result<PreparedImp
         revision,
     ]))?;
     spec(config, &kind, revision)?; // Exact Git definition must already be available locally.
+    let source_version = String::from_utf8(output(
+        as_user(config, "git")?
+            .arg("-C")
+            .arg(&config.checkout)
+            .args(["show", &format!("{revision}:guests/{kind}/VERSION")]),
+    )?)?;
+    require(
+        source_version.strip_suffix('\n').unwrap_or(&source_version) == version,
+        "version differs from Git",
+    )?;
     let id = artifact["id"].as_u64().ok_or("invalid artifact ID")?;
     let digest = artifact["digest"]
         .as_str()
@@ -258,7 +251,8 @@ fn prepare_import(config: &Config, run: &str, temp: &Temp) -> Result<PreparedImp
     let release = fields(&fs::read_to_string(temp.0.join("release.txt"))?)?;
     let metadata = release.get("metadata").ok_or("missing metadata name")?;
     require(
-        release.len() == 4
+        release.len() == 5
+            && release.get("version").map(String::as_str) == Some(version)
             && release.get("guest").map(String::as_str) == Some(kind.as_str())
             && release.get("project").map(String::as_str) == Some("runtime")
             && release.get("payload").map(String::as_str) == Some("rootfs.tar.xz")
@@ -286,81 +280,12 @@ fn prepare_import(config: &Config, run: &str, temp: &Temp) -> Result<PreparedImp
         kind,
         revision: revision.into(),
         metadata: metadata.clone(),
+        version: version.into(),
+        fingerprint: releases::fingerprint(&temp.0, metadata)?,
+        artifact_id: id,
     })
 }
 
-fn publish_import(config: &Config, project: &str, prepared: PreparedImport) -> Result<()> {
-    let PreparedImport {
-        directory,
-        kind,
-        revision,
-        metadata,
-    } = prepared;
-    let base = format!("{kind}-{}", utc_timestamp()?);
-    let aliases = query(project, "images/aliases?recursion=1")?;
-    let aliases = aliases.as_array().ok_or("invalid image alias list")?;
-    let alias_exists = |alias: &str| aliases.iter().any(|entry| entry["name"] == alias);
-    let alias = if alias_exists(&base) {
-        format!("{base}-{}", stamp()?)
-    } else {
-        base
-    };
-    require(
-        !alias_exists(&alias),
-        "image alias already exists; retry import later",
-    )?;
-    timed(
-        &format!("importing verified {kind} image into Incus project {project}"),
-        || {
-            execute(
-                incus(project)
-                    .args(["image", "import"])
-                    .arg(directory.join(metadata))
-                    .arg(directory.join("rootfs.tar.xz"))
-                    .args(["--alias", &alias]),
-            )
-        },
-    )?;
-    let imported = query(project, &format!("images/aliases/{alias}"))?;
-    let fingerprint = imported["target"]
-        .as_str()
-        .ok_or("image alias has no fingerprint")?;
-    require(hex(fingerprint, &[64]), "invalid imported fingerprint")?;
-    let image = query(project, &format!("images/{fingerprint}"))?;
-    require(
-        image["type"] == "container"
-            && image["cached"] == false
-            && image["auto_update"] == false
-            && image["expires_at"] == "0001-01-01T00:00:00Z",
-        "image must be a retained, non-updating container image",
-    )?;
-    for (key, value) in [
-        ("kind", kind.as_str()),
-        ("revision", revision.as_str()),
-        ("repository", config.repository.as_str()),
-    ] {
-        if let Some(old) = image["properties"][format!("user.service.{key}")].as_str() {
-            require(old == value, "existing image has conflicting provenance")?;
-        }
-    }
-    let description = format!("incus-lab {kind} service ({})", &revision[..8]);
-    execute(incus(project).args([
-        "image",
-        "set-property",
-        fingerprint,
-        &format!("description={description}"),
-        &format!("user.service.kind={kind}"),
-        &format!("user.service.revision={revision}"),
-        &format!("user.service.repository={}", config.repository),
-    ]))?;
-    progress(&format!("retaining image alias {alias}"));
-    progress(&format!(
-        "import complete: {kind} revision {revision}; image alias {alias}; fingerprint {fingerprint}"
-    ));
-    // The operator-facing reference is also directly accepted by create/rotate.
-    println!("{alias}");
-    Ok(())
-}
 fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Result<()> {
     let (spec, kind, revision) = timed(
         &format!("reading local image definition for {project}/{name}"),
@@ -507,6 +432,9 @@ fn run(mut args: Vec<String>) -> Result<()> {
         unsafe { libc::geteuid() } == 0,
         "run deploy-guest as root on the Incus host",
     )?;
+    if args == ["sync", "prod"] {
+        return releases::sync(&config()?);
+    }
     let locked = args.first().is_some_and(|s| s == "--locked");
     if locked {
         args.remove(0);
@@ -550,7 +478,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         )?;
         args.pop();
     }
-    require(args.len() >= 3, "usage: deploy-guest remove PROJECT NAME [--yes-data-loss] | import PROJECT RUN_ID | create PROJECT NAME IMAGE | rotate PROJECT NAME IMAGE [--yes-resources]")?;
+    require(args.len() >= 3, HELP)?;
     let action = &args[0];
     let project = &args[1];
     require(
@@ -558,13 +486,12 @@ fn run(mut args: Vec<String>) -> Result<()> {
         "project must be prod or test",
     )?;
     require(
-        matches!(action.as_str(), "import" | "create" | "rotate" | "remove")
-            && args.len()
-                == if action == "import" || action == "remove" {
-                    3
-                } else {
-                    4
-                },
+        match action.as_str() {
+            "import" => args.len() == 3 || (args.len() == 4 && name(&args[3])),
+            "remove" => args.len() == 3,
+            "create" | "rotate" => args.len() == 4,
+            _ => false,
+        },
         "invalid command arguments",
     )?;
     if action == "import" {
@@ -591,8 +518,11 @@ fn run(mut args: Vec<String>) -> Result<()> {
         let import_temp = (action == "import").then(Temp::new).transpose()?;
         let prepared = import_temp
             .as_ref()
-            .map(|temp| prepare_import(&config, &args[2], temp))
+            .map(|temp| prepare_import(&config, &args[2], args.get(3).map(String::as_str), temp))
             .transpose()?;
+        if let Some(ref staged) = prepared {
+            releases::preflight(&config, project, staged)?;
+        }
         let mut expected = None;
         let mut approved = None;
         if action == "remove" {
@@ -633,7 +563,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
     }
     require_supervisor()?;
     match action.as_str() {
-        "import" => publish_import(&config, project, prepared.ok_or("missing staged import")?),
+        "import" => releases::publish(&config, project, prepared.ok_or("missing staged import")?),
         "create" => create(&config, project, &args[2], &args[3]),
         "remove" => remove::apply(
             &config,
@@ -658,7 +588,8 @@ fn run(mut args: Vec<String>) -> Result<()> {
 }
 const HELP: &str = "deploy-guest manages live Incus services and root images.
 
-  import PROJECT RUN_ID
+  sync prod
+  import PROJECT RUN_ID [SERVICE]
   create PROJECT NAME IMAGE
   rotate PROJECT NAME IMAGE [--yes-resources]
   remove PROJECT NAME [--yes-data-loss]
@@ -676,7 +607,7 @@ fn main() {
         Some("recover") => {
             Err("recovery moved to backup-guests restore PROJECT [NAME [POINT]]".into())
         }
-        Some("import" | "create" | "rotate" | "remove" | "--locked") => run(args),
+        Some("sync" | "import" | "create" | "rotate" | "remove" | "--locked") => run(args),
         _ => Err(HELP.into()),
     };
     if let Err(e) = result {
@@ -832,6 +763,12 @@ mod tests {
     fn only_successful_main_builds_are_accepted() {
         let good = json!({"status":"completed","conclusion":"success","head_branch":"main","head_sha":"a".repeat(40),"path":".github/workflows/build-guest.yml","event":"workflow_dispatch"});
         assert!(run_revision(&good).is_ok());
+        let mut automatic = good.clone();
+        automatic["event"] = json!("push");
+        automatic["path"] = json!(".github/workflows/ci.yml");
+        assert!(run_revision(&automatic).is_ok());
+        automatic["event"] = json!("pull_request");
+        assert!(run_revision(&automatic).is_err());
         for (key, value) in [
             ("head_branch", "feature"),
             ("event", "pull_request"),
@@ -848,14 +785,16 @@ mod tests {
     fn detects_service_from_artifact_name_and_revision() {
         let revision = "a".repeat(40);
         assert_eq!(
-            artifact_kind(&format!("t3code-{revision}"), &revision).unwrap(),
-            "t3code"
+            releases::release("home-assistant-1.4.1-aaaaaaaa", &revision).unwrap(),
+            ("home-assistant", "1.4.1")
         );
-        assert_eq!(
-            artifact_kind(&format!("reference-container-{revision}"), &revision).unwrap(),
-            "reference-container"
-        );
-        assert!(artifact_kind(&format!("t3code-{revision}"), &"b".repeat(40)).is_err());
-        assert!(artifact_kind(&format!("bad name-{revision}"), &revision).is_err());
+        for bad in [
+            "bad name-1.2.3-aaaaaaaa",
+            "t3code-1.2.3-bbbbbbbb",
+            "t3code-0.01.0-aaaaaaaa",
+            "t3code-1.2-aaaaaaaa",
+        ] {
+            assert!(releases::release(bad, &revision).is_err());
+        }
     }
 }

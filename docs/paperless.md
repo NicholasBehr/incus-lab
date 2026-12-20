@@ -53,8 +53,7 @@ before enabling AI or remote processing.
 
 ## Provision and enroll
 
-Follow [deployment](deployment.md), selecting `paperless` in **Build guest** after
-main CI passes. The same reproducible image accepts any service name with
+Follow [deployment](deployment.md) for the `paperless-latest` release. The same reproducible image accepts any service name with
 `user.service.project=prod` (operator) or `test` (disposable rehearsal). The deployment
 CLI provisions and validates both independent volumes on `fast`, initializes their
 markers, then checks all application services and loopback HTTP health. Health does

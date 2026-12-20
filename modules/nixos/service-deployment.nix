@@ -6,10 +6,12 @@
 }:
 let
   cfg = config.services.serviceDeployment;
+  deploy = pkgs.callPackage ../../packages/deploy-guest/package.nix { };
 in
 {
   options.services.serviceDeployment = {
     enable = lib.mkEnableOption "host-local service deployment CLI";
+    sync = lib.mkEnableOption "periodic production image imports from GitHub Actions";
     repository = lib.mkOption { type = lib.types.strMatching "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"; };
     checkout = lib.mkOption {
       type = lib.types.str;
@@ -22,10 +24,31 @@ in
   };
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [
-      (pkgs.callPackage ../../packages/deploy-guest/package.nix { })
+      deploy
       (pkgs.callPackage ../../packages/backup-guests/package.nix { })
       pkgs.gh
     ];
+    systemd.services.guest-image-sync = lib.mkIf cfg.sync {
+      description = "Import verified guest releases into Incus";
+      after = [
+        "network-online.target"
+        "incus.service"
+      ];
+      wants = [ "network-online.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${deploy}/bin/deploy-guest sync prod";
+        UMask = "0077";
+        Nice = 15;
+      };
+    };
+    systemd.timers.guest-image-sync = lib.mkIf cfg.sync {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "5min";
+        OnUnitInactiveSec = "5min";
+      };
+    };
     environment.etc."deploy-guest.json".text = builtins.toJSON {
       inherit (cfg) repository checkout;
       fetch_user = cfg.fetchUser;

@@ -30,6 +30,7 @@ in
   };
   # A workshop VM has synthetic persistence and must never contact the
   # operator's off-host backup repository.
+  services.serviceDeployment.sync = lib.mkForce false;
   services.incusBackup.enable = lib.mkForce false;
   boot = {
     initrd.availableKernelModules = [

@@ -39,7 +39,8 @@ retire a service while preserving its off-host recovery points. Use
 
 | Command | Purpose |
 | --- | --- |
-| `import PROJECT RUN_ID` | Verify a successful main build, import its image, and print its local alias. |
+| `sync prod` | Import missing verified CI releases and update the latest aliases. |
+| `import PROJECT RUN_ID [SERVICE]` | Verify one main build and print its latest alias or historical fingerprint. |
 | `create PROJECT NAME IMAGE` | Provision an instance and its declared persistence, initialize volume markers, and check health. |
 | `remove PROJECT NAME` | Show owned local resources and ask yes/no; production removal gracefully stops the guest, verifies a final off-host backup and its exact build image, then removes the guest, owned volumes and identified local history. `--yes-data-loss` explicitly approves noninteractive deletion. |
 | `rotate PROJECT NAME IMAGE` | Replace the root; display resource/storage changes and capacity, and ask yes/no when changes apply. `--yes-resources` explicitly approves noninteractive changes. |
@@ -123,9 +124,10 @@ use. Both share [host policy](hosts/incus-lab/core.nix). The
 [VM configuration](hosts/incus-lab/vm.nix) overrides virtual hardware and
 disables off-host backups.
 
-**CI** runs on PRs and pushes to `main`. **Build guest** is manually
-dispatched on `main` and exports a checksummed image. Deployments are operator
-actions. Update [dependency pins](docs/dependencies.md) through review.
+**CI** requires a [service version bump](docs/deployment.md#build-import-and-create)
+when a guest image, metadata or deployment definition changes. On `main` it builds
+the bumped guests. The host imports verified releases every five minutes.
+Creation and rotation remain operator actions. Update [dependency pins](docs/dependencies.md) through review.
 
 Use `nix develop` for the pinned tooling and `nix fmt` for formatting. Run
 the [relevant checks](tests/README.md) on an x86_64-linux builder. On the

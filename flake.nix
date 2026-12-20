@@ -202,12 +202,36 @@
         in
         builtins.groupBy groupFor checkNames;
 
+      # Compare build inputs before the workflow embeds the Git revision.
+      lib.guestReleases = nixpkgs.lib.mapAttrs (
+        kind: _:
+        let
+          packages = self.packages.${system};
+        in
+        {
+          image = packages."${kind}-container-image".drvPath;
+          metadata = packages."${kind}-container-metadata".drvPath;
+          deployment = import (./guests + "/${kind}/deployment.nix");
+        }
+      ) (nixpkgs.lib.filterAttrs (_: type: type == "directory") (builtins.readDir ./guests));
+
       lib.ciCheckOutputs = builtins.mapAttrs (
         _: check: map (output: check.${output}.outPath) check.outputs
       ) self.checks.${system};
 
       formatter.${system} = pkgs.nixfmt;
       packages.${system} = {
+        guest-changes = pkgs.writeShellApplication {
+          name = "guest-changes";
+          runtimeInputs = [
+            pkgs.python3
+            pkgs.git
+            pkgs.gnutar
+          ];
+          text = ''
+            exec python3 ${./tests/guest-releases.py} "$@"
+          '';
+        };
         disko = disko.packages.${system}.disko;
         inherit (pkgs) cachix sbctl;
         backup-guests = backupPackage;
