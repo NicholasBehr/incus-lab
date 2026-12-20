@@ -23,25 +23,61 @@ source commit in that checkout regardless of your working directory or branch.
 
 ## Build, import and create
 
-Wait for the `main` CI check to pass, then start the build in GitHub:
+Each production guest has a stable `MAJOR.MINOR.PATCH` service release in
+`guests/<service>/VERSION`. This version covers the complete guest and its
+deployment contract. Use a major bump for incompatible changes, a minor bump for
+compatible features and a patch bump for fixes. Document data compatibility and
+recovery separately for upgrades that change persistent formats.
 
-1. Open **Actions → Build guest → Run workflow**.
-2. Select branch `main` and the service to build (for example `t3code`), then
-   start the workflow and wait for it to succeed.
-3. Copy the numeric run ID from the run URL. It is the number after `/runs/`
-   (not the job ID after `/job/`). On the Incus host, import the completed run:
+PR CI compares the base commit with the proposed merge. It evaluates the image
+and metadata derivation paths and the deployment definition for each unchanged
+version, including dependencies shared through Nix. Changed inputs require a
+bump even if the final bytes might be identical. A version-only release is valid.
+Run from the repository root with a current `origin/main`, or supply a base ref.
 
-   ```sh
-   sudo deploy-guest import prod RUN_ID
-   ```
+```sh
+nix run path:.#guest-changes -- origin/main
+```
 
-The workflow and importer verify CI, the source revision and artifact checksums.
-Downloads and checksum verification can run concurrently from separate SSH sessions.
-Incus image publication waits for the shared lifecycle lock.
-Import prints the local image alias, such as `paperless-20261210T212231`,
-on the final line. Use that alias or a full fingerprint. The CLI resolves the
-alias in the selected project before approval and uses that fingerprint
-throughout the locked operation.
+The check is read-only. Choose the highest applicable impact for each guest
+using the [release criteria](../AGENTS.md#guest-release-versions). Edit each
+VERSION file, rerun the check and explain the choices in the PR.
+On the first rollout, every new VERSION triggers a build.
+After the main CI checks pass, the release matrix builds bumped guests at the
+exact push revision. Each artifact is named like `immich-1.4.1-37ab912e` and
+retained for 30 days. Retry failed releases from that CI run.
+
+The physical host enables `services.serviceDeployment.sync`. After enrollment,
+`guest-image-sync.timer` checks for missing successful main CI releases every
+five minutes. It uses the configured unprivileged GitHub account and checkout.
+The workshop VM keeps sync disabled. To inspect or trigger a sync on the host:
+
+```sh
+sudo journalctl -u guest-image-sync.service
+sudo deploy-guest sync prod
+```
+
+For an explicit import, use the numeric Actions run ID after `/runs/`. Include
+the service when the run produced several releases. **Build guest** remains
+available on main for manual builds and test images. Manual dispatches require
+an explicit import. Rebuilding a service at a later commit changes the embedded
+revision, so use a new version to publish that commit.
+
+```sh
+sudo deploy-guest import prod RUN_ID immich
+```
+
+The importer checks the workflow, Git version and full source revision, artifact
+digest, release checksums and embedded revision before publication. It checks
+the split image fingerprint and release identity under the lifecycle lock.
+A conflicting fingerprint for an existing version fails. Importing identical
+bytes again reuses the image. The highest verified version gets the only
+managed alias, such as `immich-latest`. Import prints that alias or the full
+fingerprint for an older release. Existing legacy aliases are left alone.
+
+Review the image description in Incus before deployment. The CLI resolves an
+alias to a fingerprint before approval. Use a full fingerprint to pin an exact
+release across commands. Sync never creates or rotates an instance.
 
 ```sh
 sudo deploy-guest create prod NAME IMAGE
@@ -78,7 +114,7 @@ captured by this targeted job. Disposable `test` services remain outside backups
 
 1. Rotate to the selected image alias (a full fingerprint is also accepted):
    ```sh
-   sudo deploy-guest rotate prod t3-work t3code-20261211T083000
+   sudo deploy-guest rotate prod t3-work t3code-latest
    ```
 2. In the instance's Incus UI terminal, verify persisted credentials:
    ```sh
@@ -239,9 +275,10 @@ record the recovery point, root revision/image, devices, volume properties,
 ownership mappings, external dependencies and native snapshot GUIDs.
 
 Incus holds imported images, fingerprint, source revision/repository/kind properties,
-instance configuration and devices. Each imported image keeps a service alias
-containing its UTC creation timestamp, making image age
-visible in `incus image list`. Age alone does not make an image safe to delete:
+instance configuration and devices. Each versioned image keeps its service, version
+and short Git revision in the description. Older releases remain available by
+fingerprint after the latest alias moves. Lack of an alias does not make an
+image safe to delete:
 retain the current and previous root images through the recovery window. Check
 instances' `volatile.base_image`, their recorded `user.service.previous-image`,
 and the paired backup/recovery snapshot before removing any image.

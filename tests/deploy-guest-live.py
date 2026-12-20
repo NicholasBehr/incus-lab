@@ -77,6 +77,7 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
     for field, size in {"root_size": "8GiB", "size": "1GiB", "memory": "2GiB"}.items():
         guest_spec = re.sub(rf'\b{field}\s*=\s*"[^"]+";', f'{field} = "{size}";', guest_spec)
     (guest_dir / "deployment.nix").write_text(guest_spec)
+    (guest_dir / "VERSION").write_text("1.0.0\n")
     run("git", "init", repo)
     run("git", "-C", repo, "add", ".")
     run("git", "-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=Synthetic fixture",
@@ -98,7 +99,7 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
     files = {"metadata.tar.xz": pinned, "rootfs.tar.xz": rootfs}
     for name, content in {
         "source-revision.txt": revision + "\n",
-        "release.txt": f"guest={kind}\nproject=runtime\npayload=rootfs.tar.xz\nmetadata=metadata.tar.xz\n",
+        "release.txt": f"guest={kind}\nversion=1.0.0\nproject=runtime\npayload=rootfs.tar.xz\nmetadata=metadata.tar.xz\n",
         "flake.lock": "{}\n",
     }.items():
         path = work / name
@@ -113,7 +114,7 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
     data = {
         "run": {"status": "completed", "conclusion": "success", "head_branch": "main", "head_sha": revision,
                 "path": ".github/workflows/build-guest.yml", "event": "workflow_dispatch"},
-        "artifacts": {"total_count": 1, "artifacts": [{"name": f"{kind}-{revision}", "id": 1,
+        "artifacts": {"total_count": 1, "artifacts": [{"name": f"{kind}-1.0.0-{revision[:8]}", "id": 1,
                        "expired": False, "digest": "sha256:" + digest(artifact)}]},
     }
     (work / "responses.json").write_text(json.dumps(data))
@@ -171,19 +172,34 @@ else:
         run(executable, "import", project, "2", good=False)
         assert images_before == {v["fingerprint"] for v in json.loads(incus("image", "list", "--format", "json"))}
         assert not journal.exists(), "failed import preparation must occur before taking the lifecycle lock"
-        result = run(executable, "import", project, "1")
+        if project == "prod":
+            # This fixture is confined to the synthetic host lab. Exercise
+            # discovery and selection among unrelated CI artifacts.
+            data["run"].update(event="push", path=".github/workflows/ci.yml")
+            data["artifacts"]["artifacts"][0]["workflow_run"] = {
+                "id": 1, "head_branch": "main", "head_sha": revision,
+            }
+            data["artifacts"]["artifacts"].append({"name": "ci-timings-plan-1", "expired": False})
+            data["artifacts"]["total_count"] = 2
+            (work / "responses.json").write_text(json.dumps(data))
+            result = run(executable, "sync", "prod")
+            assert not run(executable, "sync", "prod").strip()
+        else:
+            result = run(executable, "import", project, "1")
         alias = result.strip().splitlines()[-1]
-        assert re.fullmatch(rf"{re.escape(kind)}-\d{{8}}T\d{{6}}", alias), result
+        assert alias == f"{kind}-latest", result
+        assert run(executable, "import", project, "1", kind).strip().splitlines()[-1] == alias
         fingerprint = json.loads(run("incus", "--force-local", "query",
                                      f"/1.0/images/aliases/{alias}?project={project}"))["target"]
         assert re.fullmatch(r"[0-9a-f]{64}", fingerprint), fingerprint
+        assert incus("image", "get-property", fingerprint, "user.service.version").strip() == "1.0.0"
         # Unknown and remote-qualified aliases must fail before provisioning.
         for invalid in ["missing-fixture-alias", f"local:{alias}"]:
             run(executable, "create", project, "deploy-fixture", invalid, good=False)
             assert not journal.exists()
             assert not any(v["name"] == "deploy-fixture" for v in json.loads(incus("list", "--format", "json")))
         description = incus("image", "get-property", fingerprint, "description").strip()
-        assert description == f"incus-lab {kind} service ({revision[:8]})", description
+        assert description == f"{kind}-1.0.0-{revision[:8]}", description
         assert before == sorted(p.name for p in Path("/var/tmp").glob("deploy-guest-*"))
         print("PASS: main-only artifact validation, short Incus alias, invalid alias refusal and temporary cleanup", flush=True)
         run(executable, "create", project, "deploy-fixture", alias)

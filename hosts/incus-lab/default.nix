@@ -12,6 +12,7 @@
   # Stable identity for ZFS imports; change this if cloning the host.
   networking.hostId = "1c051ab0";
 
+  services.serviceDeployment.sync = true;
   services.incusBackup = {
     enable = true;
     maintenance.enable = true;
