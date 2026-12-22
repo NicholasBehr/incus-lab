@@ -169,7 +169,7 @@ def version(v):
 def releases(images, repository):
     result = {}
     for image in images:
-        p = image["properties"]
+        p = image.get("properties") or {}
         if (
             p.get("user.service.repository") != repository
             or image["cached"]
@@ -200,20 +200,27 @@ def live():
     return {v["name"]: v for v in read([*INCUS, "list", "--format=json"])}
 
 
-def inventory(selected=()):
+def inventory(selected=(), images=None):
     rows = read([DEPLOY, "status", "prod", *selected, "--json"])["services"]
-    images = catalog()
+    if images is None:
+        images = catalog()
     instances = live()
     require(not selected or len(rows) == 1, "Unknown deployment")
     for row in rows:
-        props = instances.get(row["name"], {}).get("config", {})
+        # Incus can return a partial entry while the instance is rebuilding.
+        # Without a root identity there is no safe upgrade target.
+        props = instances.get(row["name"], {}).get("config") or {}
         kind = props.get("user.service.kind")
         target = next((i for i in images if i["kind"] == kind), None)
         current = props.get("volatile.base_image")
         installed = next((i for i in images if i["image"] == current and i["kind"] == kind), None)
         v = installed["version"] if installed else row.get("version")
         newer = bool(
-            target and v and version(target["version"]) > version(v) and target["image"] != current
+            current
+            and target
+            and v
+            and version(target["version"]) > version(v)
+            and target["image"] != current
         )
         row.update(
             kind=kind,
@@ -275,7 +282,8 @@ def review(args):
     _, target, *rest = args
     requested = next((v for v in rest if not v.startswith("--")), None)
     plans = []
-    for row in inventory([] if target == "--all" else [target]):
+    images = catalog()
+    for row in inventory([] if target == "--all" else [target], images):
         service = name(row["name"])
         fp = row["upgrade"]
         if requested:
@@ -284,11 +292,7 @@ def review(args):
                 "Choose a newer release. Use backup restore to go back with matching data.",
             )
             fp = next(
-                (
-                    i["image"]
-                    for i in catalog()
-                    if i["kind"] == row["kind"] and i["version"] == requested
-                ),
+                (i["image"] for i in images if i["kind"] == row["kind"] and i["version"] == requested),
                 None,
             )
             require(fp, "Release unavailable. Check deploy images and import the verified release.")
@@ -431,7 +435,7 @@ def destination(service):
         item
         and item["status"] == "Running"
         and item["ephemeral"] is False
-        and item["config"].get("user.service.project") == "prod",
+        and (item.get("config") or {}).get("user.service.project") == "prod",
         "Expected a running production service",
     )
     cfg = item["config"]

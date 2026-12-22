@@ -9,7 +9,6 @@ from unittest.mock import patch
 sys.path.insert(0, sys.argv.pop(1))
 import authorization
 import console
-import gateway
 from protocol import Refused, encode, public
 
 

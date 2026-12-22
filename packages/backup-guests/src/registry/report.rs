@@ -176,15 +176,29 @@ pub fn status(only: Option<&str>, json_output: bool, details: bool, mode: &str) 
     if remote {
         load_environment()?;
     }
-    let root = Path::new("/var/lib/incus-backup/journals");
-    let mut initial = snapshot(root)?;
-    let mut plan = run_plan(only)?;
-    if initial != snapshot(root)? {
-        initial = snapshot(root)?;
-        plan = run_plan(only)?;
-        if initial != snapshot(root)? {
-            return Err("backup state is changing. Retry status".into());
+    // A capture can advance while independent service rows are being read.
+    // Retry local inspection only, never a mutation or a remote data check.
+    for _ in 0..3 {
+        if status_attempt(&cfg, only, json_output, details, mode, remote)?.is_some() {
+            return Ok(());
         }
+    }
+    Err("backup state is changing. Retry status".into())
+}
+
+fn status_attempt(
+    cfg: &Settings,
+    only: Option<&str>,
+    json_output: bool,
+    details: bool,
+    mode: &str,
+    remote: bool,
+) -> Result<Option<()>> {
+    let root = Path::new("/var/lib/incus-backup/journals");
+    let initial = snapshot(root)?;
+    let plan = run_plan(only)?;
+    if initial != snapshot(root)? {
+        return Ok(None);
     }
     let (records, journals, marker) = &initial;
     let blocked = marker.is_some();
@@ -256,7 +270,7 @@ pub fn status(only: Option<&str>, json_output: bool, details: bool, mode: &str) 
                 format!("backup-guests enroll {name}"),
             ),
 
-            (Some(b), Some(i)) => match inspect(b, i, journals, &cfg, now, remote, &mut info) {
+            (Some(b), Some(i)) => match inspect(b, i, journals, cfg, now, remote, &mut info) {
                 Ok(state) => {
                     info["protection"] = json!(state);
                     match state {
@@ -354,7 +368,11 @@ pub fn status(only: Option<&str>, json_output: bool, details: bool, mode: &str) 
         info
     });
     if initial != snapshot(root)? {
-        return Err("backup state changed during inspection. Retry".into());
+        return if remote {
+            Err("backup state changed during inspection. Retry".into())
+        } else {
+            Ok(None)
+        };
     }
     let orphaned = journals
         .iter()
@@ -485,7 +503,7 @@ pub fn status(only: Option<&str>, json_output: bool, details: bool, mode: &str) 
         }
     }
     if mode == "deployment-status" {
-        return Ok(());
+        return Ok(Some(()));
     }
     if rows.is_empty() && only.is_some() {
         return Err("unknown service".into());
@@ -505,7 +523,7 @@ pub fn status(only: Option<&str>, json_output: bool, details: bool, mode: &str) 
     if failed {
         return Err("protection requires attention".into());
     }
-    Ok(())
+    Ok(Some(()))
 }
 
 #[cfg(test)]

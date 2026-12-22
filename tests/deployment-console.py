@@ -88,6 +88,23 @@ class Deployment(unittest.TestCase):
         with self.assertRaises(protocol.Refused):
             d.version("1.01.0")
 
+    def test_partial_inventory_never_offers_an_upgrade(self):
+        row = {"name": "app", "version": "1.0.1", "phase": "blocked", "instance": "Running"}
+        self.assertEqual(d.releases([{"properties": None}], "lab/app"), [])
+        with (
+            patch.object(d, "read", return_value={"services": [row]}),
+            patch.object(
+                d,
+                "live",
+                return_value={"app": {"config": None, "status": "Running", "ephemeral": False}},
+            ),
+        ):
+            (result,) = d.inventory(["app"], [])
+            self.assertIsNone(result["upgrade"])
+            self.assertEqual(d.next_action(result), "inspect")
+            with self.assertRaises(protocol.Refused):
+                d.destination("app")
+
     def test_batch_stops_and_binds_plan(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
