@@ -59,11 +59,22 @@ class TestProtocol(unittest.TestCase):
         path=self.root/"profile.json"
         vault=self.trust["vault"]
         storage=self.req["writer"]
+        docs=[]
         def fake(args, **kwargs):
             if args[:3]==["op","vault","list"]:
                 return encode([dict(id=vault,name="test")])
             if args[:3]==["op","item","list"]:
-                return encode([dict(id=i*26,title=i,category="SSH_KEY") for i in "ms"])
+                return encode([dict(id=i*26,title=i,category="SSH_KEY") for i in "ms"] + docs)
+            if args[:3]==["op","document","create"]:
+                self.assertEqual(args[3:], ["-", "--vault", vault, "--title", onboarding.DOCUMENT,
+                                            "--file-name", onboarding.DOCUMENT])
+                self.assertFalse(docs)
+                self.assertEqual(kwargs["data"], path.read_bytes())
+                docs.append(dict(id="p"*26,title=onboarding.DOCUMENT,category="DOCUMENT",vault=dict(id=vault)))
+                return b""
+            if args[:3]==["op","document","get"]:
+                self.assertEqual(args[3:], ["p"*26,"--vault",vault])
+                return path.read_bytes()
             if args[:2]==["op","read"]:
                 self.assertTrue(args[2].endswith("/public key"))
                 return (storage if "m"*26 in args[2] else self.trust["signer"]).encode()
@@ -79,6 +90,10 @@ class TestProtocol(unittest.TestCase):
               patch("builtins.input",side_effect=["1","1","1","y","lab","replacement","demo@storage.invalid","n","yes","n"])):
             onboarding.setup(workstation,path,self.root)
             proofs.assert_called_once()
+            onboarding.escrow_profile(profile(path))
+        self.assertEqual(len(docs),1)
+        self.assertTrue(path.read_text().startswith('{\n  "hostAddress": '))
+        self.assertTrue(path.read_text().endswith('}\n'))
         cfg=profile(path)
         self.assertEqual(cfg["trust"],self.trust)
         self.assertEqual(cfg["storageKey"],storage)
@@ -87,6 +102,21 @@ class TestProtocol(unittest.TestCase):
         with self.assertRaises(Refused):
             onboarding.save_profile(path,{})
         self.assertEqual(profile(path),cfg)
+
+    def test_profile_escrow_conflicts(self):
+        vault = self.trust["vault"]
+        cfg = dict(trust=self.trust, hostAddress="lab", storageKey=self.req["writer"],
+                   maintenanceItem="m"*26)
+        doc = dict(title=onboarding.DOCUMENT, category="DOCUMENT", vault=dict(id=vault), id="d"*26)
+        for rows in ([doc, doc], [dict(doc,category="LOGIN")], [dict(doc,vault=dict(id="x"*26))]):
+            with patch.object(onboarding, "run", return_value=encode(rows)) as call, self.assertRaises(Refused):
+                onboarding.escrow_profile(cfg)
+            self.assertEqual(call.call_count, 1)
+        with patch.object(onboarding, "run", side_effect=[encode([doc]), b"{}"]) as call, self.assertRaises(Refused):
+            onboarding.escrow_profile(cfg)
+        self.assertEqual(call.call_args.args[0][:3], ["op", "document", "get"])
+        with patch.object(onboarding, "run", side_effect=[encode([doc]), encode(cfg)]):
+            onboarding.escrow_profile(cfg)
 
     def test_pin_review_and_session_selection(self):
         line=b"host "+self.trust["pin23"].encode()

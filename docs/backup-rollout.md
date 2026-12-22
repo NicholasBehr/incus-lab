@@ -6,8 +6,9 @@ until a follow-up change. Use the shared configuration at `607096a` for
 the final baseline and rollback. Merging the change does not switch the host.
 
 The [public trust block](../hosts/incus-lab/backup-trust.nix) pins the
-destination, provider keys, vault and receipt signer. Save the full
-workstation profile separately in the administrator vault. It also identifies
+destination, provider keys, vault and receipt signer. The workstation wizard
+saves the full profile in the administrator vault. For an existing profile,
+run `backup-admin profile escrow` to create or verify that copy. It also identifies
 the maintenance item, administrator public key and Tailscale destination.
 Preserve independent recovery access to 1Password.
 

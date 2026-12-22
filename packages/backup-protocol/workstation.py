@@ -575,6 +575,15 @@ def main():
     import onboarding
     onboarding.agent()
     default = str(Path.home() / ".config/backup-admin/profile.json")
+    if action == "profile":
+        onboarding.terminal()
+        path = Path(args[1] if len(args) == 2 else default)
+        require(path.is_file(), "Profile missing. Supply the profile path or run backup-admin init.")
+        cfg = profile(path)
+        print("Public profile", path)
+        print("Host", cfg["trust"]["host"], "Storage", cfg["trust"]["storage"])
+        approve(f"Save or verify {onboarding.DOCUMENT} in 1Password vault {cfg['trust']['vault']}?")
+        return onboarding.escrow_profile(cfg)
     if action in ("evidence", "compact"):
         importing = action == "evidence" and args.pop(0) == "import"
         path, sid, folder = args if len(args) == 3 else (default, *args)
