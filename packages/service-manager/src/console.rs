@@ -1,0 +1,524 @@
+//! Interactive PTY and separate authenticated relay. Only forward input while
+//! the remote terminal owns the screen. Never forward an agent or vault session.
+use crate::{
+    cli::{validate, Terminal, BIN, DEPLOY, HELP},
+    maintenance,
+    protocol::*,
+    workstation as api,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use std::{
+    io::BufReader,
+    os::fd::AsRawFd,
+    process::{Child, ChildStdin, ChildStdout},
+    time::Instant,
+};
+use zeroize::Zeroizing;
+
+fn ssh_command(cfg: &Value, args: &[&str]) -> Result<Command> {
+    validate(args)?;
+    let mut cmd = Command::new("tailscale");
+    cmd.env_clear().envs(
+        std::env::vars_os().filter(|(k, _)| {
+            matches!(k.to_str(), Some("PATH" | "HOME" | "LANG" | "TERM" | "USER"))
+        }),
+    );
+    cmd.args([
+        "ssh",
+        &format!("admin@{}", s(&cfg["hostAddress"])?),
+        "-tt",
+        "-a",
+        "-oClearAllForwardings=yes",
+        "-oControlPath=none",
+        "-oEscapeChar=none",
+        "/run/wrappers/bin/sudo",
+        BIN,
+        "_remote",
+        name(s(&cfg["trust"]["host"])?)?,
+    ])
+    .args(args);
+    Ok(cmd)
+}
+pub fn remote(cfg: &Value, args: &[&str]) -> Result<()> {
+    api::terminal()?;
+    require(
+        ssh_command(cfg, args)?.status()?.success(),
+        "Host command failed. Review the host output above.",
+    )
+}
+fn prefix(buf: &[u8]) -> usize {
+    const TAG: &[u8] = b"BACKUP/1 ";
+    buf.windows(TAG.len())
+        .position(|w| w == TAG)
+        .unwrap_or_else(|| {
+            buf.len()
+                - (1..TAG.len())
+                    .rev()
+                    .find(|&i| buf.ends_with(&TAG[..i]))
+                    .unwrap_or(0)
+        })
+}
+pub struct Console {
+    child: Child,
+    buf: Vec<u8>,
+    replacement: Option<String>,
+}
+impl Drop for Console {
+    fn drop(&mut self) {
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+impl Console {
+    fn open(cfg: &Value, args: &[&str]) -> Result<Self> {
+        println!("Host {}  •  {}", s(&cfg["hostAddress"])?, args.join(" "));
+        io::stdout().flush()?;
+        let child = ssh_command(cfg, args)?
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        Ok(Self {
+            child,
+            buf: vec![],
+            replacement: None,
+        })
+    }
+    fn marker(&mut self, interactive: bool) -> Result<Option<Vec<String>>> {
+        let _term = if interactive {
+            Some(Terminal::enter(true)?)
+        } else {
+            None
+        };
+        let out = self.child.stdout.as_mut().unwrap();
+        let start = Instant::now();
+        let mut fds = [out.as_raw_fd(), 0].map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        loop {
+            let n = prefix(&self.buf);
+            if n > 0 {
+                io::stdout().write_all(&self.buf[..n])?;
+                io::stdout().flush()?;
+                self.buf.drain(..n);
+            }
+            if let Some(i) = self.buf.iter().position(|b| *b == b'\n') {
+                require(i < 4096, "Invalid gateway event")?;
+                return Ok(Some(
+                    text(self.buf.drain(..=i).collect())?
+                        .split_whitespace()
+                        .skip(1)
+                        .map(str::to_owned)
+                        .collect(),
+                ));
+            }
+            require(self.buf.len() < 4096, "Invalid gateway event")?;
+            let timeout = if interactive {
+                -1
+            } else {
+                Duration::from_secs(30)
+                    .saturating_sub(start.elapsed())
+                    .as_millis() as i32
+            };
+            // SAFETY: poll receives one or two live descriptors in this array.
+            let result =
+                unsafe { libc::poll(fds.as_mut_ptr(), if interactive { 2 } else { 1 }, timeout) };
+            if result < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err.into());
+            }
+            require(result > 0, "Host challenge timed out")?;
+            let mut data = [0; 8192];
+            if fds[0].revents != 0 {
+                let n = out.read(&mut data)?;
+                if n == 0 {
+                    return Ok(None);
+                }
+                self.buf.extend_from_slice(&data[..n]);
+            } else if interactive && fds[1].revents != 0 {
+                let n = io::stdin().read(&mut data)?;
+                require(n > 0, "Terminal closed")?;
+                self.child.stdin.as_mut().unwrap().write_all(&data[..n])?;
+            }
+        }
+    }
+    pub fn challenge(&mut self, obj: &Value) -> Result<()> {
+        let event = self.marker(false)?.ok_or("Missing host challenge")?;
+        require(
+            event == ["challenge".to_owned(), digest(encode(obj))],
+            "The sudo session and signed request differ. No approval issued.",
+        )?;
+        if let Some(writer) = &self.replacement {
+            require(obj["writer"] == *writer, "Replacement writer changed")?
+        }
+        Ok(())
+    }
+}
+fn proof(cfg: &Value, service: &str, sid: &str) -> Result<Value> {
+    let path = home()?
+        .join(".local/state/backup-admin")
+        .join(name(s(&cfg["trust"]["host"])?)?)
+        .join(hexid(sid, 32)?)
+        .join("receipt.json");
+    let body = receipt(&decode(fs::read(path)?)?, &cfg["trust"], service)?;
+    require(
+        body["request"]["id"] == sid,
+        "Wrong service for writer change",
+    )?;
+    Ok(body)
+}
+#[derive(Debug)]
+struct SetupPending;
+impl std::fmt::Display for SetupPending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Setup pending")
+    }
+}
+impl std::error::Error for SetupPending {}
+pub fn run(
+    cfg: &Value,
+    work: &Path,
+    service: &str,
+    args: &[&str],
+    sid: Option<&str>,
+    exchange: impl FnOnce(&mut Console, &mut BufReader<ChildStdout>, &mut ChildStdin) -> Result<()>,
+) -> Result<()> {
+    let mut console = Console::open(cfg, args)?;
+    let mut exchange = Some(exchange);
+    let mut edited = false;
+    while let Some(event) = console.marker(true)? {
+        let e = event.iter().map(String::as_str).collect::<Vec<_>>();
+        match e.as_slice() {
+            ["ready", n] if *n == service => {
+                let call = exchange.take().ok_or("Duplicate host session")?;
+                if let Err(err) = api::connect(cfg, service, |r, w| call(&mut console, r, w)) {
+                    // Give a failing host a chance to finish reporting diagnostics without forwarding stdin.
+                    let start = Instant::now();
+                    while start.elapsed() < Duration::from_secs(4) {
+                        if console.child.try_wait()?.is_some() {
+                            io::stdout().write_all(&console.buf)?;
+                            io::copy(
+                                &mut console.child.stdout.as_mut().unwrap().take(LIMIT as u64),
+                                &mut io::stdout(),
+                            )?;
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(40));
+                    }
+                    return Err(err);
+                }
+            }
+            [mode, id, rest @ ..] if !edited && exchange.is_some() && sid == Some(*id) => {
+                console.replacement = match (*mode, rest) {
+                    ("replace", [key]) if args == ["rotate-writer", service] => {
+                        Some(public(&format!("ssh-ed25519 {key}"))?.to_owned())
+                    }
+                    ("revoke", []) if args == ["maintenance", "revoked", id] => None,
+                    _ => return Err("Unexpected writer request".into()),
+                };
+                let body = proof(cfg, service, id)?;
+                let req = &body["request"];
+                maintenance::update(
+                    cfg,
+                    req,
+                    work,
+                    Some(s(&req["writer"])?),
+                    console.replacement.as_deref(),
+                )?;
+                edited = true;
+            }
+            _ => return Err("Unexpected host session".into()),
+        }
+    }
+    let status = console.child.wait()?;
+    if status.code() == Some(3) && args[0] == "deploy" {
+        eprintln!("Setup pending. Inspect deploy status {service} and continue with deploy setup {service} or deploy resume {service}.");
+        return Err(SetupPending.into());
+    }
+    require(
+        status.success(),
+        "Host operation failed. Inspect status and lifecycle markers.",
+    )?;
+    require(
+        exchange.is_none() || matches!(args[0], "onboard" | "deploy" | "recover-host"),
+        "Missing signed exchange",
+    )
+}
+fn home() -> Result<PathBuf> {
+    Ok(PathBuf::from(
+        std::env::var_os("HOME").ok_or("Missing home directory")?,
+    ))
+}
+fn resolve(cfg: &Value, v: &str) -> Result<String> {
+    if hexid(v, 32).is_ok() {
+        return Ok(v.into());
+    }
+    name(v)?;
+    let mut ids = api::vault_records(cfg, None)?
+        .into_iter()
+        .filter(|(_, req, _)| req["name"] == v)
+        .map(|(_, req, _)| req["id"].clone());
+    let id = ids
+        .next()
+        .ok_or("Missing service. Check backup inventory.")?;
+    require(
+        ids.next().is_none(),
+        "Ambiguous service. Choose a full service ID from backup inventory.",
+    )?;
+    Ok(hexid(s(&id)?, 32)?.into())
+}
+fn bootstrap(cfg: &Value, n: &str) -> Result<()> {
+    let email = prompt("First Immich administrator email > ")?;
+    require(email.contains('@') && email.len() < 255, "Invalid email")?;
+    let reference =
+        prompt("1Password reference for the new Immich password (op://vault/item/password) > ")?;
+    valid(r"op://[^/\r\n]+/[^/\r\n]+/password", &reference)?;
+    approve(&format!(
+        "Create the first Immich administrator {email} on {}/{n}?",
+        s(&cfg["hostAddress"])?
+    ))?;
+    let mut console = Console::open(cfg, &["fleet", "bootstrap", n])?;
+    let event = console.marker(true)?.ok_or("Host declined bootstrap")?;
+    require(
+        event.len() == 3 && event[0] == "immich" && event[1] == n,
+        "Host declined bootstrap",
+    )?;
+    valid("age1pq1[a-z0-9]{1952}", &event[2])?;
+    let (code, bytes, _) = capture(
+        Command::new("op").args(["read", "--no-newline", &reference]),
+        &[],
+        512,
+        120,
+    )?;
+    let password = Zeroizing::new(text(bytes)?);
+    require(
+        code == 0 && !password.is_empty() && !password.contains('\n'),
+        "Expected a single nonempty password",
+    )?;
+    #[derive(serde::Serialize)]
+    struct Signup<'a> {
+        name: &'a str,
+        email: &'a str,
+        password: &'a str,
+    }
+    let plain = Zeroizing::new(serde_json::to_vec(&Signup {
+        name: "admin",
+        email: &email,
+        password: &password,
+    })?);
+    let packet = STANDARD.encode(crate::protocol::run(
+        Command::new("age").args(["-r", &event[2]]),
+        &plain,
+    )?);
+    require(packet.len() < 3800, "Credential too large for terminal")?;
+    writeln!(console.child.stdin.as_mut().unwrap(), "{packet}")?;
+    require(
+        console.marker(false)?.is_none() && console.child.wait()?.success(),
+        "Bootstrap incomplete. Check before retrying.",
+    )
+}
+
+fn deploy(cfg: &Value, args: &[&str]) -> Result<()> {
+    api::terminal()?;
+    let plan = args.last() == Some(&"--plan");
+    let tail = if plan { &args[..args.len() - 1] } else { args };
+    let scratch = tempfile::tempdir()?;
+    let work = scratch.path();
+    let (service, image) = match tail {
+        ["create"] => {
+            let kind = name(&prompt("Service kind > ")?)?.to_owned();
+            let n = prompt(&format!("Instance name [{kind}] > "))?;
+            let image = prompt(&format!("Image [{kind}-latest] > "))?;
+            (
+                if n.is_empty() { kind.clone() } else { n },
+                Some(if image.is_empty() {
+                    format!("{kind}-latest")
+                } else {
+                    image
+                }),
+            )
+        }
+        ["create", n] => ((*n).to_owned(), Some(format!("{n}-latest"))),
+        ["create", n, image] => ((*n).to_owned(), Some((*image).to_owned())),
+        ["resume", n] if !plan => ((*n).to_owned(), None),
+        ["setup", n, "--admin"] if !plan => return bootstrap(cfg, name(n)?),
+        ["remove", n, "--id", id] if plan => {
+            return remote(cfg, &["fleet", "remove", n, id, "--plan"])
+        }
+        ["remove", n] | ["remove", n, "--id", _] if !plan => {
+            let service = name(n)?;
+            api::agent()?;
+            api::select_keys(cfg, work)?;
+            let sid = if tail.len() == 4 {
+                hexid(tail[3], 32)?.to_owned()
+            } else {
+                resolve(cfg, service)?
+            };
+            let records = api::vault_records(cfg, Some(&sid))?;
+            let [(item, req, data)] = records.as_slice() else {
+                return Err("Missing or ambiguous escrow".into());
+            };
+            let body = proof(cfg, service, &sid)?;
+            require(
+                req["name"] == service
+                    && body["item"] == *item
+                    && body["repository"] == data["repository"],
+                "Escrow, receipt and service identity differ",
+            )?;
+            println!("Retiring {service}  {sid}. If interrupted after removal, run backup revoke-writer {sid}");
+            remote(cfg, &["fleet", "remove", service, &sid])?;
+            return maintenance::operate(cfg, work, "revoked", Some(&sid), None, true);
+        }
+        _ => return remote(cfg, &[&["fleet"][..], args].concat()),
+    };
+    let n = name(&service)?;
+    let mut host = vec!["deploy", args[0], n];
+    if let Some(img) = &image {
+        host.push(img);
+        if plan {
+            host.push("--plan");
+            return remote(cfg, &host);
+        }
+    }
+    validate(&host)?;
+    api::agent()?;
+    if image.is_some() {
+        api::select_keys(cfg, work)?
+    }
+    let result = run(cfg, work, n, &host, None, |console, r, w| {
+        if image.is_none() {
+            api::select_keys(cfg, work)?
+        }
+        api::session(r, w, cfg, n, work, Some(console))
+    });
+    if result.as_ref().is_err_and(|e| e.is::<SetupPending>()) {
+        scratch.close()?;
+        if approve(&format!("Open credential setup for {n} now?")).is_err() {
+            eprintln!(
+                "Guest setup unconfirmed. Continue with deploy setup {n}, then deploy resume {n}."
+            );
+            std::process::exit(3)
+        }
+        return remote(cfg, &["fleet", "setup", n]);
+    }
+    result
+}
+pub fn main(argv: &[String]) -> Result<()> {
+    let a: Vec<_> = argv.iter().map(String::as_str).collect();
+    let deploying = a.first() == Some(&"--deployment");
+    let args = &a[usize::from(deploying)..];
+    let help = if deploying { DEPLOY } else { HELP };
+    let (path, args) = match args {
+        ["--profile", path, rest @ ..] => (std::path::absolute(path)?, rest),
+        _ => (home()?.join(".config/backup-admin/profile.json"), args),
+    };
+    if args.is_empty() || args == ["--help"] {
+        print!("{help}");
+        return Ok(());
+    }
+    if !deploying {
+        let p = path.to_str().ok_or("Invalid profile path")?;
+        let call = match args {
+            [a @ ("init" | "check-profile")] => Some(vec![*a, p]),
+            ["init" | "check-profile", _] => Some(args.to_vec()),
+            ["profile", "escrow"] => Some(vec!["profile", "escrow", p]),
+            ["evidence", mode, sid, dir] => Some(vec!["evidence", *mode, p, *sid, *dir]),
+            _ => None,
+        };
+        if let Some(cmd) = call {
+            return api::main(&cmd.into_iter().map(String::from).collect::<Vec<_>>());
+        }
+    }
+    require(
+        path.is_file(),
+        "Missing profile. Run backup init or restore the profile from 1Password.",
+    )?;
+    let cfg = api::profile(&path)?;
+    if deploying {
+        return deploy(&cfg, args);
+    }
+    match args {
+        ["deploy", "create" | "resume", ..] => return deploy(&cfg, &args[1..]),
+        ["run" | "verify" | "status" | "doctor" | "health" | "history" | "prune" | "migration"
+        | "jobs" | "follow" | "cancel" | "restore", ..] => return remote(&cfg, args),
+        ["enroll", n, "--plan"] => return remote(&cfg, &["onboard", n, "--plan"]),
+        _ => {}
+    }
+    api::terminal()?;
+    api::agent()?;
+    let dir = tempfile::tempdir()?;
+    let work = dir.path();
+    api::select_keys(&cfg, work)?;
+    match args {
+        ["enroll", n] => run(&cfg, work, n, &["onboard", n], None, |c, r, w| {
+            api::session(r, w, &cfg, n, work, Some(c))
+        }),
+        ["recover-host"] | ["recover-host", "--plan"] => {
+            api::recover(&cfg, work, None, None, args.len() == 1, false, true)
+        }
+        ["rotate-writer", n] => api::recover(
+            &cfg,
+            work,
+            Some(&resolve(&cfg, n)?),
+            None,
+            false,
+            true,
+            true,
+        ),
+        ["inventory", tail @ ..] => {
+            let details = tail.last() == Some(&"--details");
+            let rest = &tail[..tail.len() - usize::from(details)];
+            require(rest.len() <= 1, HELP)?;
+            let id = rest.first().map(|v| resolve(&cfg, v)).transpose()?;
+            maintenance::operate(
+                &cfg,
+                work,
+                if details { "maintenance" } else { "status" },
+                id.as_deref(),
+                None,
+                true,
+            )
+        }
+        ["maintenance"] | ["maintenance", "--plan"] => {
+            maintenance::operate(&cfg, work, "maintenance", None, None, true)
+        }
+        ["audit" | "revoked" | "revoke-writer", n] | ["compact", n, _] => maintenance::operate(
+            &cfg,
+            work,
+            if args[0] == "revoke-writer" {
+                "revoked"
+            } else {
+                args[0]
+            },
+            Some(&resolve(&cfg, n)?),
+            args.get(2).map(Path::new),
+            true,
+        ),
+        _ => Err(HELP.into()),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn partial_marker_does_not_delay_prompt() {
+        let tag = b"BACKUP/1 ready guest\n";
+        for end in 0..=tag.len() {
+            assert_eq!(prefix(&[&b"password: "[..], &tag[..end]].concat()), 10)
+        }
+    }
+    #[test]
+    fn restricted_transport() {
+        let cfg = json!({"hostAddress":"node","trust":{"host":"host"}});
+        let c = ssh_command(&cfg, &["run", "a"]).unwrap();
+        assert!(c.get_args().any(|v| v == "-a"));
+        assert!(!c.get_envs().any(|(k, _)| k == "SSH_AUTH_SOCK"));
+        assert!(ssh_command(&cfg, &["run", "--yes"]).is_err())
+    }
+}

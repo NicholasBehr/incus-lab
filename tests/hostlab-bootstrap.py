@@ -107,8 +107,7 @@ else:
     (p/d["id"]).write_text(json.dumps(d))
     print(json.dumps(d))
 """)
-    shutil.copyfile(Path(__file__).parent.parent/"packages/backup-protocol/relay.py", admin/"relay.py")
-    script(admin/"tailscale", '#!/bin/sh\nfor service do :; done\nexec python3 "$HOME/relay.py" "$service"\n')
+    script(admin/"tailscale", '#!/bin/sh\nfor service do :; done\nexec /run/current-system/sw/bin/backup-enroll-relay "$service"\n')
     script(admin/"start", '''#!/bin/sh
 set -eu
 cd "$HOME"

@@ -1,5 +1,6 @@
 {
   lib,
+  callPackage,
   rustPlatform,
   serviceRustPlatform ? rustPlatform,
   borgbackup,
@@ -19,13 +20,7 @@
   writeTextDir,
 }:
 let
-  enrollment = lib.fileset.toSource {
-    root = ../backup-protocol;
-    fileset = lib.fileset.unions [
-      ../backup-protocol/host.py
-      ../backup-protocol/protocol.py
-    ];
-  };
+  manager = callPackage ../service-manager/package.nix { };
   manifestModule = writeTextDir "borg_manifest.py" (builtins.readFile ./src/borg_manifest.py);
   borgPath = lib.escapeShellArg "${manifestModule}:${borgbackup}/${python3.sitePackages}:${python3.pkgs.makePythonPath borgbackup.propagatedBuildInputs}";
   adapter =
@@ -39,20 +34,10 @@ in
 serviceRustPlatform.buildRustPackage {
   pname = "backup-guests";
   version = "0.1.0";
-  src = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.unions [
-      ./Cargo.toml
-      ./Cargo.lock
-      ./src
-      ./tests
-      ./examples
-      ../service-support
-    ];
-  };
-  cargoRoot = "backup-guests";
+  src = import ../service-manager/source.nix { inherit lib; };
+  cargoRoot = ".";
   buildAndTestSubdir = "backup-guests";
-  cargoLock.lockFile = ./Cargo.lock;
+  cargoLock.lockFile = ../Cargo.lock;
   nativeCheckInputs = [
     borgbackup
     openssh
@@ -67,14 +52,10 @@ serviceRustPlatform.buildRustPackage {
         coreutils
       ]
     }:$PATH"
-    exec ${python3.interpreter} -IS ${enrollment}/host.py "$@"
+    exec ${manager}/bin/service-host "$@"
   '';
-  BACKUP_BBR = writeShellScript "backup-guests-bbr" ''
-    exec ${python3.interpreter} -IS ${./src/bbr.py} "$@"
-  '';
-  BORG_SUPERVISOR = writeShellScript "backup-guests-borg-supervisor" ''
-    exec ${python3.interpreter} -IS ${./src/borg_supervisor.py} "$@"
-  '';
+  BACKUP_BBR = "${manager}/bin/backup-bbr";
+  BORG_SUPERVISOR = "${manager}/bin/backup-borg-supervisor";
   BORG_CREATE_HELPER = adapter "create" ./src/borg_manifest.py;
   BORG_WORKER = writeShellScript "backup-guests-borg-worker" ''
     if [ "$1" = serve ]; then

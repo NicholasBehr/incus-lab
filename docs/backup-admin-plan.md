@@ -70,8 +70,8 @@ compares the full binding. Preserve working pilot data and fixtures.
 
 | Component | Responsibility and implementation boundary |
 | --- | --- |
-| New portable Rust library in packages/backup-protocol | Versioned messages, identity and path validation, canonical signed payloads, public-key fingerprints, authorization entry rendering, redacted diagnostics and test vectors. No Incus, ZFS, host journals or secrets in ordinary serialization. |
-| New packages/backup-admin | Workstation CLI, trusted profiles, Storage Box SSH operations, receipt signing, vault adapter, independent inventory and recovery. No guest lifecycle privileges. |
+| Rust library in packages/service-manager | Versioned messages, identity and path validation, canonical signed payloads, public-key fingerprints, authorization entry rendering, redacted diagnostics and test vectors. No Incus, ZFS, host journals or secrets in ordinary serialization. |
+| packages/backup-admin | Workstation CLI, trusted profiles, Storage Box SSH operations, receipt signing, vault adapter, independent inventory and recovery. No guest lifecycle privileges. |
 | backup-guests | Own registry, restricted keys, Borg operations, receipts, journal, maintenance exclusion and restore. Extract enrollment, status and protocol handling from registry.rs and main.rs behind typed interfaces. |
 | deploy-guest | Own deployment intent, resource approvals, create/resume/rotate/remove and combined status. Invoke backup-guests through a versioned local interface. Never parse human output or receive recovery secrets. |
 | guest-state and enroll-service | Validate persistent mounts and guest identity, perform guest-local provider logins and report readiness. Keep the shared host Borg provider only for legacy mode. |

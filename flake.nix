@@ -90,6 +90,7 @@
             mainProgram = "deploy";
           };
         });
+      serviceManager = pkgs.callPackage ./packages/service-manager/package.nix { };
       backupPackage = pkgs.callPackage ./packages/backup-guests/package.nix { };
       serviceDeployPackage = pkgs.callPackage ./packages/deploy-guest/package.nix { };
       guestStatePackage = pkgs.callPackage ./packages/guest-state/package.nix { };
@@ -101,7 +102,9 @@
           name = "${old.pname}-clippy";
           nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rustToolchain ];
           buildPhase = ''
-            cargo clippy --manifest-path ${old.cargoRoot}/Cargo.toml --all-targets --locked --offline -- -D warnings
+            cargo clippy --manifest-path ${
+              old.buildAndTestSubdir or old.cargoRoot
+            }/Cargo.toml --all-targets --locked --offline -- -D warnings
           '';
           doCheck = false;
           installPhase = "touch $out";
@@ -394,18 +397,37 @@
               ];
             }
             ''
-              cd ${./packages/service-support}
-              cargo fmt --check
+              cd ${import ./packages/service-manager/source.nix { inherit (pkgs) lib; }}
+              cargo fmt --all --check
               cd ${./packages/guest-state}
-              cargo fmt --check
-              cd ${./packages/backup-guests}
               cargo fmt --check
               cd ${./packages/enroll-service}
               cargo fmt --check
-              cd ${./packages/deploy-guest}
-              cargo fmt --check
               touch "$out"
             '';
+        backup-operator =
+          pkgs.runCommand "backup-operator"
+            {
+              nativeBuildInputs = [
+                pkgs.python3
+                pkgs.age
+              ];
+            }
+            ''
+              python3 ${./tests/backup-operator.py} ${self.packages.${system}.backup-admin}/bin
+              touch "$out"
+            '';
+        service-manager = serviceManager.overrideAttrs (_: {
+          cargoCheckFeatures = [
+            "host"
+            "workstation"
+          ];
+        });
+        service-manager-clippy = (clippyCheck serviceManager).overrideAttrs (old: {
+          buildPhase =
+            builtins.replaceStrings [ "--all-targets" ] [ "--all-targets --all-features" ]
+              old.buildPhase;
+        });
         rust-clippy = clippyCheck backupPackage;
         enroll-service-clippy = clippyCheck serviceEnrollPackage;
         guest-state-clippy = clippyCheck guestStatePackage;

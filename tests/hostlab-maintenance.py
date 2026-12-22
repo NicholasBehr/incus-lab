@@ -1,20 +1,41 @@
 """Disposable maintenance-p78 container only. Use synthetic trust and a local relay."""
+import json
 import os
 from pathlib import Path
 import pty
 import socket
 import shutil
 import pwd
+import runpy
 import subprocess
 import sys
 import time
 
-sys.path.insert(0, sys.argv[1])
-from protocol import decode, encode, known, receive, run, save, send, signed, verify
+fixture = runpy.run_path(str(Path(__file__).with_name("hostlab-signing.py")))
+run, encode, signed, verify = (fixture[k] for k in ("run", "encode", "signed", "verify"))
+decode = json.loads
+
+
+def save(path, value):
+    path.write_bytes(encode(value))
+
+
+def known(trust, port):
+    return f"[{trust['storage'].split('@')[1]}]:{port} {trust[f'pin{port}']}\n"
+
+
+def receive(stream):
+    return decode(stream.readline(262145))
+
+
+def send(stream, message):
+    stream.write(encode(message) + b"\n")
+    stream.flush()
+
 
 os.umask(0o077)
 host = socket.gethostname()
-if host != "maintenance-p78" or os.geteuid() != 0:
+if not __debug__ or host != "maintenance-p78" or os.geteuid() != 0:
     raise SystemExit("expected the isolated maintenance fixture")
 base = Path("/var/lib/incus-backup")
 config = Path("/etc/backup-guests-instances.json")
@@ -95,8 +116,7 @@ def attempt(interrupt, mode="audit"):
         assert path.exists() and marker.exists()
         blocked = subprocess.run(["backup-guests", "with-lock", "--", "true"], capture_output=True)
         assert blocked.returncode and b"already locked" in blocked.stderr
-        with subprocess.Popen(["runuser", "-u", "admin", "--", sys.executable, "-ISB",
-                               str(Path(sys.argv[1]) / "relay.py"), "fixture"],
+        with subprocess.Popen(["runuser", "-u", "admin", "--", shutil.which("backup-enroll-relay"), "fixture"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as relay:
             hello = receive(relay.stdout)
             assert hello["mode"] == mode and hello["service"] == sid and hello["repository"] == repo
@@ -122,15 +142,16 @@ def attempt(interrupt, mode="audit"):
         print("Fresh signed session succeeded, evidence persisted and lock released")
 
 
-if sys.argv[2] == "setup":
+stage, = sys.argv[1:]
+if stage == "setup":
     setup()
     attempt(True)
-elif sys.argv[2] == "interrupt" and not marker.exists():
+elif stage == "interrupt" and not marker.exists():
     attempt(True)
-elif sys.argv[2] == "retire" and not marker.exists():
+elif stage == "retire" and not marker.exists():
     retire()
     attempt(False, "revoked")
-elif sys.argv[2] == "finish" and not marker.exists():
+elif stage == "finish" and not marker.exists():
     attempt(False)
 else:
     raise SystemExit("inspect the exact lifecycle marker before proceeding")

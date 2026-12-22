@@ -1,4 +1,5 @@
 """Run only in the fresh loopback hostlab-bootstrap fixture."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -213,47 +214,73 @@ def retention():
     print("Signed evidence exported, verified and restored from an empty directory",flush=True)
 
 
+def dated_fixture(sid):
+    """Append synthetic evidence with an old loss time in the isolated lab only."""
+    assert re.fullmatch("[a-f0-9]{32}", sid)
+    fixture = runpy.run_path(str(Path(__file__).with_name("hostlab-signing.py")))
+    encode, signed, verify = (fixture[k] for k in ("encode", "signed", "verify"))
+    state = admin/".local/state/backup-admin/backup-guests-lab"/sid
+    trust = json.loads(cfg.read_bytes())["enrollment"]["trust"]
+    assert trust["storage"] == "box@127.0.0.1" and trust["host"] == "backup-guests-lab"
+    signer = admin/"signer"
+    record = json.loads((f["registry"]/(sid+".json")).read_bytes())
+    assert record["id"] == sid and record["name"] == name
+    keys = Path("/var/lib/incus-backup-credentials")/sid
+    if record.get("generation"):
+        assert re.fullmatch("[a-f0-9]{32}", record["generation"])
+        keys /= record["generation"]
+    release = keys/"last-maintenance.json"
+    previous = json.loads(sorted(state.glob("audit-*.json"))[-1].read_bytes())
+    head = hashlib.sha256(encode(previous)).hexdigest()
+    row = verify(previous, "inventory-v1", trust["signer"])
+    response = verify(json.loads(release.read_bytes()), "maintenance-release", trust["signer"])
+    assert response["evidence"] == head and response["challenge"]["service"] == sid
+    assert row["service"] == sid and 0 <= int(time.time())-row["last_loss"] < 30*86400
+    row.update(parent=head, sequence=row["sequence"]+1, last_loss=int(time.time())-30*86400)
+    aged = signed("inventory-v1", row, signer)
+    new = state/f"audit-{row['sequence']:08}.json"
+    with new.open("xb") as file:
+        file.write(encode(aged))
+    run("chown", "admin", new)
+    response["evidence"] = hashlib.sha256(encode(aged)).hexdigest()
+    response["challenge"].update(previous=head, nonce=secrets.token_hex(32))
+    f["shutil"].copyfile(release, root/("original-release-"+secrets.token_hex(6)))
+    replacement = release.with_name("dated-"+secrets.token_hex(6))
+    with replacement.open("xb") as file:
+        file.write(encode(signed("maintenance-release", response, signer)))
+    replacement.replace(release)
+
+
 def compact(console_sudo=None):
     sid = service_id()
     binary = Path(f["shutil"].which("backup-admin"))
-    closure = run("nix-store", "-qR", binary.parents[1]).splitlines()
-    helper, = [p for p in closure if p.endswith("-backup-admin-compact")]
-    modules, = [p for p in closure if p.endswith("-backup-protocol")]
-    folder = admin / ("evidence-" + secrets.token_hex(6))
-    export = Terminal("runuser", "-u", "admin", "--", binary, "evidence", "export",
-                      admin/"profile", sid, folder)
-    export.finish()
+    console = binary.resolve().with_name("backup")
+
+    def export():
+        folder = admin/("evidence-" + secrets.token_hex(6))
+        job = Terminal("runuser", "-u", "admin", "--", binary, "evidence", "export",
+                       admin/"profile", sid, folder)
+        job.finish()
+        return folder
+
+    # Check eligibility with the real console before a durable host exclusion.
+    early = Terminal("runuser", "-u", "admin", "--", admin/"start", console,
+                     "compact", sid, export())
+    early.read(b"30-day grace", 300)
+    assert early.proc.wait(timeout=30) != 0
+    os.close(early.fd)
+    assert not Path("/var/lib/incus-backup/journals/.lifecycle").exists()
+    dated_fixture(sid)
+    folder = export()
     repo = Path("/home/borg") / (name + "-" + sid[:12])
     f["shutil"].copytree(repo, root / ("rollback-" + secrets.token_hex(6)))
-    # Exercise the real checks with an aged decision time, never age signed records.
-    simulate = """
-import sys
-sys.path.insert(0, sys.argv.pop(1))
-import maintenance, workstation
-check = maintenance.reclaim_ready
-def aged(prior, row, now):
-    try:
-        check(prior, row, now)
-    except Exception as error:
-        assert "30-day grace" in str(error), error
-    else:
-        raise AssertionError("Premature reclaim")
-    check(prior, row, now + 30 * maintenance.DAY)
-maintenance.reclaim_ready = aged
-workstation.main()
-"""
     if console_sudo:
-        simulate = simulate.replace("workstation.main()", "import console; console.main()")
-        client = Terminal("runuser", "-u", "admin", "--", admin/"start", "env",
-                          "BACKUP_ADMIN_BINARY=" + str(binary), "BACKUP_ADMIN_COMPACT=" + helper,
-                          "python3", "-ISB", "-c", simulate, modules, "compact", sid, folder)
+        client = Terminal("runuser", "-u", "admin", "--", admin/"start", console, "compact", sid, folder)
         console_sudo(client)
     else:
         host = Terminal("backup-guests", "maintenance", "compact", sid)
         host.read(b"trusted workstation.")
-        client = Terminal("runuser", "-u", "admin", "--", admin/"start", "env",
-                          "BACKUP_ADMIN_BINARY=" + str(binary), "BACKUP_ADMIN_COMPACT=" + helper,
-                          "python3", "-ISB", "-c", simulate, modules, "compact", "profile", sid, folder)
+        client = Terminal("runuser", "-u", "admin", "--", admin/"start", binary, "compact", "profile", sid, folder)
         client.read(b"code displayed on the host > ")
         host.read(b"Verify maintenance code ")
         client.answer(host.read(b"\n").strip())

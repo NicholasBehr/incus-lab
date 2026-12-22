@@ -32,6 +32,17 @@ def children(pid):
         return []
 
 
+def transport(borg):
+    # Borg can briefly launch other helpers before the long-lived SSH client.
+    for pid in children(borg):
+        try:
+            if Path(f"/proc/{pid}/comm").read_text().strip() == "ssh":
+                return pid
+        except FileNotFoundError:
+            continue
+    return None
+
+
 def locked():
     with LOCK.open() as fd:
         try:
@@ -46,7 +57,7 @@ def interrupt(sig):
                           stderr=subprocess.PIPE, text=True, start_new_session=True) as owner:
         guard, = until(lambda: children(owner.pid))
         borg, = until(lambda: children(guard))
-        ssh, = until(lambda: children(borg))
+        ssh = until(lambda: transport(borg))
         until(lambda: Path("repo/lock.exclusive").exists())
         until(lambda: int(Path(f"/proc/{borg}/io").read_text().split()[1]) > 32_000_000)
         assert locked()
@@ -109,7 +120,7 @@ def progress():
                               stderr=slave, start_new_session=True) as owner:
             guard, = until(lambda: children(owner.pid))
             borg, = until(lambda: children(guard))
-            ssh, = until(lambda: children(borg))
+            ssh = until(lambda: transport(borg))
             until(lambda: int(Path(f"/proc/{borg}/io").read_text().split()[1]) > 32_000_000)
             os.kill(ssh, signal.SIGSTOP)
             try:
