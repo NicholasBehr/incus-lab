@@ -59,9 +59,23 @@ fn safe_name(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
+pub fn rolling_point(point: &str) -> bool {
+    point
+        .strip_prefix("backup-guests-")
+        .and_then(|p| p.split_once('-'))
+        .is_some_and(|(n, pid)| {
+            n.parse::<u128>().is_ok() && pid.parse::<u32>().is_ok() && safe_name(point)
+        })
+}
 pub fn lifecycle_point(point: &str) -> bool {
     safe_name(point) && (point.starts_with("pre-upgrade-") || point.starts_with("pre-rollback-"))
 }
+// Incus limits volume names to 64 bytes. Reserve space for the longest
+// role, "-retained-" and the full nanosecond operation ID.
+pub(crate) fn retention_prefix(instance: &str) -> &str {
+    &instance[..instance.floor_char_boundary(22)]
+}
+
 impl Recovery {
     fn role(&self, project: &str, volume: &str, point: &str) -> Result<&str, String> {
         if self.schema != 1
@@ -98,7 +112,10 @@ impl Recovery {
                 .strip_prefix(&retained_instance)
                 .and_then(|suffix| suffix.strip_suffix(&format!("-{role}")))
                 .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+            let prefix = retention_prefix(&self.instance);
             if volume == canonical
+                || volume.starts_with(&format!("{prefix}-{role}-retained-"))
+                || volume.starts_with(&format!("{prefix}-{role}-restore-"))
                 || archived_original
                 || volume.starts_with(&format!("{canonical}-retained-"))
                 || volume.starts_with(&format!("{canonical}-restore-"))
@@ -153,7 +170,7 @@ fn array(value: &Value) -> Result<&Vec<Value>, String> {
         .as_array()
         .ok_or_else(|| "invalid Incus snapshot inventory".into())
 }
-fn zfs(property: &str, dataset: &str) -> Result<String, String> {
+pub(crate) fn zfs(property: &str, dataset: &str) -> Result<String, String> {
     Ok(
         command("zfs", &["get", "-Hp", "-o", "value", property, dataset])?
             .trim()
@@ -225,15 +242,36 @@ pub fn snapshots(
                     record.role(project, name, point)?;
                     (Some(record.clone()), record.instance, record.backup)
                 } else if point.starts_with("backup-guests-") {
-                    let Some(journals) = journals else { continue; };
-                    let matching: Vec<_> = journals.iter().filter(|j| j.project == project
-                        && matches!(j.phase, Phase::Cleaned | Phase::Abandoned)
-                        && j.snapshots.iter().any(|s| s.pool == pool_name && s.volume == name && s.snapshot == point)).collect();
-                    if matching.len() != 1 {
-                        return Err(format!("unreconciled capture snapshot {name}/{point}; inspect its journal before pruning"));
+                    if let Some(journals) = journals {
+                        // Signed capture sets have a separate, GUID-checked
+                        // eviction path. A restore may have renamed the volume
+                        // and left a dependent clone on the original dataset.
+                        // Missing local metadata never permits generic pruning.
+                        if journals.iter().any(|j| j.project == project
+                            && j.binding.is_some()
+                            && j.phase == Phase::Cleaned
+                            && j.recovery_point == point)
+                        {
+                            continue;
+                        }
+                        let matching: Vec<_> = journals.iter().filter(|j| j.project == project
+                            && matches!(j.phase, Phase::Cleaned | Phase::Abandoned)
+                            && j.snapshots.iter().any(|s| s.pool == pool_name && s.volume == name && s.snapshot == point)).collect();
+                        if matching.len() != 1 {
+                            return Err(format!("unreconciled capture snapshot {name}/{point}; inspect its journal before pruning"));
+                        }
+                        let j = matching[0];
+                        (None, j.instance.clone(), Some(j.recovery_point.clone()))
+                    } else {
+                        let Some(instance) = name.strip_suffix("-persist-data")
+                            .or_else(|| name.strip_suffix("-persist")) else { continue };
+                        let Ok(record) = crate::rolling::read(instance, point) else { continue };
+                        if project != "prod" || !record.manifest.volumes.iter()
+                            .any(|v| v.source == name && v.pool == pool_name) {
+                            continue;
+                        }
+                        (Some(record.recovery), instance.into(), Some(point.into()))
                     }
-                    let j = matching[0];
-                    (None, j.instance.clone(), Some(j.recovery_point.clone()))
                 } else { continue; };
                 let dataset = format!("{base}/custom/{project}_{name}@snapshot-{point}");
                 if zfs("type", &dataset)? != "snapshot" { return Err("managed snapshot is not a ZFS filesystem snapshot".into()); }

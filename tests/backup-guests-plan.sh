@@ -5,7 +5,9 @@ binary="$1"
 "$binary" maintenance --help | grep -F 'fleet lifecycle lock'
 "$binary" enroll --help | grep -F 'backup-guests enroll NAME'
 "$binary" --help | grep -F 'restore PROJECT'
-"$binary" restore --help | grep -F 'separate recovery credentials'
+"$binary" restore --help | grep -F 'Other Borg restores require separate credentials'
+"$binary" restore --help | grep -F 'restore prod NAME --latest [--plan]'
+"$binary" verify --help | grep -F -- '--compare'
 
 fixture_dir="$(mktemp -d)"
 trap 'if [[ -n ${server:-} ]]; then kill "$server"; fi; rm -rf "$fixture_dir"' EXIT

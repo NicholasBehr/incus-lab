@@ -441,7 +441,21 @@ fn cleanup_archived(
 ) -> Result<(), String> {
     let manifest = match verified {
         Some(manifest) => manifest,
-        None => borg.committed_manifest(journal, host)?,
+        None if journal.binding.is_some() => {
+            // An interrupted publication may have lost its reuse receipt.
+            // Authenticate the existing upload against B again, never recapture.
+            let mut intent = journal.clone();
+            intent.phase = Phase::Resumed;
+            let stage = Stage::prepare(
+                &intent,
+                host,
+                &Path::new("/run/incus-backup").join(&journal.instance),
+            )?;
+            let manifest = borg.committed_manifest(journal, host, Some(stage.path()))?;
+            stage.close()?;
+            manifest
+        }
+        None => borg.committed_manifest(journal, host, None)?,
     };
     let backend = IncusCli::production_local();
     let state = backend.instance(&journal.project, &journal.instance)?;
@@ -467,12 +481,24 @@ fn cleanup_archived(
             if dataset != expected.dataset || guid != expected.snapshot_guid {
                 return Err("snapshot identity changed before cleanup".into());
             }
-            backend.delete_snapshot(&journal.project, volume)?;
+            if journal.binding.is_none() {
+                backend.delete_snapshot(&journal.project, volume)?;
+            }
+        } else if journal.binding.is_some() {
+            return Err("missing retained snapshot before publication".into());
         }
     }
     let mut cleaned = journal.clone();
     cleaned.phase = Phase::Cleaned;
+    if journal.binding.is_some() {
+        backup_guests::rolling::publish(&cleaned, &manifest).map_err(|e| e.to_string())?;
+    }
     store.advance(&cleaned)?;
+    if journal.binding.is_some() {
+        if let Err(e) = backup_guests::rolling::evict(&cleaned) {
+            eprintln!("Previous snapshot cleanup deferred: {e}");
+        }
+    }
     Ok(())
 }
 
@@ -492,9 +518,14 @@ fn archive_one(
     stage.close()?;
     let mut archived = journal.clone();
     archived.phase = Phase::Archived;
-    timed("cleaning up verified persistence snapshots", || {
-        cleanup_archived(store, borg, &archived, host, Some(manifest))
-    })?;
+    timed(
+        if journal.binding.is_some() {
+            "retaining verified local snapshot set"
+        } else {
+            "cleaning up verified persistence snapshots"
+        },
+        || cleanup_archived(store, borg, &archived, host, Some(manifest)),
+    )?;
     println!("archived {archive}");
     Ok(())
 }
@@ -505,6 +536,13 @@ enum CaptureMode<'a> {
     Scheduled(&'a str),
     Rotation,
     AfterRotation,
+}
+
+fn prepare_runtime() -> Result<(), String> {
+    let runtime = Path::new("/run/incus-backup");
+    fs::create_dir_all(runtime).map_err(|error| format!("create runtime directory: {error}"))?;
+    fs::set_permissions(runtime, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("protect runtime directory: {error}"))
 }
 
 fn run_backup_locked(
@@ -524,10 +562,7 @@ fn run_backup_locked(
     }
     let host = host_name()?;
     let host = host.as_str();
-    let runtime = Path::new("/run/incus-backup");
-    fs::create_dir_all(runtime).map_err(|error| format!("create runtime directory: {error}"))?;
-    fs::set_permissions(runtime, fs::Permissions::from_mode(0o700))
-        .map_err(|error| format!("protect runtime directory: {error}"))?;
+    prepare_runtime()?;
     let (batch, pending) = CaptureBatch::open(store)?;
     let batch = std::sync::Mutex::new(batch);
     let run = |instances: &[PlannedInstance],
@@ -780,7 +815,10 @@ fn run_backup_locked(
                     } else {
                         eprintln!("Reading all volume data for rotation of {}.", instance.name);
                     }
-                } else if settings.incremental && window.is_some() {
+                } else if settings.incremental
+                    && window.is_some()
+                    && !pending.iter().any(|j| j.instance == instance.name)
+                {
                     client = client.incremental();
                 }
                 run(
@@ -834,7 +872,7 @@ fn next_repository(
     Ok(guard)
 }
 
-fn verify_backup(wait: bool, only: Option<&str>) -> Result<(), String> {
+fn verify_backup(wait: bool, only: Option<&str>, compare: bool) -> Result<(), String> {
     let mut store =
         JournalStore::open_with_wait(Path::new("/var/lib/incus-backup/journals"), wait)?;
     store.require_no_lifecycle()?;
@@ -851,6 +889,27 @@ fn verify_backup(wait: bool, only: Option<&str>) -> Result<(), String> {
                 let b = &records[registry::active(&records, &i.name)?];
                 b.policy(i)?;
                 let client = b.client(&settings)?;
+                if compare {
+                    prepare_runtime()?;
+                    let journals = store.pending()?;
+                    let j = latest_matching_point(&journals, i, &b.identity(i)?)
+                        .ok_or("No completed capture for this deployment")?;
+                    let record = backup_guests::rolling::read(&i.name, &j.recovery_point)
+                        .map_err(|e| format!("No retained local snapshot set: {e}"))?;
+                    if record.journal != *j || record.manifest.host != host_name()? {
+                        return Err("local snapshot pairing changed".into());
+                    }
+                    record.check().map_err(|e| e.to_string())?;
+                    let mut intent = j.clone();
+                    intent.phase = Phase::Resumed;
+                    let stage = Stage::prepare(
+                        &intent,
+                        &record.manifest.host,
+                        &Path::new("/run/incus-backup").join(format!(".compare-{}", i.name)),
+                    )?;
+                    client.compare_snapshot(&record, stage.path())?;
+                    return stage.close();
+                }
                 timed(&format!("full data check for {}", i.name), || {
                     client.verify_data()
                 })
@@ -871,12 +930,19 @@ fn verify_backup(wait: bool, only: Option<&str>) -> Result<(), String> {
             return Err("no active repositories to verify".into());
         }
     } else {
+        if compare {
+            return Err("Snapshot comparison requires per-instance mode".into());
+        }
         if only.is_some() {
             return Err("verify NAME requires per-instance repositories. Use verify for the shared repository".into());
         }
         BorgClient::new(&borg_repository()?)?.verify_data()?;
     }
-    println!("Borg repository data verified");
+    if compare {
+        println!("Local snapshot contents and metadata match the latest archive. Remote payloads were not read.");
+    } else {
+        println!("Borg repository data verified");
+    }
     Ok(())
 }
 
@@ -1283,8 +1349,16 @@ fn history(scope: &cli::Scope) -> Result<(), String> {
                 Ok(()) if scope.verify => "data",
                 Ok(()) => "metadata",
             };
+            let local = if m.binding.is_some()
+                && backup_guests::rolling::read(&m.instance, &m.recovery_point)
+                    .is_ok_and(|r| r.manifest == *m && r.check().is_ok())
+            {
+                " + local ZFS"
+            } else {
+                ""
+            };
             println!(
-                "{:<19}  {:<width$}  {:<4}  {:<10}  {:<8.8}  {:<8.8}  {status}",
+                "{:<19}  {:<width$}  {:<4}  {:<10}  {:<8.8}  {:<8.8}  {status}{local}",
                 date.trim_end_matches(" UTC"),
                 label(m),
                 if m.instance_type == "container" {
@@ -1610,6 +1684,7 @@ const HELP: &str = "backup-guests manages recovery points and restores services.
   maintenance audit|revoked|compact [SERVICE_ID]
   rotate-writer NAME [--plan]
   recover-host NAME SERVICE_ID REPOSITORY_ID
+  restore prod NAME --latest [--plan]
   restore prod NAME ARCHIVE --service-id SERVICE_ID [--plan]
   enroll NAME [ACCOUNT@HOST REPOSITORY_ID]
   run [NAME] [--plan | --yes [--wait]]
@@ -1617,7 +1692,7 @@ const HELP: &str = "backup-guests manages recovery points and restores services.
   restore PROJECT [NAME [POINT]] [--list | --plan] [--yes-data-loss] [--replacement-image FINGERPRINT]
   prune [NAME] [--plan | --yes [--wait]]
   remove NAME [--yes-data-loss]
-  verify [NAME] [--wait]
+  verify [NAME] [--compare] [--wait]
   compact
   recovery-export [NAME]
   abandon-capture NAME POINT
@@ -2046,14 +2121,14 @@ fn main() {
         return;
     }
     if args[1..] == ["verify", "--help"] {
-        println!("backup-guests verify [NAME] [--wait]\n\nRead all encrypted data, including retained points. This can take hours.\nNAME limits the check to one live per-instance repository. Omit for the fleet.\nEach repository holds the lifecycle lock during its check. --wait queues for the lock.");
+        println!("backup-guests verify [NAME] [--compare] [--wait]\n\nBy default read all encrypted data, including retained points. --compare instead hashes the latest local snapshots against authenticated archive metadata without remote volume readback. This can take hours.\nNAME limits the check to one live per-instance repository. Omit for the fleet.\nEach repository holds the lifecycle lock during its check. --wait queues for the lock.");
         return;
     }
     if args.get(1).is_some_and(|cmd| cmd == "verify") || args[1..] == ["compact"] {
         let result = if args[1] == "verify" {
             cli::scope("verify", &args[2..]).and_then(|scope| {
                 load_environment()?;
-                verify_backup(scope.wait, scope.name.as_deref())
+                verify_backup(scope.wait, scope.name.as_deref(), scope.compare)
             })
         } else {
             // Compaction never silently acquires the host append-only credential.

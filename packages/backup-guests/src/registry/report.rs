@@ -108,6 +108,14 @@ fn inspect(
     let t = backup_time(point).ok_or("missing capture timestamp")?;
     let last = (t / 1_000_000_000) as u64;
     info["last_capture"] = json!(last);
+    if let Ok(record) = backup_guests::rolling::read(&i.name, &point.recovery_point) {
+        if record.journal == *point {
+            if let Ok(used) = record.check() {
+                info["local_snapshot"] = json!(point.recovery_point);
+                info["local_exclusive_bytes"] = json!(used);
+            }
+        }
+    }
     let archive = format!(
         "{}--prod--{}--{}",
         host_name()?,
@@ -419,6 +427,17 @@ pub fn status(only: Option<&str>, json_output: bool, details: bool, mode: &str) 
                     time("next_window"),
                     text("retention")
                 );
+            }
+            if details || remote || only.is_some() {
+                if let Some(used) = r["local_exclusive_bytes"].as_u64() {
+                    println!(
+                        "  Local ZFS  {}   {:.1} MiB exclusive",
+                        text("local_snapshot"),
+                        used as f64 / 1048576.0
+                    );
+                } else {
+                    println!("  Local ZFS  unavailable");
+                }
             }
             if details {
                 println!(

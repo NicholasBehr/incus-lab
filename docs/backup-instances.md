@@ -151,6 +151,48 @@ reservation record. Once writer preparation begins or a guest exists, the
 command refuses to discard the reservation. Reconcile escrow, provider
 authorization and host state explicitly.
 
+## Rolling local recovery
+
+Each enrolled service normally keeps one complete ZFS capture across all
+owned volumes. `backup-guests status NAME --details` reports its point and
+exclusive space. `history NAME` marks matching archives with `+ local ZFS`.
+The record in `/var/lib/incus-backup/rolling/NAME/` pairs each set with its
+archive ID, manifest and completed journal. Host-loss recovery can use Borg
+without this local record. ZFS copy-on-write space can grow to the size of the changed
+or deleted data. Monitor both pools, particularly during outages.
+
+1. A remains available while B uploads. Guests resume before transfer.
+2. If transfer or verification fails, keep both. The next run reuses B,
+   including an already committed archive, without stopping the guest again.
+   Writes after B belong to the next fresh capture. Run another backup if
+   those writes need immediate protection. Partial captures require inspection.
+3. After verification, publish B and commit its journal before retiring A.
+   Holds, active restore selections, clones or cleanup errors can leave extra
+   snapshots. Inspect warnings and dependencies. A later success retries
+   cleanup on canonical volumes. A retained source volume after rollback
+   needs separate operator review. Remote pruning does not expire the rolling set.
+
+For each enrolled capture the client checks paths, file types, ownership,
+permissions, timestamps, ACLs, extended attributes and links against the
+read-only snapshots. It reads local bytes at Borg's recorded chunk boundaries
+and compares keyed chunk IDs with authenticated archive metadata. Live Unix
+sockets are excluded. Scheduled incremental checks can reuse unchanged files
+from the verified predecessor with matching metadata and chunk lists. The
+first eligible capture after seven days hashes all local files. Manual captures
+and retries use full comparison. Missing reuse evidence forces extra reading.
+
+```sh
+sudo backup-guests verify NAME --compare
+sudo backup-guests verify NAME
+sudo backup-guests restore prod NAME --latest --plan
+```
+
+`--compare` hashes the latest matching local set against the pinned archive.
+It reads remote metadata and cannot establish that the provider can still
+return every payload chunk. Plain `verify` reads the full active repository
+including older archives. Keep the scheduled full checks and restore drills.
+A local clone still requires the pre-restore off-host safety backup.
+
 ## Routine operation
 
 `backup-guests status` and `deploy-guest status prod` share one view of the

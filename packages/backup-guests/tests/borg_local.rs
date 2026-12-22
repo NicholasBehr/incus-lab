@@ -887,3 +887,117 @@ fn removal_is_exact_append_only_and_checks_approval_under_native_borg_lock() {
     client.verify_data().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn snapshot_comparison_and_pinned_extraction_use_authenticated_archive() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let Some(helper) = option_env!("BORG_READ_HELPER") else {
+        return;
+    };
+    let root = root();
+    fs::create_dir(&root).unwrap();
+    let dir = stage(&root, &journal());
+    let repo = root.join("repo");
+    let repo = repo.to_str().unwrap();
+    let target = format!("{repo}::capture");
+    assert!(
+        borg(&["init", "--encryption=repokey-blake2", repo], &root, None)
+            .status
+            .success()
+    );
+    assert!(borg(
+        &[
+            "create",
+            "--numeric-ids",
+            &target,
+            "manifest.json",
+            "volumes"
+        ],
+        &root,
+        Some(&dir)
+    )
+    .status
+    .success());
+    let command = || {
+        let mut cmd = Command::new(helper);
+        cmd.env("BORG_PASSPHRASE", PASSPHRASE)
+            .env("BORG_BASE_DIR", root.join("borg-state"));
+        cmd
+    };
+    let compare = |reuse: bool| {
+        let mut child = command()
+            .args(["list", "--json", repo])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let request = serde_json::json!([
+            "capture",
+            "manifest.json",
+            true,
+            reuse,
+            reuse.then_some("capture"),
+            dir,
+            reuse
+        ]);
+        writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let checked = compare(false);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let reused = compare(true);
+    assert!(
+        reused.status.success()
+            && String::from_utf8_lossy(&reused.stderr).contains("hashed 0 bytes, reused 32 bytes"),
+        "{}",
+        String::from_utf8_lossy(&reused.stderr)
+    );
+    let lines: Vec<serde_json::Value> = String::from_utf8(checked.stdout)
+        .unwrap()
+        .lines()
+        .take(2)
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    let repo_id = lines[0][0]["repository"]["id"].as_str().unwrap();
+    let id = lines[1][0]["id"].as_str().unwrap();
+    let out = root.join("out");
+    fs::create_dir(&out).unwrap();
+    let extract = |id: &str| {
+        command()
+            .args([
+                "extract",
+                "--expect-restore",
+                repo_id,
+                id,
+                "--numeric-ids",
+                "--sparse",
+                &target,
+                "volumes/persist/marker",
+            ])
+            .current_dir(&out)
+            .output()
+            .unwrap()
+    };
+    assert!(!extract(&"0".repeat(64)).status.success());
+    assert!(fs::read_dir(&out).unwrap().next().is_none());
+    let result = extract(id);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        fs::read(out.join("volumes/persist/marker")).unwrap(),
+        b"primary-before\n"
+    );
+    fs::write(dir.join("volumes/persist/marker"), b"different-data\n").unwrap();
+    assert!(!compare(false).status.success());
+    assert!(!compare(true).status.success());
+    fs::remove_dir_all(root).unwrap();
+}

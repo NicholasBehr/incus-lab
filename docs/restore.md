@@ -8,6 +8,15 @@ This uses only that repository's restricted writer. Keep administrative
 credentials on the workstation. The generic picker below uses separate
 recovery credentials.
 
+For a live enrolled service, use `sudo backup-guests restore prod NAME --latest --plan`.
+This selects the latest completed capture for the current deployment. It
+prefers a complete local set with matching snapshot GUIDs, layout and exact
+image. When cloning is unavailable it plans the same point from the bound
+Borg repository. Check the selected source and timestamp again when repeating
+without `--plan`. To pin a particular point across commands, use the explicit
+local `backup-guests-*` point or the full archive and service ID. The safety
+backup cannot evict a local set while it is selected for rollback.
+
 Restore moved from `deploy-guest recover` to `backup-guests restore`.
 Use `deploy-guest` to import images, create services, rotate roots or remove
 live services. Restore reads the pinned service declaration using the same
@@ -90,12 +99,20 @@ The CLI does not silently rebuild, download arbitrary images or use a newer root
 After confirmation, an existing service first receives a fresh verified backup
 through its host-local systemd unit. The lifecycle lock checks that backup against
 the current UUID and volumes. The worker rechecks the approved configuration,
-profile, pools, volumes and image before mutation. It verifies and extracts the
-selected recovery set into private disk staging and validates volume identity
-markers. No application starts on empty or partially restored volumes. Borg
-recovery needs disk space for this `/var/tmp` staging copy and fresh destination
-volumes while retaining any existing data. Local same-pool recovery instead uses
-ZFS clones; its capacity calculation is described in [deployment](deployment.md).
+profile, pools, volumes and image before mutation. For Borg recovery it verifies
+the archive and checks volume markers before switching devices. It mounts
+fresh, empty ZFS volumes under a private extraction directory and streams
+Borg data directly into them. Each extraction rechecks repository and archive
+IDs under Borg's lock. The worker validates markers again and unmounts the
+volumes before starting the guest. Allow space for the destination volumes,
+preserved old data, image import and metadata. No second persistence-sized
+copy is staged in `/var/tmp`. The old service remains stopped during the
+payload transfer. Allow for both the preflight read and the extraction in
+the recovery time estimate. Local same-pool recovery uses ZFS clones.
+
+On failure inspect the lifecycle marker, `findmnt` and the restore record
+before reconciliation. A failed extraction may leave fresh volumes mounted.
+Never recursively remove the staging directory while it contains mounts.
 
 The old service is gracefully stopped and retained with `boot.autostart=false`
 and every NIC masked by a `none` device. Its volumes are renamed `RETAINED_INSTANCE-persist` /

@@ -852,7 +852,12 @@ pub fn apply_operation(
             op.plan.recovery.as_ref() == Some(&record),
             "recovery point changed after approval",
         )?;
-        storage::restore(&op.plan, target, &retention)?;
+        storage::restore(
+            &op.plan,
+            target,
+            &retention,
+            op.spec.instance_type == "virtual-machine",
+        )?;
     } else {
         op.plan.apply(&retention, &point)?;
         require(

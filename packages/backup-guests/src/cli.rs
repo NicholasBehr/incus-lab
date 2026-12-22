@@ -6,6 +6,7 @@ pub struct Scope {
     pub yes: bool,
     pub wait: bool,
     pub verify: bool,
+    pub compare: bool,
     pub json: bool,
     pub details: bool,
     pub latest: bool,
@@ -18,6 +19,7 @@ pub fn scope(action: &str, args: &[String]) -> Result<Scope, String> {
         yes: false,
         wait: false,
         verify: false,
+        compare: false,
         json: false,
         details: false,
         latest: false,
@@ -28,6 +30,7 @@ pub fn scope(action: &str, args: &[String]) -> Result<Scope, String> {
             ("run" | "prune", "--plan") => Some(&mut result.plan),
             ("run" | "prune", "--yes") => Some(&mut result.yes),
             ("run" | "prune" | "verify", "--wait") => Some(&mut result.wait),
+            ("verify", "--compare") => Some(&mut result.compare),
             ("history", "--verify") => Some(&mut result.verify),
             ("history" | "status", "--details") => Some(&mut result.details),
             ("history", "--latest") => Some(&mut result.latest),
@@ -86,6 +89,9 @@ mod tests {
     fn full_check_can_be_scoped_without_mutation_flags() {
         let scope = parse("verify", &["app", "--wait"]).unwrap();
         assert!(scope.wait);
+        assert!(parse("verify", &["app", "--compare"]).unwrap().compare);
+        assert!(parse("verify", &["--compare", "--compare"]).is_err());
+        assert!(parse("run", &["--compare"]).is_err());
         assert_eq!(scope.name.as_deref(), Some("app"));
         for invalid in [
             ["app", "--yes"],
