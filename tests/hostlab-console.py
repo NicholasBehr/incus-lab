@@ -280,6 +280,11 @@ def deploy(service="hostlab-restore-sibling"):
 def benchmark():
     """Compare equal-size fresh writes on four independent loopback SSH repositories."""
     deploy("hostlab-restore-parallel")
+    measure_workers()
+
+
+def measure_workers():
+    ready = runpy.run_path(str(Path(__file__).with_name("hostlab-cutover.py")))["ready"]
     services = ["hostlab-restore-"+suffix for suffix in ("container","virtual-machine","sibling","parallel")]
     config = Path("/etc/backup-guests-instances.json")
     original = config.read_bytes()
@@ -289,6 +294,8 @@ def benchmark():
             config.write_text(json.dumps(dict(json.loads(original), workers=count, verificationWorkers=count)))
             if action=="run":
                 for name in services:
+                    if name.endswith("-virtual-machine"):
+                        ready(name)
                     incus("exec",name,"--","dd","if=/dev/urandom","of=/persist-data/benchmark","bs=1M","count=16","status=none")
             t = Terminal("backup",action,"--detach")
             if action=="run":

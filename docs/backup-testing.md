@@ -1171,6 +1171,32 @@ the original worker configuration even on failure. Use a fresh lab for
 the deployment console procedure. Loopback timings include CPU, ZFS and
 guest restarts and cannot predict hosted network performance.
 
+#### Loopback observations
+
+In the December 2026 rehearsal, the outer VM had three vCPUs and 5 GiB
+of RAM. A warm capture and an explicit full capture of the same guest
+produced the following measured Borg traffic. The tiny persistent files
+make the cost of checking an unchanged image particularly visible.
+
+| Guest | Incremental received | Forced full received |
+| --- | ---: | ---: |
+| Container | 14,316 B | 105,635,111 B |
+| VirtioFS VM | 20,587 B | 356,460,218 B |
+
+The four-service test used three containers and one VM. Upload rounds
+changed 64 MiB in total each time. Both verification runs checked the
+same history, receiving about 976 MB. Times include startup and all
+service checks. Each cell represents one run.
+
+| Operation | Two workers | Four workers |
+| --- | ---: | ---: |
+| Capture, upload and verify | 10.77 s | 9.08 s |
+| Full verification | 8.09 s | 6.01 s |
+
+One-second samples observed two and four simultaneous checks. Many
+uploads finished between samples. Warm caches and fixed run order can
+influence times. Keep per-provider tuning separate from this rehearsal.
+
 ## Deployment console acceptance
 
 Use a **fresh** nested lab with both Debian aliases, the host tools installed
