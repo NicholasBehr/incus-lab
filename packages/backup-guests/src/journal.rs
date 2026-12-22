@@ -279,7 +279,10 @@ impl JournalStore {
             if !words.first()?.contains("deploy-guest") {
                 return None;
             }
-            let action = words.iter().position(|word| *word == "rotate")?;
+            // Interrupted operations from before the CLI rename remain resolvable.
+            let action = words
+                .iter()
+                .position(|word| matches!(*word, "upgrade" | "rotate"))?;
             let project = *words.get(action + 1)?;
             let instance = *words.get(action + 2)?;
             if !matches!(project, "prod" | "test") || !safe_name(instance) {

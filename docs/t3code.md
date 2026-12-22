@@ -37,7 +37,7 @@ their selected mode. Policy changes take effect when the replacement image boots
 New deployments allocate a 64 GiB replaceable root for the Nix store and build
 scratch space, plus a 32 GiB independent persistence volume for workspaces and
 service state. These are storage limits, not space preallocated to files. Existing
-instances receive the target revision's allocations through `deploy-guest rotate`
+instances receive the target revision's allocations through `deploy upgrade`
 after explicit confirmation of any mismatch, a verified backup and capacity checks.
 Storage only grows; see [resource reconciliation](deployment.md#rotate-the-root).
 

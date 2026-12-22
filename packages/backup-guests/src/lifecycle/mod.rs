@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod render;
 pub mod restore;
 pub mod storage;
+pub mod upgrade;
 use storage::{Recovery, StoragePlan, Volume};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -27,6 +28,8 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     pub schema: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upgrade_via: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<crate::policy::Policy>,
     pub instance_type: String,
@@ -209,7 +212,7 @@ pub fn confirm_changes(summary: &str, action: &str, yes: bool) -> Result<()> {
     }
     require(
         io::stdin().is_terminal(),
-        "deployment changes need a terminal; use --yes-resources for rotate or --yes-data-loss for restore/remove to approve explicitly",
+        "deployment changes need a terminal; use --yes-resources for upgrade or --yes-data-loss for restore/remove to approve explicitly",
     )?;
     eprint!("Apply these changes and {action}? [y/N] ");
     io::stderr().flush()?;
@@ -523,8 +526,17 @@ pub fn image_spec(
         "use a full immutable image fingerprint",
     )?;
     let image = query(project, &format!("images/{fingerprint}"))?;
+    pinned_spec(config, fingerprint, &image)
+}
+
+fn pinned_spec(
+    config: &Config,
+    fingerprint: &str,
+    image: &Value,
+) -> Result<(Spec, String, String)> {
     require(
-        image["fingerprint"] == fingerprint
+        hex(fingerprint, &[64])
+            && image["fingerprint"] == fingerprint
             && matches!(
                 image["type"].as_str(),
                 Some("container" | "virtual-machine")
@@ -553,18 +565,24 @@ fn previous_image_spec(
     project: &str,
     name: &str,
     fingerprint: &str,
-) -> Result<(Spec, String, String)> {
-    image_spec(config, project, fingerprint).map_err(|error| {
-        std::io::Error::other(format!(
-            "cannot verify previous root image {fingerprint} for {project}/{name}: {error}\
+) -> Result<(Value, Spec, String, String)> {
+    require(hex(fingerprint, &[64]), "invalid installed fingerprint")?;
+    query(project, &format!("images/{fingerprint}"))
+        .and_then(|image| {
+            let (spec, kind, revision) = pinned_spec(config, fingerprint, &image)?;
+            Ok((image, spec, kind, revision))
+        })
+        .map_err(|error| {
+            std::io::Error::other(format!(
+                "cannot verify previous root image {fingerprint} for {project}/{name}: {error}\
              \nInspect the instance and image with:\
              \n  sudo incus info {name} --project {project}\
              \n  sudo incus config get {name} volatile.base_image --project {project}\
              \n  sudo incus image info {fingerprint} --project {project}\
              \nRestore that exact image and confirm its fingerprint before retrying the operation."
-        ))
-        .into()
-    })
+            ))
+            .into()
+        })
 }
 pub fn pool(project: &str) -> Result<()> {
     require(
@@ -705,6 +723,7 @@ pub fn set(project: &str, name: &str, values: &[String]) -> Result<()> {
     execute(incus(project).args(["config", "set", name]).args(values))
 }
 struct Operation {
+    previous: Spec,
     spec: Spec,
     revision: String,
     plan: StoragePlan,
@@ -720,7 +739,8 @@ fn operation(
     let old_image = current["config"]["volatile.base_image"]
         .as_str()
         .ok_or("missing current image fingerprint")?;
-    let (old_spec, old_kind, old_revision) = previous_image_spec(config, project, name, old_image)?;
+    let (before, old_spec, old_kind, old_revision) =
+        previous_image_spec(config, project, name, old_image)?;
     let old = instance(project, name, &old_spec)?;
     require(
         old["config"]["user.service.kind"] == old_kind
@@ -729,7 +749,7 @@ fn operation(
     )?;
     require(
         old["status"] == "Running" || action == "rollback" && old["status"] == "Stopped",
-        "rotation requires a running service; rollback requires a running or stopped service",
+        "upgrade requires a running service. Restore requires a running or stopped service",
     )?;
     require(
         query(project, &format!("instances/{name}/snapshots"))?
@@ -764,8 +784,14 @@ fn operation(
         plan.recovery = Some(recovery);
         (spec, revision, plan)
     } else {
-        let (spec, kind, revision) = image_spec(config, project, target)?;
-        require(kind == old_kind, "rotation must retain the service kind")?;
+        require(
+            action == "upgrade" && hex(target, &[64]),
+            "expected pinned upgrade target",
+        )?;
+        let after = query(project, &format!("images/{target}"))?;
+        let (spec, kind, revision) = pinned_spec(config, target, &after)?;
+        require(kind == old_kind, "upgrade must retain the service kind")?;
+        upgrade::check(config, &kind, &before, &after, &spec)?;
         let plan = StoragePlan::new(action, project, name, &old, target, &spec.volumes)?;
         (spec, revision, plan)
     };
@@ -773,7 +799,7 @@ fn operation(
     spec.check_render_host(project)?;
     // Use one action name for the plan and its subsequently locked execution.
     plan.operation = action.into();
-    if action == "rotate" {
+    if action == "upgrade" {
         plan.resources = Some(resource_plan(
             project,
             name,
@@ -783,6 +809,7 @@ fn operation(
         )?);
     }
     Ok(Operation {
+        previous: old_spec,
         spec,
         revision,
         plan,
@@ -893,7 +920,7 @@ pub fn apply_operation(
         storage::read(project, name, &stopped)? == op.plan.to,
         "applied storage does not match the approved plan",
     )?;
-    if action == "rotate" {
+    if action == "upgrade" {
         apply_resources(
             project,
             name,
@@ -1016,9 +1043,10 @@ fn checked_operation(
         },
     )?;
     if project == "prod" && Path::new("/etc/backup-guests-instances.json").try_exists()? {
-        let before = image_spec(config, project, &op.plan.source.image)?
-            .0
+        let before = op
+            .previous
             .backup
+            .clone()
             .unwrap_or_else(crate::policy::Policy::legacy);
         let after = op
             .spec
@@ -1044,6 +1072,28 @@ pub fn review_root_change(
     target: &str,
 ) -> Result<String> {
     let op = checked_operation(config, project, instance, action, target)?;
+    if let Some(expected) = std::env::var_os("DEPLOY_PREVIOUS_STEP") {
+        require(
+            expected.to_str() == Some(&op.plan.source.image),
+            "intermediate root changed",
+        )?;
+        let prior = op.previous;
+        let live = query(project, &format!("instances/{instance}"))?;
+        let prior_resources =
+            resource_plan(project, instance, &op.plan.source.image, &prior, &live)?;
+        require(
+            prior_resources.changes.is_empty() && prior.volumes.len() == op.plan.from.len(),
+            "intermediate resources changed",
+        )?;
+        for (role, volume) in prior.volumes {
+            let actual = op.plan.from.get(&role).ok_or("intermediate role changed")?;
+            require(
+                actual.pool == volume.pool
+                    && storage::bytes(&actual.size)? == storage::bytes(&volume.size)?,
+                "intermediate layout changed",
+            )?;
+        }
+    }
     println!("Root {} -> {}", op.plan.source.image, op.plan.target_image);
     print!("{}", op.plan.confirmation_summary()?);
     op.plan.token()
@@ -1059,11 +1109,11 @@ pub fn prepare_root_change(
     lock: &mut Command,
 ) -> Result<(Option<BackupSource>, String)> {
     let op = checked_operation(config, project, instance, action, target)?;
-    if action == "rotate" {
+    if action == "upgrade" {
         if let Some(token) = std::env::var_os("DEPLOY_REVIEWED_PLAN") {
             require(
                 token.to_str() == Some(op.plan.token()?.as_str()),
-                "rotation plan changed after review",
+                "upgrade plan changed after review",
             )?;
         }
     }
@@ -1078,12 +1128,13 @@ pub fn prepare_root_change(
         };
         expected = Some(op.plan.source);
         let since = stamp()?.to_string();
-        let template =
-            if action == "rotate" && Path::new("/etc/backup-guests-instances.json").try_exists()? {
-                "backup-guests-rotation"
-            } else {
-                "backup-guests-service"
-            };
+        let template = if action == "upgrade"
+            && Path::new("/etc/backup-guests-instances.json").try_exists()?
+        {
+            "backup-guests-rotation"
+        } else {
+            "backup-guests-service"
+        };
         let unit = format!("{template}@{instance}.service");
         timed(
             &format!("running required off-host backup via {unit}"),

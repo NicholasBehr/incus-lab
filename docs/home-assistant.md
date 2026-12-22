@@ -221,7 +221,7 @@ service backup. Zigbee2MQTT coordinator backups support recovery, but restores m
 account for radio state and counters. Never reset or flash the real coordinator
 to rehearse a service restore.
 
-Use `deploy-guest rotate`: it requires a fresh verified off-host backup of the
+Use `deploy upgrade`: it requires a fresh verified off-host backup of the
 volume and exact old immutable image, retaining the recovery pair under the
 lifecycle lock. Home Assistant can migrate recorder and `.storage` on startup.
 Zigbee2MQTT can also update its configuration and database. Treat upgrades as

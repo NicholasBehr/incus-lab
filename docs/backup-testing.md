@@ -1119,8 +1119,8 @@ for kind in container virtual-machine; do
 done
 python3 tests/hostlab-deploy.py upgrade
 for kind in container virtual-machine; do
-  python3 tests/hostlab-deploy.py rollback "$kind"
-  python3 tests/hostlab-deploy.py rotate "$kind"
+  python3 tests/hostlab-deploy.py restore "$kind"
+  python3 tests/hostlab-deploy.py explicit "$kind"
 done
 for kind in container virtual-machine; do
   python3 tests/hostlab-deploy.py remove "$kind"
@@ -1132,11 +1132,11 @@ done
 python3 tests/hostlab-deploy.py check
 ```
 
-The setup fixture supplies a synthetic declared credential and marks two
+The setup fixture supplies a synthetic declared credential and marks three
 local fixture versions per kind as imported. The workstation uses real sudo,
 OpenSSH and an ephemeral SSH agent with simulated Tailscale and 1Password.
-The batch runs through systemd after the initiating client exits. Each
-rollback changes a marker after the upgrade and verifies the older data and
+The batch runs through systemd after the initiating client exits. The third release requires the second. Each
+restore changes both markers after the upgrade and verifies the older data and
 image together. A bad plan digest must fail before the next rotation's safety
 backup. Removal includes restricted writer revocation and signed evidence.
 Recovery uses the backup console after the old host and client state have

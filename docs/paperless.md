@@ -129,7 +129,7 @@ shared through `lib/package-updates.nix`; Tika's distribution is pinned in
 `guests/paperless/tika.nix`.
 
 Rehearse ingestion and migrations with synthetic data, then rotate through
-`deploy-guest rotate` on the operator's host. The fresh verified off-host backup
+`deploy upgrade` on the operator's host. The fresh verified off-host backup
 must include **both** owned volumes at one quiesced recovery point. The CLI snapshots
 both volumes with the same pre-upgrade point while the instance is stopped, retains
 the previous root, rebuilds, and checks health. A missing volume, wrong source,

@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import upgrade_fixture
 import os
 import re
 from pathlib import Path
@@ -83,6 +84,7 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
     run("git", "-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=Synthetic fixture",
         "-c", "user.email=fixture@invalid", "commit", "-m", "Synthetic service definition")
     revision = run("git", "-C", repo, "rev-parse", "HEAD").strip()
+    commits = upgrade_fixture.revisions(run, repo, guest_dir)
     origin = work / "origin.git"
     run("git", "clone", "--bare", repo, origin)
     run("git", "-C", repo, "remote", "add", "origin", origin)
@@ -228,9 +230,12 @@ else:
             incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/systemctl", "start", "paperless-consumer")
             print("PASS: incorrect secondary volume marker blocks document processing", flush=True)
         paperless_smoke("seed")
+        def mutate(*args):
+            return locked("incus", "--force-local", "--project", project, *args)
+        next_image, later = upgrade_fixture.images(mutate, incus, work, metadata, rootfs, kind, commits)
         # Wrong declared project is refused before shutdown/snapshot.
         locked("incus", "--force-local", "--project", project, "config", "set", "deploy-fixture", "user.service.project=default")
-        run(executable, "rotate", project, "deploy-fixture", fingerprint, good=False)
+        run(executable, "upgrade", project, "deploy-fixture", next_image, good=False)
         current = json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))
         assert current["status"] == "Running"
         assert json.loads(incus("query", f"/1.0/storage-pools/fast/volumes/custom/deploy-fixture-persist/snapshots?project={project}")) == []
@@ -239,11 +244,11 @@ else:
         other_backups = set(Path("/var/lib/incus-backup/journals").glob("prod-hostlab-*/state.json"))
         if project == "prod":
             (work / "fail-backup").touch()
-            run(executable, "rotate", project, "deploy-fixture", fingerprint, good=False)
+            run(executable, "upgrade", project, "deploy-fixture", next_image, good=False)
             (work / "fail-backup").unlink()
             assert not journal.exists()
             assert json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))["status"] == "Running"
-        run(executable, "rotate", project, "deploy-fixture", alias)
+        run(executable, "upgrade", project, "deploy-fixture", next_image)
         paperless_smoke("verify")
         for role in roles:
             incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/test", "-f", f"/{role}/retained")
@@ -256,8 +261,8 @@ else:
             snapshot = json.loads(incus("query", f"/1.0/storage-pools/fast/volumes/custom/deploy-fixture-{role}/snapshots/{point}?project={project}"))
             assert fingerprint in snapshot["description"]
             assert snapshot["expires_at"] == "0001-01-01T00:00:00Z"
-        assert current["config"]["user.service.revision"] == revision
-        assert current["config"]["volatile.base_image"] == fingerprint
+        assert current["config"]["user.service.revision"] == commits[0]
+        assert current["config"]["volatile.base_image"] == next_image
         assert not journal.exists()
         if project == "prod":
             backup_point = current["config"]["user.service.backup-point"]
@@ -266,14 +271,14 @@ else:
             assert record["instance_id"] == current["config"]["volatile.uuid"]
             assert other_backups == set(Path("/var/lib/incus-backup/journals").glob("prod-hostlab-*/state.json"))
             (work / "skip-backup").touch()
-            run(executable, "rotate", project, "deploy-fixture", fingerprint, good=False)
+            run(executable, "upgrade", project, "deploy-fixture", later, good=False)
             (work / "skip-backup").unlink()
             assert not journal.exists()
             assert json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))["status"] == "Running"
             print("PASS: automatic targeted Borg backup; failed backup and stale success both block rotation", flush=True)
         print("PASS: invalid identity refused while running; root rotation preserves persistence and paired recovery metadata", flush=True)
         for args in [("stop", "deploy-fixture", "--timeout", "120"), ("delete", "deploy-fixture"),
-                     *[("storage", "volume", "delete", "fast", f"deploy-fixture-{role}") for role in roles], ("image", "delete", fingerprint)]:
+                     *[("storage", "volume", "delete", "fast", f"deploy-fixture-{role}") for role in roles], ("image", "delete", fingerprint), ("image", "delete", next_image), ("image", "delete", later)]:
             locked("incus", "--force-local", "--project", project, *args)
     finally:
         config.unlink()

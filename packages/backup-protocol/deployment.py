@@ -21,17 +21,15 @@ Provision and retire
   setup NAME [CREDENTIAL | --admin]    resume NAME    cancel-reservation NAME [--plan]
 
 Change a root
-  upgrade NAME | --all [--plan | --detach]    (newer verified release)
-  rotate NAME IMAGE [--plan | --detach]       (explicit image)
-  rollback NAME [POINT] [--list | --plan]     (local root and data)
+  upgrade NAME [VERSION] [--plan | --detach]
+  upgrade --all [--plan | --detach]
   jobs    follow JOB
 
 Use the workstation for creation, escrow, Immich setup --admin and retirement.
-Use backup restore for Borg archives and backup recover-host after host loss.
+Use backup restore NAME for a matching root and data, backup recover-host after host loss.
 IMAGE is an alias or full fingerprint. Create defaults to NAME-latest.
-Use rotate for an explicit target. Upgrade selects newer verified releases.
-Upgrades run sequentially on the host and stop on failure. Rollback restores
-a paired root and data point. Removal retains off-host recovery history.
+Upgrade selects newer verified releases, including required intermediate versions.
+Each step takes a safety backup and checks health. Failure stops the batch.
 Keep the terminal connected during provisioning, setup, restore and removal."""
 
 
@@ -41,9 +39,7 @@ def validate(args):
     flags = {
         "status": ("--json", "--details"),
         "images": ("--json",),
-        "rotate": ("--plan", "--detach"),
         "upgrade": ("--plan", "--detach"),
-        "rollback": ("--list", "--plan"),
         "remove": ("--plan",),
         "cancel-reservation": ("--plan",),
     }
@@ -63,14 +59,9 @@ def validate(args):
     elif action == "upgrade" and len(tail) == 1:
         if tail[0] != "--all":
             name(tail[0])
-    elif action == "rotate" and len(tail) == 2:
+    elif action == "upgrade" and len(tail) == 2:
         name(tail[0])
-        match(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", tail[1])
-    elif action == "rollback" and len(tail) in (1, 2):
-        name(tail[0])
-        if len(tail) == 2:
-            require("--list" not in args, HELP)
-            match(r"(?:pre-upgrade|pre-rollback|backup-guests)-[0-9-]+", tail[1])
+        version(tail[1])
     elif action == "remove" and len(tail) in (1, 2):
         name(tail[0])
         if len(tail) == 2:
@@ -259,65 +250,113 @@ def table(rows, columns):
         print("  ".join(s.ljust(w) for s, w in zip(row, widths)).rstrip())
 
 
+def route(service, fp):
+    return read([DEPLOY, "upgrade-path", "prod", name(service), hexid(fp)])
+
+
+def preview(service, step, previous=None):
+    env = os.environ.copy()
+    if previous:
+        env["DEPLOY_PREVIOUS_STEP"] = previous
+    proc = subprocess.run(
+        [DEPLOY, "upgrade", "prod", service, step["image"], "--plan"],
+        stdout=subprocess.PIPE,
+        text=True,
+        env=env,
+        check=False,
+    )
+    summary, sep, token = proc.stdout.rpartition("Reviewed plan ")
+    require(proc.returncode == 0 and sep, f"Upgrade preflight failed for {service}")
+    print(summary, end="")
+    return hexid(token.strip())
+
+
 def review(args):
-    action, target, *rest = args
-    rows = inventory([] if target == "--all" else [target])
+    _, target, *rest = args
+    requested = next((v for v in rest if not v.startswith("--")), None)
     plans = []
-    for row in rows:
+    for row in inventory([] if target == "--all" else [target]):
         service = name(row["name"])
-        if action == "upgrade":
-            fp = row["upgrade"]
-            if not fp:
-                require(
-                    row["phase"] == "retired" or row["current"] and row["available"],
-                    f"{service} has no comparable release. Inspect deploy images and status.",
-                )
-                continue
-        else:
-            ref = rest[0]
-            if re.fullmatch("[a-f0-9]{64}", ref):
-                fp = ref
-            else:
-                aliases = read([*INCUS, "image", "alias", "list", "--format=json"])
-                fp = next((item["target"] for item in aliases if item["name"] == ref), None)
-                require(fp is not None, "Unknown image alias. Inspect deploy images.")
-        hexid(fp)
+        fp = row["upgrade"]
+        if requested:
+            require(
+                row["current"] and version(requested) > version(row["current"]),
+                "Choose a newer release. Use backup restore to go back with matching data.",
+            )
+            fp = next(
+                (
+                    i["image"]
+                    for i in catalog()
+                    if i["kind"] == row["kind"] and i["version"] == requested
+                ),
+                None,
+            )
+            require(fp, "Release unavailable. Check deploy images and import the verified release.")
+        if not fp:
+            require(
+                row["phase"] == "retired" or row["current"] and row["available"],
+                f"{service} has no comparable release. Inspect deploy images and status.",
+            )
+            continue
         require(
             row["phase"] == "protected" and row["instance"] == "Running",
             f"{service} is not running and protected. Inspect deploy status.",
         )
-        print(
-            f"{service}   current {row['current'] or '-'}   target {row['available'] if action == 'upgrade' else fp}",
-            flush=True,
+        plan = route(service, fp)
+        steps = plan["steps"]
+        require(
+            plan["from"] == row["root"] and steps[-1]["image"] == fp, "Release changed. Review again."
         )
-        proc = subprocess.run(
-            [DEPLOY, "rotate", "prod", service, fp, "--plan"],
-            stdout=subprocess.PIPE,
-            text=True,
-            check=False,
-        )
-        summary, sep, token = proc.stdout.rpartition("Reviewed plan ")
-        require(proc.returncode == 0 and sep, f"Rotation preflight failed for {service}")
-        print(summary, end="")
-        plans.append([service, fp, hexid(token.strip())])
+        print(service, " → ".join([row["current"], *[s["version"] for s in steps]]), flush=True)
+        token = preview(service, steps[0])
+        for before, step in zip(steps, steps[1:]):
+            print(
+                f"Then {step['version']}   root {step['image'][:12]}   revision {step['revision'][:12]}"
+            )
+            old, new = before["spec"], step["spec"]
+            for field in (
+                "cpu",
+                "memory",
+                "root_size",
+                "volumes",
+                "profile",
+                "nesting",
+                "intel_render",
+                "backup",
+            ):
+                if old.get(field) != new.get(field):
+                    print(f"  {field}   {old.get(field)} → {new.get(field)}")
+        plans.append([service, plan, token])
     return plans
 
 
 def batch(path, args):
     plans = json.loads((path / "review").read_bytes())
-    require(args[0] in ("rotate", "upgrade") and plans, HELP)
-    for service, fp, token in plans:
-        print(f"Rotating {name(service)} to {hexid(fp)}", flush=True)
-        result = subprocess.run(
-            [DEPLOY, "rotate", "prod", service, fp, "--yes-resources"],
-            env=dict(os.environ, DEPLOY_REVIEWED_PLAN=hexid(token)),
-            check=False,
-        )
-        if result.returncode:
-            print(
-                f"Stopped at {service}. Inspect deploy status {service} before continuing.", flush=True
+    require(args[0] == "upgrade" and plans, HELP)
+    for service, plan, token in plans:
+        steps = plan["steps"]
+        for i, step in enumerate(steps):
+            fp = hexid(step["image"])
+            print(f"Upgrading {name(service)} to {step['version']} ({i + 1}/{len(steps)})", flush=True)
+            if i:
+                previous = steps[i - 1]["image"]
+                require(
+                    route(service, steps[-1]["image"])
+                    == {**plan, "steps": steps[i:], "from": previous},
+                    "Upgrade route changed. Review again.",
+                )
+                token = preview(service, step, previous)
+            result = subprocess.run(
+                [DEPLOY, "upgrade", "prod", service, fp, "--yes-resources"],
+                env=dict(os.environ, DEPLOY_REVIEWED_PLAN=hexid(token)),
+                check=False,
             )
-            return result.returncode
+            if result.returncode:
+                print(
+                    f"Stopped at {service}. Inspect deploy status {service} before continuing.",
+                    flush=True,
+                )
+                return result.returncode
     return 0
 
 
@@ -341,7 +380,7 @@ def host(g, args, remote):
             sys.stdout.flush()
             return execute([DEPLOY, "status", "prod", *tail])
         return
-    if action in ("rotate", "upgrade"):
+    if action == "upgrade":
         plans = review(args)
         if not plans:
             return print("No newer release available.")
@@ -350,14 +389,12 @@ def host(g, args, remote):
         require(
             sys.stdin.isatty()
             and input(
-                f"Back up and rotate {len(plans)} service(s) sequentially with downtime? [y/N] "
+                f"Back up and upgrade {len(plans)} service(s) sequentially with downtime? [y/N] "
             ).lower()
             in ("yes", "y"),
             "Cancelled.",
         )
         return g.launch(["fleet", *args], plans)
-    if action == "rollback":
-        return execute([g.RUNNER, "restore", "prod", *tail])
     if action == "remove" and (not flags or len(values) == 2):
         require(remote and len(values) == 2, "Start removal on the workstation.")
         (row,) = inventory(values[:1])

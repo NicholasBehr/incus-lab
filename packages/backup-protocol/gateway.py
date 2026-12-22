@@ -21,6 +21,7 @@ On the host or workstation
   run [NAME] [--plan | --detach]         verify [NAME] [--compare] [--detach]
   prune [NAME] [--plan]                  migration status [NAME]
   jobs                                  follow JOB    cancel JOB
+  restore NAME [POINT | --latest] [--plan]     restore NAME --list
   restore NAME ARCHIVE SERVICE_ID [--plan]
 
 On a trusted workstation
@@ -32,8 +33,8 @@ On a trusted workstation
   evidence export|import ID DIRECTORY    profile escrow
 
 Status summarizes local state. Health checks protection deadlines. Doctor also
-checks remote recovery pairs. Restore selects a Borg archive. For local ZFS
-rollback, instance creation and retirement use deploy.
+checks remote recovery pairs. Restore pairs the exact root and data,
+using local ZFS when available. Use deploy for upgrades.
 
 Use --profile FILE before the command to select a different workstation profile.
 Run and verify continue on the host after disconnect. Follow shows the job log.
@@ -75,6 +76,10 @@ def validate(args):
         name(rest[0])
         hexid(rest[1], 32)
         hexid(rest[2])
+    elif action == "restore" and rest and (len(rest)<=2 or len(rest)==3 and rest[2]=="--plan"):
+        name(rest[0])
+        if len(rest)>1 and rest[1]!="--latest" and rest[1:] not in (["--list"],["--plan"]):
+            match(r"(?:pre-upgrade|pre-rollback|backup-guests)-[0-9-]+",rest[1])
     elif action == "restore" and len(rest) >= 3 and rest[3:] in ([], ["--plan"]):
         name(rest[0])
         match(r"[A-Za-z0-9_-]+--prod--" + re.escape(rest[0]) + r"--backup-guests-[0-9]+-[0-9]+", rest[1])
@@ -223,7 +228,7 @@ def gateway(args):
         binary = BIN + "deploy-guest"
         args = [rest[0], "prod", *rest[1:]]
     elif action == "restore":
-        args = ["restore","prod",*rest[:2],"--service-id",*rest[2:]]
+        args = ["restore","prod",*rest] if len(rest)<3 or rest[2]=="--plan" else ["restore","prod",*rest[:2],"--service-id",*rest[2:]]
     os.execv(binary, [binary, *args])
 
 

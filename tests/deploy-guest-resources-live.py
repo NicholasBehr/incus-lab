@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real Incus/ZFS/Borg resource rotation, only on the synthetic nested host."""
 import json
+import upgrade_fixture
 import io
 import os
 from pathlib import Path
@@ -53,11 +54,13 @@ def main():
       root_size = "2GiB"; volumes = { persist = { pool = "fast"; size = "2GiB"; }; persist-data = { pool = "fast"; size = "2GiB"; }; };
       nesting = false; cpu = "1"; memory = "256MiB"; health = [ [ "/bin/true" ] ];
     }''')
+    (definitions/"VERSION").write_text("1.0.0\n")
     run("git", "init", repo)
     run("git", "-C", repo, "add", ".")
     run("git", "-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=Fixture",
         "-c", "user.email=fixture@invalid", "commit", "-m", "Synthetic resource targets")
     revision = run("git", "-C", repo, "rev-parse", "HEAD").strip()
+    commits = upgrade_fixture.revisions(run, repo, definitions)
     origin = work / "origin.git"
     run("git", "clone", "--bare", repo, origin)
     run("git", "-C", repo, "remote", "add", "origin", origin)
@@ -83,11 +86,11 @@ def main():
         return json.loads(run(incus_binary, "--force-local", "query", f"/1.0/{path}?project={project}"))
 
     def rotate(*flags, good=True):
-        return run(executable, "rotate", project, name, image, *flags, env=env, good=good)
+        return run(executable, "upgrade", project, name, image, *flags, env=env, good=good)
 
     def terminal(answer):
         master, slave = pty.openpty()
-        child = subprocess.Popen([str(executable), "rotate", project, name, image],
+        child = subprocess.Popen([str(executable), "upgrade", project, name, image],
                                  stdin=slave, stdout=slave, stderr=slave, env=env)
         os.close(slave)
         output = b""
@@ -146,8 +149,11 @@ def main():
         mutate("image", "import", work / "metadata.tar.xz", work / "base.root", "--alias", "resource-fixture-image")
         image = query("images/aliases/resource-fixture-image")["target"]
         mutate("image", "set-property", image, "user.service.kind=resource-fixture",
-               f"user.service.revision={revision}", "user.service.repository=synthetic/fixture")
-        mutate("init", image, name, "-c", "security.privileged=false", "-c", "security.nesting=false",
+               f"user.service.revision={revision}", "user.service.repository=synthetic/fixture", "user.service.version=1.0.0")
+        initial = image
+        next_image, later = upgrade_fixture.images(mutate, incus, work, work/"metadata.tar.xz", work/"base.root", name, commits)
+        image = next_image
+        mutate("init", initial, name, "-c", "security.privileged=false", "-c", "security.nesting=false",
                "-c", "security.guestapi=true", "-c", "user.service.project=prod",
                "-c", "user.service.kind=resource-fixture", "-c", f"user.service.revision={revision}",
                "-c", "limits.cpu=2", "-c", "limits.memory=512MiB", "-d", "root,size=1GiB")
@@ -223,7 +229,7 @@ def main():
 
         # Identical limits require no confirmation; real rebuild preserves both volumes.
         output = rotate()
-        assert "Completed rotate for prod/resource-fixture" in output, output
+        assert "Completed upgrade for prod/resource-fixture" in output, output
         assert not marker.exists()
         incus("exec", name, "--", "sh", "-ec",
               "test ! -e /root/root-only; grep -qx original /persist/retained; grep -qx documents /persist-data/retained")
@@ -231,6 +237,7 @@ def main():
 
         # Shrinkage and invalid topology fail before another backup or stop.
         mutate("config", "device", "set", name, "root", "size=3GiB")
+        image = later
         assert "storage shrink refused" in rotate("--yes-resources", good=False)
         assert not marker.exists() and query(f"instances/{name}")["status"] == "Running"
         print("PASS: storage shrink is refused even with --yes-resources", flush=True)
@@ -239,7 +246,8 @@ def main():
         mutate("delete", name)
         for role in ["persist", "persist-data"]:
             mutate("storage", "volume", "delete", "fast", f"{name}-{role}")
-        mutate("image", "delete", image)
+        for fp in (initial, next_image, later):
+            mutate("image", "delete", fp)
     finally:
         config.unlink()
         run("userdel", account)

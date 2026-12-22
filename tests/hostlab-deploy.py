@@ -6,6 +6,7 @@ import re
 import runpy
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 c = runpy.run_path(str(Path(__file__).with_name("hostlab-console.py")))
@@ -64,16 +65,9 @@ chmod 755 /run/current-system/sw/bin/enroll-service"""
         "synthetic setup",
     )
     for kind in ("container", "virtual-machine"):
-        for n, label in enumerate(("one", "two"), 1):
-            fp = fixture["build_image"](kind, label)
-            incus(
-                "image",
-                "set-property",
-                fp,
-                f"user.service.version=1.0.{n}",
-                f"user.service.artifact-{n}=verified",
-            )
-    assert len(json.loads(run("deploy", "images", "--json"))) == 4
+        for label in ("one", "two", "three"):
+            fixture["build_image"](kind, label)
+    assert len(json.loads(run("deploy", "images", "--json"))) == 6
 
 
 def create(service, kind):
@@ -95,14 +89,28 @@ def create(service, kind):
     fixture["finish_create"](service, t, setup)
     assert incus("exec", service, "--", "test", "-f", "/persist/setup") == ""
     run("backup-guests", "doctor", service)
-    assert "1.0.2" in execute("status", service)
+    assert "1.0.3" in execute("status", service)
 
 
 def upgrade():
-    assert "1.0.2" in execute("upgrade", "--all", "--plan")
+    for kind in ("container", "virtual-machine"):
+        service = "hostlab-restore-" + kind
+        skipped = subprocess.run(
+            [
+                "deploy-guest",
+                "upgrade",
+                "prod",
+                service,
+                fixture["build_image"](kind, "three"),
+                "--plan",
+            ],
+            capture_output=True,
+        )
+        assert skipped.returncode and b"required intermediate" in skipped.stderr, skipped.stderr
+    assert "1.0.1 → 1.0.2 → 1.0.3" in execute("upgrade", "--all", "--plan")
     t = client("upgrade", "--all", "--detach")
     sudo(t)
-    yes(t, b"rotate 2 service(s)")
+    yes(t, b"upgrade 2 service(s)")
     t.finish()
     job = re.search(rb"Job ([a-f0-9]{16})", t.buffer)[1].decode()
     assert job in run("deploy", "jobs")
@@ -110,41 +118,80 @@ def upgrade():
     for kind in ("container", "virtual-machine"):
         service = "hostlab-restore-" + kind
         assert incus("config", "get", service, "volatile.base_image") == fixture["build_image"](
-            kind, "two"
+            kind, "three"
         )
         execute("health", service)
     assert "No newer" in execute("upgrade", "--all", "--plan")
 
 
-def rollback(service, kind):
+def check_retained(service):
     point = incus("config", "get", service, "user.service.recovery-point")
-    assert point.startswith("pre-upgrade-") and point in execute("rollback", service, "--list")
-    assert "DATA-LOSS" in execute("rollback", service, point, "--plan")
-    incus("exec", service, "--", "sh", "-ec", "echo post-upgrade >/persist/marker")
-    t = client("rollback", service, point)
+    assert point.startswith("pre-rollback-")
+    suffix = point.removeprefix("pre-rollback-")
+    for pool, role, expected in (
+        ("fast", "persist", "post-upgrade"),
+        ("bulk", "persist-data", "changed"),
+    ):
+        dataset = f"{pool}/custom/prod_{service[:22]}-{role}-retained-{suffix}"
+        assert run("zfs", "get", "-H", "-o", "value", "mounted", dataset) == "no"
+        with tempfile.TemporaryDirectory() as path:
+            run("mount", "-t", "zfs", "-o", "ro", dataset, path)
+            try:
+                assert (Path(path) / "marker").read_text().strip() == expected
+            finally:
+                run("umount", path)
+
+
+def restore(service, kind):
+    point = incus("config", "get", service, "user.service.recovery-point")
+    assert point.startswith("pre-upgrade-")
+    for version in ("1.0.2", "1.0.3"):
+        assert subprocess.run(
+            ["deploy", "upgrade", service, version, "--plan"], capture_output=True
+        ).returncode
+    listing = run("backup", "restore", service, "--list")
+    assert point in listing and "1.0.2" in listing, listing
+    assert re.search(r"yes +yes +[a-f0-9]{12} +backup-guests-", listing), listing
+    archived = re.search(r"- +yes +[a-f0-9]{12} +(backup-guests-[0-9-]+)", listing)[1]
+    assert "Borg extracts directly" in run("backup", "restore", service, archived, "--plan")
+    assert "Using local ZFS" in run("backup", "restore", service, "--latest", "--plan")
+    assert "DATA-LOSS" in run("backup", "restore", service, point, "--plan")
+    incus(
+        "exec",
+        service,
+        "--",
+        "sh",
+        "-ec",
+        "echo post-upgrade >/persist/marker; echo changed >/persist-data/marker",
+    )
+    t = c["client"]("restore", service)
     sudo(t)
+    menu = t.read(b"Select recovery point", 180)
+    row = next(line.split(".")[0] for line in menu.splitlines() if point in line)
+    os.write(t.fd, row.encode() + b"\n")
     yes(t, b"Apply these changes and restore?")
     t.finish(600)
-    assert incus("config", "get", service, "volatile.base_image") == fixture["build_image"](kind, "one")
+    assert incus("config", "get", service, "volatile.base_image") == fixture["build_image"](kind, "two")
     assert incus("exec", service, "--", "cat", "/persist/marker") == "primary"
+    assert incus("exec", service, "--", "cat", "/persist-data/marker") == "secondary"
+    check_retained(service)
     run("deploy", "resume", service)
 
 
-def rotate(service, kind):
-    image = fixture["build_image"](kind, "two")
-    alias = "fixture-" + kind + "-two"
-    assert image in execute("rotate", service, alias, "--plan")
+def explicit(service, kind):
+    image = fixture["build_image"](kind, "three")
+    assert image in execute("upgrade", service, "1.0.3", "--plan")
     refused = subprocess.run(
-        ["deploy-guest", "rotate", "prod", service, image, "--yes-resources"],
+        ["deploy-guest", "upgrade", "prod", service, image, "--yes-resources"],
         env=dict(os.environ, DEPLOY_REVIEWED_PLAN="0" * 64),
         capture_output=True,
         check=False,
     )
-    assert refused.returncode != 0 and b"rotation plan changed" in refused.stderr
+    assert refused.returncode != 0 and b"upgrade plan changed" in refused.stderr
     assert b"running required off-host backup" not in refused.stderr
-    t = client("rotate", service, alias)
+    t = client("upgrade", service, "1.0.3")
     sudo(t)
-    yes(t, b"rotate 1 service(s)")
+    yes(t, b"upgrade 1 service(s)")
     t.finish(600)
     assert incus("config", "get", service, "volatile.base_image") == image
     run("backup-guests", "doctor", service)
@@ -217,5 +264,5 @@ if __name__ == "__main__":
         elif action == "recover":
             c["restore"](service, c["client"]("recover-host"), "primary", "secondary")
         else:
-            {"create": create, "rotate": rotate, "rollback": rollback}[action](service, kind)
+            {"create": create, "explicit": explicit, "restore": restore}[action](service, kind)
     print("PASS", action, *tail)

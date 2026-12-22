@@ -199,7 +199,6 @@ fn build_plan(
     config: &Config,
     client: &BorgClient,
     source: crate::recovery::RestoreSource,
-    replacement: Option<&str>,
     retained_name: String,
 ) -> Result<Plan> {
     let crate::recovery::RestoreSource {
@@ -239,11 +238,8 @@ fn build_plan(
     )?;
     ensure_safe_instance(&archived, &manifest.instance, kind, &spec)?;
     spec.check_render_host("prod")?;
-    let target = replacement.unwrap_or(original);
-    require(
-        hex(target, &[64]),
-        "replacement image must be a full fingerprint",
-    )?;
+    let target = original;
+    require(hex(target, &[64]), "root image must be a full fingerprint")?;
     let image = if let Some(local) = local_image(target)? {
         ImageRecord {
             schema_version: 1,
@@ -252,10 +248,10 @@ fn build_plan(
             properties: serde_json::from_value(local["properties"].clone())?,
             files: vec![],
         }
-    } else if replacement.is_none() && point.image_retained {
+    } else if point.image_retained {
         client.retained_image(original)?
     } else {
-        return Err(format!("image {target} is unavailable locally and has no retained image archive.\nRecover the original artifact or rebuild {kind} at Git revision {revision}, import it, then retry.\nIf a rebuild has a different fingerprint, review it and use --replacement-image FULL_FINGERPRINT; the source revision, repository and kind must still match.").into());
+        return Err(format!("image {target} is unavailable locally and has no retained image archive.\nRecover the exact original artifact at Git revision {revision}, import it, then retry.").into());
     };
     image_identity(
         &image,
@@ -489,9 +485,7 @@ fn show(plan: &Plan) -> Result<()> {
             "off-host image archive (verified before import)"
         }
     );
-    if m.root_image != plan.target_image {
-        println!("REPLACEMENT IMAGE: fingerprint differs from the original; exact source provenance matches.");
-    }
+
     println!(
         "Borg extracts directly into fresh volumes. The service stays offline during extraction."
     );
@@ -969,13 +963,10 @@ fn worker(path: &Path) -> Result<()> {
     )?;
     let plan: Plan = serde_json::from_slice(&fs::read(path)?)?;
     let client = borg(true)?;
-    let replacement = (plan.point.manifest.recovery_metadata.root_image != plan.target_image)
-        .then_some(plan.target_image.as_str());
     let latest = build_plan(
         &config()?,
         &client,
         client.restore_source(&plan.point.archive)?,
-        replacement,
         plan.retained_name.clone(),
     )?;
     if plan != latest {
@@ -1178,6 +1169,121 @@ fn local_points(project: &str, selected: Option<&str>) -> Result<Vec<Point>> {
     }
     Ok(points)
 }
+// A pre-upgrade point can include writes made after the safety backup.
+// Coalesce only rolling points with identical authenticated manifests and IDs.
+fn enrolled(
+    points: &mut Vec<Point>,
+    catalog: &crate::recovery::RecoveryCatalog,
+    id: &str,
+    list: bool,
+) -> Result<Option<usize>> {
+    let mut remote = BTreeMap::new();
+    for point in points.iter() {
+        if let Point::Archive(p) = point {
+            let m = &p.manifest;
+            require(
+                m.binding
+                    .as_ref()
+                    .is_some_and(|b| b.service_id == id && b.repository_id == catalog.repository),
+                "foreign recovery point in enrolled repository",
+            )?;
+            require(
+                remote.insert(&m.recovery_point, p).is_none(),
+                "duplicate capture",
+            )?;
+        }
+    }
+    let mut paired = BTreeSet::new();
+    let mut usable = BTreeSet::new();
+    for point in points.iter() {
+        if let Point::Local {
+            instance,
+            record,
+            available,
+            ..
+        } = point
+        {
+            let key = &record.point;
+            if let Some(p) = remote.get(key) {
+                let r = crate::rolling::read(instance, key)?;
+                require(
+                    r.manifest == p.manifest
+                        && catalog.archives.get(&p.archive) == Some(&r.archive_id),
+                    "local and archived capture identities differ",
+                )?;
+                if r.check().is_err() {
+                    continue;
+                }
+            }
+            if *available && can_clone(instance, key) {
+                usable.insert(key.clone());
+                if remote.contains_key(key) {
+                    paired.insert(key.clone());
+                }
+            }
+        }
+    }
+    let archived = remote.into_keys().cloned().collect::<BTreeSet<_>>();
+    points.retain(|p| match p {
+        Point::Archive(a) => !paired.contains(&a.manifest.recovery_point),
+        Point::Local { record, .. } => {
+            usable.contains(&record.point) || !archived.contains(&record.point)
+        }
+    });
+    let images = query("prod", "images?recursion=1")?;
+    let label = |p: &Point| {
+        let (fp, key, local, borg, archived) = match p {
+            Point::Local { record, .. } => (
+                &record.source.image,
+                &record.point,
+                usable.contains(&record.point),
+                paired.contains(&record.point),
+                None,
+            ),
+            Point::Archive(a) => {
+                let m = &a.manifest;
+                (
+                    &m.recovery_metadata.root_image,
+                    &m.recovery_point,
+                    false,
+                    true,
+                    m.recovery_metadata
+                        .image_properties
+                        .get("image.user.service.version")
+                        .map(String::as_str),
+                )
+            }
+        };
+        let version = images
+            .as_array()
+            .and_then(|items| items.iter().find(|i| i["fingerprint"] == *fp))
+            .and_then(|i| i["properties"]["user.service.version"].as_str())
+            .or(archived)
+            .unwrap_or("-");
+        format!(
+            "{:<23} {:<12} {:<5} {:<5} {:.12}  {}",
+            capture_time((p.timestamp() / 1_000_000_000) as u64),
+            version,
+            if local { "yes" } else { "-" },
+            if borg { "yes" } else { "-" },
+            fp,
+            key
+        )
+    };
+    println!("   CAPTURE (UTC)           VERSION      LOCAL BORG  ROOT          POINT");
+    if list {
+        for (n, p) in points.iter().enumerate() {
+            println!("{}. {}", n + 1, label(p));
+        }
+        return Ok(None);
+    }
+    let selected = choose(points, label, "Select recovery point")?;
+    if matches!(&points[selected], Point::Local{record,..} if !usable.contains(&record.point)) {
+        return Err("local point unavailable".into());
+    }
+    Ok(Some(selected))
+}
+
 pub fn can_clone(name: &str, point: &str) -> bool {
     config()
         .and_then(|c| operation(&c, "prod", name, "rollback", point))
@@ -1185,15 +1291,7 @@ pub fn can_clone(name: &str, point: &str) -> bool {
         .is_ok()
 }
 
-fn recover_local(
-    project: &str,
-    name: &str,
-    point: &str,
-    inspect: bool,
-    yes: bool,
-    replacement: Option<&str>,
-) -> Result<()> {
-    require(replacement.is_none(), "this recovery point requires its exact retained image; replacement images apply to archived recovery points")?;
+fn recover_local(project: &str, name: &str, point: &str, inspect: bool, yes: bool) -> Result<()> {
     let _pin = if crate::local::rolling_point(point) {
         require(project == "prod", "rolling snapshots require prod")?;
         Some(crate::rolling::pin(name, point)?)
@@ -1232,7 +1330,7 @@ fn supervisor() -> Result<Command> {
     Ok(lock)
 }
 
-pub const HELP: &str = "backup-guests restore prod NAME --latest [--plan]\nbackup-guests restore prod NAME ARCHIVE --service-id SERVICE_ID [--plan]\nbackup-guests restore PROJECT [NAME [POINT]] [--list | --plan] [--yes-data-loss] [--replacement-image FINGERPRINT]
+pub const HELP: &str = "backup-guests restore prod NAME --latest [--plan]\nbackup-guests restore prod NAME ARCHIVE --service-id SERVICE_ID [--plan]\nbackup-guests restore PROJECT [NAME [POINT]] [--list | --plan] [--yes-data-loss]
 
 Use --list to show recovery points or --plan to inspect the selected restore.
 POINT is a local recovery snapshot or an exact Borg archive name.
@@ -1284,7 +1382,6 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut plan_only = false;
     let mut list_only = false;
     let mut yes = false;
-    let mut replacement = None;
     let mut index = 2;
     while index < args.len() {
         match args[index].as_str() {
@@ -1300,14 +1397,6 @@ pub fn run(args: &[String]) -> Result<()> {
                 require(!yes, "duplicate --yes-data-loss")?;
                 yes = true;
             }
-            "--replacement-image" => {
-                index += 1;
-                require(
-                    replacement.is_none() && args.get(index).is_some(),
-                    "missing or duplicate replacement image",
-                )?;
-                replacement = Some(args[index].as_str());
-            }
             value => {
                 require(!value.starts_with('-'), "unknown restore option")?;
                 positional.push(value);
@@ -1320,7 +1409,7 @@ pub fn run(args: &[String]) -> Result<()> {
         "expected a canonical service NAME and optional POINT",
     )?;
     require(
-        !list_only || (!plan_only && !yes && replacement.is_none() && positional.len() < 2),
+        !list_only || (!plan_only && !yes && positional.len() < 2),
         "--list accepts optional NAME only",
     )?;
     require(
@@ -1329,22 +1418,15 @@ pub fn run(args: &[String]) -> Result<()> {
     )?;
     if project == "test" {
         require(
-            replacement.is_none() && positional.get(1).is_none_or(|p| local_point(p)),
+            positional.get(1).is_none_or(|p| local_point(p)),
             "test restore supports local ZFS recovery points only",
         )?;
     }
     if positional.len() == 2 && local_point(positional[1]) {
-        return recover_local(
-            project,
-            positional[0],
-            positional[1],
-            plan_only,
-            yes,
-            replacement,
-        );
+        return recover_local(project, positional[0], positional[1], plan_only, yes);
     }
-    // Only use credentials explicitly supplied by the operator or selected
-    // through the registry by full service ID. Never infer an identity by name.
+    // The registry pins enrolled credentials before re-exec. The unscoped
+    // picker continues to require explicit operator credentials.
     let client = if project == "prod"
         && (std::env::var_os("BORG_REPO").is_some() || std::env::var_os("BORG_REPO_FILE").is_some())
     {
@@ -1359,29 +1441,49 @@ pub fn run(args: &[String]) -> Result<()> {
             source.point.manifest.instance == *service,
             "recovery point belongs to another service",
         )?;
-        return restore_archive(client, source, replacement, plan_only, yes);
+        return restore_archive(client, source, plan_only, yes);
     }
-    let mut points = local_points(project, positional.first().copied())?;
-    if let Some(client) = &client {
-        points.extend(
-            client
-                .recovery_points(positional.first().copied())?
-                .into_iter()
-                .map(Point::Archive),
-        );
+    // Only the main thread owns the Borg reader. The other task inspects
+    // local Incus and ZFS state and finishes before any operator prompt.
+    let only = positional.first().copied();
+    let (mut points, mut catalog) = std::thread::scope(|scope| -> Result<_> {
+        let local = scope.spawn(|| local_points(project, only).map_err(|e| e.to_string()));
+        let catalog = client
+            .as_ref()
+            .map(|c| c.recovery_points(only))
+            .transpose()?;
+        Ok((
+            local
+                .join()
+                .map_err(|_| "local inventory worker failed")??,
+            catalog,
+        ))
+    })?;
+    if let Some(remote) = &mut catalog {
+        points.extend(remote.points.drain(..).map(Point::Archive));
     } else if project == "prod" {
-        progress("Off-host points require separate recovery credentials: BORG_REPO (or BORG_REPO_FILE), BORG_PASSCOMMAND and BORG_RSH; see docs/restore.md.");
+        progress("For enrolled services run backup restore NAME. Other off-host points require separate credentials. See docs/restore.md.");
     }
     require(!points.is_empty(), "no matching recovery points; for a deleted service or lost host, supply Borg recovery credentials")?;
     points.sort_by_key(|p| std::cmp::Reverse(p.timestamp()));
-    if list_only {
+    let selected = if let Ok(id) = std::env::var("INCUS_RESTORE_CATALOG") {
+        let Some(index) = enrolled(
+            &mut points,
+            catalog.as_ref().ok_or("missing repository")?,
+            &id,
+            list_only,
+        )?
+        else {
+            return Ok(());
+        };
+        index
+    } else if list_only {
         for point in points {
             let (host, name) = point.service();
             println!("{host}/{project}/{name} | {}", point.label());
         }
         return Ok(());
-    }
-    let selected = {
+    } else {
         let services: Vec<_> = points
             .iter()
             .map(Point::service)
@@ -1408,14 +1510,7 @@ pub fn run(args: &[String]) -> Result<()> {
             ..
         } => {
             require(available, "selected local point is incomplete or detached; inspect its volumes or select the explicit Borg recovery point")?;
-            return recover_local(
-                project,
-                &instance,
-                &record.point,
-                plan_only,
-                yes,
-                replacement,
-            );
+            return recover_local(project, &instance, &record.point, plan_only, yes);
         }
         Point::Archive(point) => point,
     };
@@ -1425,13 +1520,12 @@ pub fn run(args: &[String]) -> Result<()> {
         source.point == point,
         "recovery point changed during selection",
     )?;
-    restore_archive(client, source, replacement, plan_only, yes)
+    restore_archive(client, source, plan_only, yes)
 }
 
 fn restore_archive(
     client: BorgClient,
     source: crate::recovery::RestoreSource,
-    replacement: Option<&str>,
     plan_only: bool,
     yes: bool,
 ) -> Result<()> {
@@ -1441,7 +1535,7 @@ fn restore_archive(
         point.manifest.instance.chars().take(30).collect::<String>(),
         stamp()?
     );
-    let plan = build_plan(&config()?, &client, source, replacement, retained)?;
+    let plan = build_plan(&config()?, &client, source, retained)?;
     drop(client);
     show(&plan)?;
     if plan_only {
@@ -1555,6 +1649,7 @@ mod tests {
     fn spec() -> Spec {
         Spec {
             schema: 1,
+            upgrade_via: vec![],
             backup: None,
             instance_type: "container".into(),
             profile: "default".into(),

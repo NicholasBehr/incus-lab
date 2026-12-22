@@ -20,10 +20,8 @@ class Deployment(unittest.TestCase):
         for line in (
             "upgrade --all --plan",
             "cancel-reservation paperless --plan",
-            "rotate a a-latest --detach",
+            "upgrade a 1.10.0 --detach",
             "setup a tailscale",
-            "rollback a pre-upgrade-123 --plan",
-            "rollback a --list",
             "import 42 foo",
             "remove a --plan",
             "follow " + "0" * 16,
@@ -38,6 +36,10 @@ class Deployment(unittest.TestCase):
             "revoke paperless",
             "upgrade --all --plan --detach",
             "upgrade",
+            "rollback a --list",
+            "rotate a a-latest",
+            "upgrade --all 1.0.0",
+            "upgrade a 1.02.0",
             "rotate a --yes-resources",
             "rotate a ../../b",
             "health a;id",
@@ -89,7 +91,10 @@ class Deployment(unittest.TestCase):
     def test_batch_stops_and_binds_plan(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            plan = [[s, "a" * 64, "b" * 64] for s in ("first", "second", "third")]
+            plan = [
+                [s, {"steps": [{"image": "a" * 64, "version": "1.0.1"}]}, "b" * 64]
+                for s in ("first", "second", "third")
+            ]
             (root / "review").write_text(json.dumps(plan))
             with patch.object(
                 subprocess,
@@ -100,6 +105,21 @@ class Deployment(unittest.TestCase):
                 self.assertEqual(run.call_count, 2)
                 self.assertEqual(run.call_args.kwargs["env"]["DEPLOY_REVIEWED_PLAN"], "b" * 64)
                 self.assertIn("a" * 64, run.call_args.args[0])
+
+    def test_intermediate_drift_stops_before_next_step(self):
+        steps = [{"version": "1.0.2", "image": "a" * 64}, {"version": "1.0.3", "image": "b" * 64}]
+        plan = {"uuid": "original", "from": "c" * 64, "steps": steps}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "review").write_text(json.dumps([["app", plan, "d" * 64]]))
+            changed = {"uuid": "replacement", "from": steps[0]["image"], "steps": steps[1:]}
+            with (
+                patch.object(d, "route", return_value=changed),
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run,
+            ):
+                with self.assertRaisesRegex(protocol.Refused, "route changed"):
+                    d.batch(root, ["upgrade", "app"])
+                self.assertEqual(run.call_count, 1)
 
     def test_immich_private_packet(self):
         import base64
