@@ -10,6 +10,7 @@ type Result<T> = std::result::Result<T, String>;
 const HELP: &str = "backup-admin — workstation backup administration
 
   init [PROFILE.json]
+  profile escrow [PROFILE.json]
   check-profile [PROFILE.json]
   enroll [SERVICE] | enroll PROFILE.json [SERVICE]
   status [PROFILE.json [SERVICE_ID]]
@@ -27,7 +28,9 @@ const HELP: &str = "backup-admin — workstation backup administration
   verify-entry REPOSITORY PUBLIC_KEY < authorized_keys
   self-test [--test-vault VAULT_ID]
 
-Use init to create a public profile. check-profile verifies agents and relay.
+init saves a public profile locally and in 1Password after confirmation.
+profile escrow saves or verifies an existing profile without overwriting a document.
+check-profile verifies agents and relay.
 Omit SERVICE for active host sessions. Recovery offers a numbered selection.
 The default profile is ~/.config/backup-admin/profile.json.
 status and maintenance compare signed inventories without changing the baseline.
@@ -201,6 +204,7 @@ fn run(args: &[String]) -> Result<()> {
                 && matches!(
                     a.as_str(),
                     "init"
+                        | "profile"
                         | "check-profile"
                         | "evidence"
                         | "rotate-writer"
@@ -221,6 +225,7 @@ fn run(args: &[String]) -> Result<()> {
         [a, rest @ ..]
             if (a == "compact" && (rest == ["--rehearse"] || matches!(rest.len(), 2 | 3)))
                 || (a == "rotate-writer" && rest.len() <= 2)
+                || (a == "profile" && matches!(rest.len(), 1 | 2) && rest[0] == "escrow")
                 || (a == "evidence"
                     && matches!(rest.len(), 3 | 4)
                     && matches!(rest[0].as_str(), "export" | "import"))

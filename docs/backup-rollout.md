@@ -1,7 +1,18 @@
 # Moving production backups to per-instance Borg repositories
 
-**Release status** — operator pilot pending. The bare-metal host still uses
-its shared repository. This release adds signed removal approval, SSH writer
+**Supervised cutover.** Activating this host configuration stops shared
+backups. Automatic capture, monitoring, verification and pruning stay off
+until a follow-up change. Use the shared configuration at `607096a` for
+the final baseline and rollback. Merging the change does not switch the host.
+
+The [public trust block](../hosts/incus-lab/backup-trust.nix) pins the
+destination, provider keys, vault and receipt signer. The workstation wizard
+saves the full profile in the administrator vault. For an existing profile,
+run `backup-admin profile escrow` to create or verify that copy. It also identifies
+the maintenance item, administrator public key and Tailscale destination.
+Preserve independent recovery access to 1Password.
+
+This release adds signed removal approval, SSH writer
 rotation, portable audit evidence, guarded manual compaction and cutover
 checks. It keeps Borg 1.4.5. There is no shared-history import. Each instance
 has its own deduplication boundary and service ID, even when two instances
@@ -40,7 +51,9 @@ use the same deployment contract.
    matches live UUID and volumes to a completed journal and checks catalog
    presence. It does not restore data.
 2. Apply the [staged configuration](backup-instances.md#controlled-onboarding)
-   with signed enrollment, automatic scheduling and pruning off. Leave
+   with signed enrollment, automatic scheduling and pruning off. Open a fresh
+   admin session and run `nix run path:.#backup-admin -- check-profile` on
+   the workstation before starting enrollment. Leave
    incremental root rotation off. Start with one low-impact service.
    Run `sudo backup-guests onboard NAME --plan`, then repeat without
    `--plan`. Follow the two-terminal enrollment prompts. Confirm the first

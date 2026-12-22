@@ -1,10 +1,11 @@
 """Interactive public profile bootstrap. No private key export or automatic trust."""
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 
-from protocol import (Refused, decode, encode, endpoint, match, name, public, require,
+from protocol import (Refused, decode, endpoint, match, name, public, require,
                       run, validate_trust)
 
 
@@ -70,12 +71,50 @@ def check_relay(address, host):
             "Check the Tailscale destination, logical hostname and installed relay.")
 
 
+DOCUMENT = "backup-admin-profile.json"
+
+
+def profile_json(cfg):
+    # The in-memory workstation config also contains a derived signingKey.
+    profile = {key: cfg[key] for key in ("hostAddress", "storageKey", "maintenanceItem", "trust")}
+    return (json.dumps(profile, indent=2, sort_keys=True) + "\n").encode()
+
+
+def escrow_profile(cfg):
+    vault = cfg["trust"]["vault"]
+    payload = profile_json(cfg)
+
+    def find():
+        items = decode(run(["op", "item", "list", "--vault", vault, "--format=json"],
+                           limit=8388608))
+        matches = [item for item in items if item["title"] == DOCUMENT]
+        require(len(matches) <= 1, "Multiple profile items. Reconcile them in 1Password.")
+        if not matches:
+            return None
+        item = matches[0]
+        require(item["vault"]["id"] == vault and item["category"] == "DOCUMENT",
+                "Profile name is occupied by an unexpected item. Nothing overwritten.")
+        return match("[a-z0-9]{26}", item["id"])
+
+    item_id = find()
+    if item_id is None:
+        run(["op", "document", "create", "-", "--vault", vault, "--title", DOCUMENT,
+             "--file-name", DOCUMENT], data=payload)
+        item_id = find()
+        require(item_id, "Document not yet visible. Check 1Password before retrying.")
+    saved = run(["op", "document", "get", item_id, "--vault", vault])
+    require(decode(saved) == decode(payload),
+            "The 1Password document differs from this profile. Nothing overwritten.")
+    print(f"Verified {DOCUMENT} in vault {vault} by independent readback.")
+
+
 def save_profile(path, cfg):
+    require(not path.exists(), "Profile already exists. Choose a different path.")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Publish atomically, with no possibility of replacing another profile.
     import tempfile
     with tempfile.NamedTemporaryFile(dir=path.parent) as tmp:
-        tmp.write(encode(cfg) + b"\n")
+        tmp.write(profile_json(cfg))
         tmp.flush()
         os.fsync(tmp.fileno())
         try:
@@ -110,6 +149,8 @@ def setup(api, path, work):
     (storage_item, storage_key), (_, signer) = identities
     require(storage_key != signer, "Use different storage and signing keys.")
     api.approve("Checked both identities against your independently trusted records?")
+    api.select_keys(dict(trust=dict(vault=vault), storageKey=storage_key,
+                         maintenanceItem=storage_item, signingKey=signer), work)
     print("2/4  Configure the destination. The logical hostname stays stable across host loss.")
     logical = name(input("Logical Incus hostname > ").strip())
     address = match("[A-Za-z0-9][A-Za-z0-9.-]*", input("Tailscale destination > ").strip())
@@ -120,7 +161,6 @@ def setup(api, path, work):
                                 pin22=provider_pin(host,22,api.approve),
                                 pin23=provider_pin(host,23,api.approve)))
     cfg = dict(hostAddress=address, storageKey=storage_key, maintenanceItem=storage_item, trust=trust)
-    api.select_keys(dict(cfg, signingKey=signer), work)
     pins = work/"known_hosts"
     pins.write_text(api.known(trust,23))
     transport = api.ssh(work/"storageKey.pub",pins,23,agent=True)
@@ -134,9 +174,14 @@ def setup(api, path, work):
         check_relay(address, logical)
     else:
         print("Relay unchecked. Verify it after installing the trust configuration.")
-    api.approve(f"Save the public profile for {logical} at {path}?")
+    api.approve(f"Save the public profile for {logical} at {path} and in 1Password vault {vault} as {DOCUMENT}?")
     save_profile(path, cfg)
-    print("Saved public profile. No vault changes made.")
+    print("Saved local profile.", path)
+    try:
+        escrow_profile(cfg)
+    except (Exception, KeyboardInterrupt):
+        print("Local profile retained. Check the vault before retrying with backup-admin profile escrow [PROFILE.json].")
+        raise
     print("Use backup-admin check-profile after installing the relay.")
     if input("Is this a disposable test vault, and should I create, read and archive a synthetic item? [y/N] > ").strip().lower() in ("y","yes"):
         subprocess.run([os.environ["BACKUP_ADMIN_BINARY"],"self-test","--test-vault",vault],check=True)

@@ -57,8 +57,9 @@ unavailable vault leaves enrollment pending without blocking existing backups.
 
 ## Starting point and ownership
 
-The [bare-metal host](../hosts/incus-lab/default.nix) still selects shared
-credentials. The per-instance pilot generates an exact OpenSSH line, prompts
+The original bare-metal host selected shared credentials. See the
+[cutover checklist](backup-rollout.md) for the current release.
+The manual per-instance pilot generates an exact OpenSSH line, prompts
 for confirmation and exports recovery material in a private terminal.
 [Deployment](../packages/deploy-guest/src/main.rs) currently creates the
 service first, then starts enrollment and a backup only on a TTY.

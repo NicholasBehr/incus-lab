@@ -52,8 +52,27 @@ If the host relay is not installed yet, defer the relay check until after
 the host is configured. The optional synthetic vault write is for a disposable
 test vault only. Decline it on a production profile.
 
-The wizard saves a public profile at `~/.config/backup-admin/profile.json`
-without overwriting an existing file. Use `init PATH` for another profile.
+After confirmation the wizard saves a formatted public profile at
+`~/.config/backup-admin/profile.json` and creates a 1Password Document named
+`backup-admin-profile.json` in the selected vault. It downloads the document
+by ID and compares the parsed contents. It never replaces a local file or
+an existing document. Use `init PATH` for another local destination.
+
+For a profile created before automatic escrow, or if the vault step failed,
+check for a pending document in 1Password and run the following command.
+
+```sh
+nix run path:.#backup-admin -- profile escrow
+```
+
+Append the profile path for a non-default location. This creates a formatted
+document from the validated profile or verifies an identical existing one,
+even if the indentation differs. A duplicate title or conflicting profile
+requires manual review. The command leaves the local file unchanged.
+To recover, download the document to a trusted workstation, check its trust
+fields against the reviewed host configuration and run `check-profile PATH`
+when the replacement relay is installed.
+
 Preserve independent trust information for recovery. A supplied agent socket
 takes precedence over automatic desktop agent discovery on macOS and Linux.
 
