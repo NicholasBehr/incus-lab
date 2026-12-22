@@ -1,15 +1,18 @@
 # Per-instance Borg backups
 
-This is an opt-in pilot for Borg 1.4.5. The bare-metal configuration still uses
-the shared repository. Enabling this mode starts independent histories. Keep
+The bare-metal configuration stages the signed Borg 1.4.5 pilot with timers
+off. Follow the [cutover checklist](backup-rollout.md) before activation.
+Enabling this mode starts independent histories. Keep
 the old credentials and a matching recovery tool available separately. Finish
 or reconcile all pending captures before switching. Never send a pending
 capture to another repository.
 
 [Workstation diagnostics](backup-admin.md) can check the SSH identity,
 authorization file and recovery mechanics independently. The
-[signed enrollment guide](backup-signed-enrollment.md) describes the optional
-verified handshake. The steps below cover the manual pilot.
+[signed enrollment guide](backup-signed-enrollment.md) describes the required
+handshake. For existing production services go directly to
+[controlled onboarding](#controlled-onboarding). The next section covers
+the separate manual pilot.
 
 ## Credentials and enrollment
 

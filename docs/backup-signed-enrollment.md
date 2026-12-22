@@ -1,7 +1,7 @@
 # Signed enrollment pilot
 
-This is opt-in. The shared host and manual per-instance pilot stay unchanged
-until the operator configures signed enrollment. Use Borg 1.4.5 and a
+The [host configuration](../hosts/incus-lab/default.nix) selects signed
+enrollment with automatic scheduling paused. Use Borg 1.4.5 and a
 dedicated Storage Box account with the tested /home layout. Complete the
 [provider acceptance checks](backup-testing.md#hetzner-append-only-acceptance)
 before relying on this mode.
@@ -91,7 +91,8 @@ Use a reviewed checkout and the [workstation package](backup-admin.md).
 The native 1Password CLI must be authenticated to the selected vault.
 Use a test vault for acceptance before enabling the pilot. Keep the
 administrative recovery kit and both identity backups independently
-recoverable. No live production configuration is supplied here.
+recoverable. The [host trust block](../hosts/incus-lab/backup-trust.nix)
+contains only the public subset of the workstation profile.
 
 ## Run the ceremony
 

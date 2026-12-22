@@ -1,6 +1,6 @@
 # Service backups
 
-See [per-instance backups](backup-instances.md) for the opt-in pilot, its
+See [per-instance backups](backup-instances.md) for the signed pilot, its
 security gate, interactive enrollment, incremental verification and monthly
 maintenance. Use the [release checklist](backup-rollout.md) to rehearse the
 switch, check coverage and roll back. See [signed maintenance](backup-maintenance.md)
@@ -8,8 +8,8 @@ for holds, approvals, credential rotation and physical reclaim.
 The [original rollout plan](backup-implementation-plan.md)
 records the design. The [backup-admin and lifecycle plan](backup-admin-plan.md)
 describes the proposed workflow and production rollout. See also the
-[workstation diagnostics](backup-admin.md). The shared
-configuration below remains the host default.
+[workstation diagnostics](backup-admin.md). Activating this host release
+disables the old timers. The new timers remain off during supervised enrollment.
 
 `backup-guests` is a host-local Rust runner packaged by Nix. It backs up each
 eligible `prod` service's exclusive `/persist` filesystem volume and optional
@@ -18,10 +18,10 @@ roots, host state, `/data`, other external mounts, unattached volumes, and every
 non-production project. Agents use only the outer `test` project; the unattended
 runner uses the host's local Incus socket and ZFS tools.
 
-## Schedule
+## Previous shared schedule
 
-The [bare-metal configuration](../hosts/incus-lab/default.nix) enables backup
-timers. In the host timezone (`Europe/Zurich`), capture runs daily at 02:00
+On the shared release at `607096a`, in the host timezone
+(`Europe/Zurich`), capture runs daily at 02:00
 and full repository verification runs on Sunday at 03:00. The host enables
 weekly pruning on Sunday at 05:00 (`services.incusBackup.maintenance.enable`).
 Persistent timers catch up missed runs. When queued together, systemd orders
@@ -32,7 +32,7 @@ Pruning still checks for pending operations and performs its own full data
 check. Monitor failures and the age of each service's latest verified point. Use the
 [backup lab](backup-testing.md) for disposable Incus, ZFS and Borg tests.
 
-## Credential enrollment
+## Previous shared credential enrollment
 
 Systemd loads credential files at execution; secrets never enter the Nix store.
 On the host, `sudo enroll-service enroll borg` first asks whether the repository

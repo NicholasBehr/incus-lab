@@ -15,11 +15,20 @@
   services.serviceDeployment.sync = true;
   services.incusBackup = {
     enable = true;
-    maintenance.enable = true;
     package = pkgs.callPackage ../../packages/backup-guests/package.nix { };
-    repositoryFile = "/var/lib/incus-backup-credentials/repository";
-    passphraseFile = "/var/lib/incus-backup-credentials/passphrase";
-    sshKeyFile = "/var/lib/incus-backup-credentials/append-only-key";
-    knownHostsFile = "/var/lib/incus-backup-credentials/known-hosts";
+    perInstance = {
+      enable = true;
+      # Operator accepted the Hetzner isolation tests. Each writer must also
+      # pass signed enrollment against the pinned account before activation.
+      appendOnlyConfirmed = true;
+      enrollment.trust = import ./backup-trust.nix;
+      # Supervised cutover. Enable timers only after checking fleet coverage.
+      scheduling.enable = false;
+      workers = 2;
+    };
+    maintenance = {
+      verification.enable = true;
+      pruning.enable = false;
+    };
   };
 }
