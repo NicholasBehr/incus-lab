@@ -1,6 +1,13 @@
 # Data only: all persistent volumes use independent fast/ZFS filesystems.
 {
-  schema = 1;
+  schema = 2;
+  backup = {
+    mode = "scheduled";
+    windows = [ "night" ];
+    retention.daily = 7;
+    retention.weekly = 4;
+    retention.monthly = 3;
+  };
   instance_type = "container";
   profile = "default";
   root_size = "16GiB";

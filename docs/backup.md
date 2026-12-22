@@ -1,5 +1,16 @@
 # Service backups
 
+See [per-instance backups](backup-instances.md) for the opt-in pilot, its
+security gate, interactive enrollment, incremental verification and monthly
+maintenance. Use the [release checklist](backup-rollout.md) to rehearse the
+switch, check coverage and roll back. See [signed maintenance](backup-maintenance.md)
+for holds, approvals, credential rotation and physical reclaim.
+The [original rollout plan](backup-implementation-plan.md)
+records the design. The [backup-admin and lifecycle plan](backup-admin-plan.md)
+describes the proposed workflow and production rollout. See also the
+[workstation diagnostics](backup-admin.md). The shared
+configuration below remains the host default.
+
 `backup-guests` is a host-local Rust runner packaged by Nix. It backs up each
 eligible `prod` service's exclusive `/persist` filesystem volume and optional
 `/persist-data` filesystem volume, plus recovery metadata. It excludes instance
@@ -79,8 +90,9 @@ and requires separate credentials. `run [NAME]`, `history [NAME]`,
 Explicitly supplied repository credentials override the configured host append-only
 credentials for repository operations; `compact` always requires explicit credentials.
 
-`backup-guests run [NAME]` prints its plan, including volume mappings, pool
-resources, contract violations and pending captures, then asks one yes/no question.
+`backup-guests run [NAME]` shows a compact confirmation table with
+service state, volume mappings, contract violations and pending captures.
+Pool resources are included in the JSON plan.
 `--plan` prints read-only JSON without loading Borg credentials or capturing data;
 contract violations produce a failing exit status. `--yes` approves unattended
 execution. Noninteractive execution without either flag is refused. Discovery and
@@ -91,7 +103,9 @@ without unsafe caching. Invalid services remain untouched; independent valid
 services may complete, with a failing overall result.
 
 The credential-bearing `backup-guests-service@NAME.service` template calls
-`run NAME --yes` for targeted deployment backups. The scheduled unit calls
+`run NAME --yes` for targeted deployment backups. Per-instance rotations
+use a [separate capture unit](backup-instances.md#opt-in-root-rotation)
+with full readback by default. The shared scheduled unit calls
 `run --yes` for all production services. Interactive operators can invoke the
 binary directly without choosing a systemd unit or supplying backup credentials.
 
@@ -185,8 +199,12 @@ a successful data recovery point; a committed image without a data reference is
 safe to keep.
 
 `backup-guests history [NAME]` discovers production services and historical recovery points
-from Borg without requiring a surviving instance. It includes image-retention
-status, but does not run full data verification. See the interactive
+from Borg without requiring a surviving instance. The default table shows
+one row per point, newest first, with UTC time, service, type, short revision,
+image fingerprint prefix and check result. CT means container and VM means
+virtual machine. Use `history --latest` for one row per service identity or
+`history NAME --details` for full identifiers. Metadata checks do not read
+all volume contents. See the interactive
 [restore command](restore.md).
 
 `history` checks manifest structure and image-record identity, and reports missing

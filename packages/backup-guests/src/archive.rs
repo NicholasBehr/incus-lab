@@ -32,6 +32,8 @@ pub struct RecoveryMetadata {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Manifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<Box<crate::journal::BackupIdentity>>,
     pub schema_version: u32,
     pub host: String,
     pub project: String,
@@ -47,6 +49,14 @@ pub struct Manifest {
 
 impl Manifest {
     pub fn validate(&self, journal: &Journal, host: &str) -> Result<(), String> {
+        if self.binding.as_deref() != journal.binding.as_ref()
+            || self.binding.as_ref().is_some_and(|b| {
+                self.recovery_metadata.configuration_revision.as_ref() != Some(&b.revision)
+                    || self.recovery_metadata.root_image != b.image
+            })
+        {
+            return Err("manifest deployment or repository identity changed".into());
+        }
         if self.schema_version != 2
             || self.host != host
             || self.project != journal.project
@@ -160,7 +170,27 @@ impl RepositoryList {
     }
 }
 
+enum Verification {
+    Full,
+    Scheduled,
+    Rotation(String),
+}
+
+impl Verification {
+    fn accepts(&self, archive: &str) -> bool {
+        match self {
+            Self::Full => false,
+            Self::Scheduled => true,
+            Self::Rotation(expected) => expected == archive,
+        }
+    }
+}
+
 pub struct BorgClient {
+    pub(crate) expected_id: Option<String>,
+    verification: Verification,
+    protected: Option<String>,
+    retention: crate::policy::Retention,
     pub(crate) repository: String,
     pub(crate) environment: BTreeMap<String, String>,
     pub(crate) worker: Option<crate::worker::Worker>,
@@ -174,6 +204,28 @@ pub struct Retention {
     namespace: String,
     pub reports: Vec<String>,
     pub retained: Vec<Manifest>,
+}
+
+impl Retention {
+    /// Only persistence archives in this exact namespace can be removed by
+    /// dedicated retention. Image archives and checkpoints are never selected.
+    pub fn removals(&self) -> BTreeSet<String> {
+        let kept = self
+            .retained
+            .iter()
+            .map(|m| format!("{}{}", self.namespace, m.recovery_point))
+            .collect::<BTreeSet<_>>();
+        self.inventory
+            .1
+            .iter()
+            .filter(|(name, _)| {
+                name.starts_with(&self.namespace)
+                    && !name.contains(".checkpoint")
+                    && !kept.contains(*name)
+            })
+            .map(|(_, id)| id.clone())
+            .collect()
+    }
 }
 
 // Borg 1's prune list is carried in JSON log messages. Validate a decision for
@@ -274,16 +326,55 @@ impl BorgClient {
         }
         Ok(Self {
             repository: repository.into(),
+            expected_id: None,
+            verification: Verification::Full,
+            protected: None,
+            retention: crate::policy::Policy::legacy().retention,
             environment: BTreeMap::new(),
             worker: None,
             ssh_directory: None,
         })
     }
 
+    pub fn matches_policy(
+        &self,
+        b: &crate::journal::BackupIdentity,
+        retention: &crate::policy::Retention,
+        point: Option<&String>,
+    ) -> bool {
+        self.expected_id.as_ref() == Some(&b.repository_id)
+            && &self.retention == retention
+            && self.protected.as_ref() == point.filter(|s| !s.is_empty())
+    }
+    pub fn protect(mut self, point: Option<String>) -> Self {
+        self.protected = point.filter(|p| !p.is_empty());
+        self
+    }
+    pub fn incremental(mut self) -> Self {
+        self.verification = Verification::Scheduled;
+        self
+    }
+    pub fn rotation_baseline(mut self, archive: String) -> Self {
+        self.verification = Verification::Rotation(archive);
+        self
+    }
+    pub fn pinned(mut self, id: &str) -> Self {
+        self.expected_id = Some(id.into());
+        self
+    }
+    pub fn with_retention(mut self, policy: crate::policy::Retention) -> Self {
+        self.retention = policy;
+        self
+    }
     /// Multiplex only the configured OpenSSH transport, scoped to this client.
     /// Never share a socket with a different credential or a later invocation.
     pub fn reuse_ssh(mut self) -> Result<Self, String> {
-        if let Ok(ssh) = std::env::var("BORG_RSH") {
+        if let Some(ssh) = self
+            .environment
+            .get("BORG_RSH")
+            .cloned()
+            .or_else(|| std::env::var("BORG_RSH").ok())
+        {
             if option_env!("BORG_WORKER").is_some()
                 && self.repository.starts_with("ssh://")
                 && ssh
@@ -309,6 +400,15 @@ impl BorgClient {
 
     /// Synthetic tests can supply an isolated Borg base directory and passphrase.
     /// Production credentials should instead come from the systemd environment.
+    /// Pass credential paths only to the supervised restore frontend.
+    pub fn configure_recovery(&self, command: &mut std::process::Command) {
+        command
+            .envs(&self.environment)
+            .env("BORG_REPO", &self.repository);
+        if let Some(id) = &self.expected_id {
+            command.env("BORG_EXPECTED_REPOSITORY_ID", id);
+        }
+    }
     pub fn with_environment(mut self, name: &str, value: &str) -> Self {
         if self.worker.take().is_some() {
             self.environment.remove("BORG_RSH");
@@ -395,6 +495,36 @@ impl BorgClient {
         listed.validate()
     }
 
+    pub fn initialize_empty(&self) -> Result<(), String> {
+        self.run(
+            &["init", "--encryption=repokey-blake2", &self.repository],
+            None,
+        )?;
+        Ok(())
+    }
+
+    pub fn recovery_key(&self) -> Result<String, String> {
+        let helper = option_env!("BORG_RECOVERY_HELPER")
+            .ok_or("recovery export requires the packaged runner")?;
+        let output = self
+            .command(helper)
+            .args(["key", "export", &self.repository, "-"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err("cannot export encrypted repository key".into());
+        }
+        let data: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|_| "invalid key export")?;
+        let id = self.expected_id.as_ref().ok_or("missing repository pin")?;
+        let key = data["export"].as_str().ok_or("missing encrypted key")?;
+        if data["repository"]["id"] != *id
+            || key.lines().next() != Some(format!("BORG_KEY {id}").as_str())
+        {
+            return Err("recovery key does not match enrolled repository".into());
+        }
+        Ok(key.into())
+    }
     /// Check reachability and encryption before a service is stopped.
     pub fn preflight(&self) -> Result<(), String> {
         self.repository_archives().map(|_| ())
@@ -405,7 +535,35 @@ impl BorgClient {
         if option_env!("BORG_READ_HELPER").is_none() {
             self.preflight()?;
         }
+        let before = if self.expected_id.is_some() {
+            Some(self.repository_inventory(true)?)
+        } else {
+            None
+        };
+        // Invalidate the reuse hint before a scrub. A failure or interruption
+        // must not let the next scheduled backup trust the affected chunks.
+        let prior = if let Some((repo, _)) = &before {
+            Receipt::take(repo)?
+        } else {
+            None
+        };
         self.run(&["check", "--verify-data", &self.repository], None)?;
+        if let Some((repo, inventory)) = before {
+            if self.repository_inventory(true)? != (repo.clone(), inventory.clone()) {
+                return Err("inventory changed during full verification".into());
+            }
+            if let Some(mut receipt) = prior {
+                if receipt.repository == repo
+                    && inventory.get(&receipt.archive) == Some(&receipt.id)
+                {
+                    receipt.full_read = std::time::UNIX_EPOCH
+                        .elapsed()
+                        .map_err(|e| e.to_string())?
+                        .as_secs();
+                    receipt.save()?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -492,6 +650,40 @@ impl BorgClient {
                 return Err(format!("ambiguous retention series: {prefix}"));
             }
         }
+        // In dedicated repositories apply the approved preview by exact ID.
+        // This preserves lifecycle points independently of Borg's time tiers.
+        if self.expected_id.is_some() && !dry_run {
+            let plan = approved.ok_or("per-instance pruning requires an approved preview")?;
+            let keep = plan
+                .retained
+                .iter()
+                .map(|m| &m.recovery_point)
+                .collect::<BTreeSet<_>>();
+            let to_delete = manifests
+                .iter()
+                .filter(|(_, m)| !keep.contains(&m.recovery_point))
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>();
+            self.verify_data()?;
+            if !to_delete.is_empty() {
+                let mut args = vec!["delete", &self.repository];
+                args.extend(to_delete.iter().map(String::as_str));
+                self.guarded_mutation(&args,&serde_json::json!({"repository_id":inventory.0,"archives":inventory.1,"points":to_delete,"images":[]}))?;
+            }
+            let mut expected = inventory.clone();
+            for name in &to_delete {
+                expected.1.remove(name);
+            }
+            if self.repository_inventory(true)? != expected {
+                return Err("unexpected archive inventory after retention".into());
+            }
+            return Ok(Retention {
+                inventory,
+                namespace,
+                reports: vec![format!("Pruned {} recovery points", to_delete.len())],
+                retained: plan.retained.clone(),
+            });
+        }
         if !dry_run {
             self.verify_data()?;
         }
@@ -517,16 +709,10 @@ impl BorgClient {
                 .collect()
         };
         for (pattern, expected) in batches {
-            let mut args = vec![
-                "prune",
-                "--list",
-                "--log-json",
-                "--keep-daily=7",
-                "--keep-weekly=4",
-                "--keep-monthly=3",
-                "--glob-archives",
-                &pattern,
-            ];
+            let flags = self.retention.flags()?;
+            let mut args = vec!["prune", "--list", "--log-json"];
+            args.extend(flags.iter().map(String::as_str));
+            args.extend(["--glob-archives", &pattern]);
             if dry_run {
                 args.push("--dry-run");
             }
@@ -544,6 +730,31 @@ impl BorgClient {
                     eprintln!("{message}");
                 }
             }
+        }
+        if let Some(point) = &self.protected {
+            let (name, _) = manifests
+                .iter()
+                .find(|(_, m)| &m.recovery_point == point)
+                .ok_or("protected lifecycle archive missing")?;
+            retained.insert(name.clone());
+            reports.push(format!(
+                "Keep lifecycle backup {name} regardless of time tiers"
+            ));
+        }
+        if let Some(repo) = &self.expected_id {
+            if let Some(baseline) = Receipt::load(repo) {
+                if baseline.repository != *repo
+                    || inventory.1.get(&baseline.archive) != Some(&baseline.id)
+                {
+                    return Err("verification baseline changed. Investigate before pruning".into());
+                }
+                if manifests.contains_key(&baseline.archive) {
+                    retained.insert(baseline.archive);
+                }
+            }
+        }
+        if self.expected_id.is_some() && !manifests.is_empty() && retained.is_empty() {
+            return Err("retention would remove all recovery points".into());
         }
         for prefix in groups.keys() {
             reports.push(format!(
@@ -620,7 +831,99 @@ impl BorgClient {
     }
 }
 
+// A receipt is only a bounded reuse hint. Keep its original full-read time
+// across increments and publish it after the authenticated reader exits.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    repository: String,
+    archive: String,
+    id: String,
+    full_read: u64,
+}
+/// Local evidence for the last full baseline. Never a live repository check.
+pub fn verification_baseline(repo: &str, archive: &str) -> Option<(u64, String)> {
+    let r = Receipt::load(repo)?;
+    (r.repository == repo && r.archive == archive).then_some((r.full_read, r.id))
+}
+impl Receipt {
+    fn take(repo: &str) -> Result<Option<Self>, String> {
+        let receipt = Self::load(repo);
+        let dir = Path::new("/var/lib/incus-backup");
+        match fs::remove_file(dir.join(format!("verified-{repo}.json"))) {
+            Ok(()) => fs::File::open(dir)
+                .and_then(|d| d.sync_all())
+                .map_err(|e| e.to_string())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.to_string()),
+        }
+        Ok(receipt)
+    }
+    fn load(repo: &str) -> Option<Self> {
+        fs::read(format!("/var/lib/incus-backup/verified-{}.json", repo))
+            .ok()
+            .and_then(|data| serde_json::from_slice::<Receipt>(&data).ok())
+    }
+    fn usable(&self, repo: &str, inventory: &BTreeMap<String, String>, now: u64) -> bool {
+        self.repository == repo
+            && inventory.get(&self.archive) == Some(&self.id)
+            && now
+                .checked_sub(self.full_read)
+                .is_some_and(|age| age < 40 * 86400)
+    }
+    fn save(&self) -> Result<(), String> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let root = Path::new("/var/lib/incus-backup");
+        let path = root.join(format!("verified-{}.json", self.repository));
+        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        serde_json::to_writer(&mut file, self).map_err(|e| e.to_string())?;
+        file.sync_all()
+            .and_then(|_| fs::rename(&tmp, &path))
+            .and_then(|_| fs::File::open(root)?.sync_all())
+            .map_err(|e| e.to_string())
+    }
+}
 impl crate::reader::Reader<'_> {
+    fn verify_capture(
+        &mut self,
+        archive: &str,
+        manifest: &Manifest,
+        verification: &Verification,
+    ) -> Result<Receipt, String> {
+        let now = std::time::UNIX_EPOCH
+            .elapsed()
+            .map_err(|e| e.to_string())?
+            .as_secs();
+        let previous = Receipt::take(&self.id)?.filter(|r| {
+            verification.accepts(&r.archive)
+                && r.usable(&self.id, &self.archives, now)
+                && r.archive != archive
+        });
+        if !matches!(verification, Verification::Full) && previous.is_none() {
+            eprintln!("No recent verified baseline. Reading the full archive.");
+        }
+        let inspection = self.inspect_against(
+            archive,
+            "manifest.json",
+            true,
+            true,
+            previous.as_ref().map(|r| r.archive.as_str()),
+        )?;
+        Self::validate_inspection(inspection, manifest)?;
+        Ok(Receipt {
+            repository: self.id.clone(),
+            archive: archive.into(),
+            id: self.archives[archive].clone(),
+            full_read: previous.map_or(now, |r| r.full_read),
+        })
+    }
+
     pub(crate) fn check_archive(
         &mut self,
         archive: &str,
@@ -843,14 +1146,33 @@ impl BorgClient {
                 self.run(&arguments, Some(stage))
             })?;
         }
-        crate::timed("verifying persistence archive", || {
+        let receipt = crate::timed("verifying persistence archive", || {
             self.with_reader(false, |reader| {
                 if reader.image_identity(&manifest.recovery_metadata.image_archive)? != image {
                     return Err("root image changed during backup".into());
                 }
-                reader.check_archive(&archive, &manifest, true)
+                if self.expected_id.is_some() {
+                    reader
+                        .verify_capture(
+                            &archive,
+                            &manifest,
+                            if exists {
+                                &Verification::Full
+                            } else {
+                                &self.verification
+                            },
+                        )
+                        .map(Some)
+                } else {
+                    reader
+                        .check_archive(&archive, &manifest, true)
+                        .map(|_| None)
+                }
             })
         })?;
+        if let Some(receipt) = receipt {
+            receipt.save()?;
+        }
         verified.0.insert(image.name.clone(), image);
         let mut archived = journal.clone();
         archived.phase = Phase::Archived;
@@ -862,6 +1184,29 @@ impl BorgClient {
 #[cfg(test)]
 mod retention_tests {
     use super::*;
+    #[test]
+    fn rotation_cannot_use_an_unrelated_receipt() {
+        let mode = Verification::Rotation("expected".into());
+        assert!(mode.accepts("expected"));
+        assert!(!mode.accepts("other"));
+        assert!(!Verification::Full.accepts("expected"));
+    }
+    #[test]
+    fn receipt_requires_current_id_and_recent_full_read() {
+        let r = Receipt {
+            repository: "repo".into(),
+            archive: "a".into(),
+            id: "id".into(),
+            full_read: 100,
+        };
+        let inventory = BTreeMap::from([("a".into(), "id".into())]);
+        assert!(r.usable("repo", &inventory, 101));
+        assert!(!r.usable("repo", &inventory, 99));
+        assert!(!r.usable("repo", &inventory, 100 + 40 * 86400));
+        assert!(!r.usable("other", &inventory, 101));
+        assert!(!r.usable("repo", &BTreeMap::new(), 101));
+        assert!(!r.usable("repo", &BTreeMap::from([("a".into(), "other".into())]), 101));
+    }
     #[test]
     fn native_prune_decisions_are_complete_and_bound_to_archive_names() {
         let log = |messages: &[&str]| {

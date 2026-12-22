@@ -71,6 +71,7 @@
       cargo
       findutils
       gcc
+      git
       jq
       python3
       rustc

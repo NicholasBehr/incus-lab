@@ -116,7 +116,11 @@ def main():
 
     points = json.loads(command('history', 'hostlab-app', '--json'))
     assert points and all(p['manifest']['instance'] == 'hostlab-app' for p in points)
-    assert 'data not verified' in command('history', 'hostlab-app')
+    summary = command('history', 'hostlab-app')
+    assert 'data not verified' in summary and 'CAPTURED (UTC)' in summary
+    assert points[0]['archive'] not in summary
+    assert points[0]['archive'] in command('history', 'hostlab-app', '--details')
+    assert len(json.loads(command('history', 'hostlab-app', '--latest', '--json'))) == 1
     assert 'data verified' in command('history', 'hostlab-app', '--verify')
     with tempfile.TemporaryDirectory(prefix='cli-history-') as directory:
         manifest = copy.deepcopy(points[0]['manifest'])

@@ -45,7 +45,18 @@ impl Phase {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct BackupIdentity {
+    pub service_id: String,
+    pub repository_id: String,
+    pub revision: String,
+    pub image: String,
+}
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Journal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<BackupIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
     pub schema_version: u32,
     pub project: String,
     pub instance: String,
@@ -66,6 +77,21 @@ fn safe_name(value: &str) -> bool {
 
 impl Journal {
     pub fn validate(&self) -> Result<(), String> {
+        if self.window.as_ref().is_some_and(|w| {
+            self.binding.is_none() || !crate::policy::WINDOWS.contains(&w.as_str())
+        }) {
+            return Err("invalid scheduled capture".into());
+        }
+        if let Some(b) = &self.binding {
+            use crate::lifecycle::hex;
+            if !hex(&b.service_id, &[32])
+                || !hex(&b.repository_id, &[64])
+                || !hex(&b.revision, &[40, 64])
+                || !hex(&b.image, &[64])
+            {
+                return Err("invalid backup identity".into());
+            }
+        }
         if self.schema_version != 1 {
             return Err("unsupported journal schema".into());
         }
@@ -112,7 +138,9 @@ impl Journal {
     }
 
     fn same_intent(&self, other: &Self) -> bool {
-        self.schema_version == other.schema_version
+        self.binding == other.binding
+            && self.window == other.window
+            && self.schema_version == other.schema_version
             && self.project == other.project
             && self.instance == other.instance
             && self.instance_kind == other.instance_kind
@@ -126,7 +154,20 @@ impl Journal {
 pub struct JournalStore {
     root: PathBuf,
     _lock: File,
+    acquired: std::time::Instant,
     permitted_lifecycle: Option<String>,
+}
+
+impl Drop for JournalStore {
+    fn drop(&mut self) {
+        let held = self.acquired.elapsed();
+        if held.as_secs() > 0 {
+            eprintln!(
+                "backup-guests: backup and lifecycle lock held for {:.3}s",
+                held.as_secs_f64()
+            );
+        }
+    }
 }
 
 impl JournalStore {
@@ -185,7 +226,12 @@ impl JournalStore {
 Inspect the marker and reconcile the service before clearing it:\n"
         );
         message.push_str(&format!("  sudo cat {}\n", marker.display()));
-        if let Some((project, instance)) = target {
+        if record
+            .as_ref()
+            .is_some_and(|r| r["command"][0] == "maintenance")
+        {
+            message.push_str("Confirm the workstation session ended. Check provider activity and compare signed inventory evidence before releasing the exclusion.\n");
+        } else if let Some((project, instance)) = target {
             message.push_str(&format!(
                 "  sudo incus info {instance} --project {project}\n"
             ));
@@ -325,6 +371,7 @@ Inspect the marker and reconcile the service before clearing it:\n"
         Ok(Self {
             root: root.to_path_buf(),
             _lock: lock,
+            acquired: std::time::Instant::now(),
             permitted_lifecycle: None,
         })
     }
@@ -358,8 +405,13 @@ Inspect the marker and reconcile the service before clearing it:\n"
     }
 
     pub fn pending(&self) -> Result<Vec<Journal>, String> {
+        Self::inspect(&self.root)
+    }
+
+    /// Advisory read of atomically published records. Never authorizes a mutation.
+    pub fn inspect(root: &Path) -> Result<Vec<Journal>, String> {
         let mut journals = Vec::new();
-        for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {
+        for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             if entry.file_name() == ".lock" || entry.file_name() == ".lifecycle" {
                 continue;
@@ -431,6 +483,8 @@ mod tests {
 
     fn fixture() -> Journal {
         Journal {
+            binding: None,
+            window: None,
             schema_version: 1,
             project: "test".into(),
             instance: "app".into(),
@@ -511,6 +565,7 @@ mod tests {
         let journal = fixture();
         store.create(&journal).unwrap();
         assert!(JournalStore::open(&root).is_err());
+        assert_eq!(JournalStore::inspect(&root).unwrap(), vec![journal.clone()]);
         assert!(store.create(&journal).is_err());
         let mut next = journal.clone();
         next.phase = Phase::Quiescing;

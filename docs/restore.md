@@ -1,5 +1,13 @@
 # Recover a service
 
+**Signed per-instance pilot.** Follow the [blank-host recovery runbook](backup-host-recovery.md)
+for a lost host or revoked writer. To restore an explicitly selected bound
+repository, use `sudo backup-guests restore prod NAME ARCHIVE --service-id FULL_ID --plan`.
+Review the plan and repeat without `--plan` for interactive confirmation.
+This uses only that repository's restricted writer. Keep administrative
+credentials on the workstation. The generic picker below uses separate
+recovery credentials.
+
 Restore moved from `deploy-guest recover` to `backup-guests restore`.
 Use `deploy-guest` to import images, create services, rotate roots or remove
 live services. Restore reads the pinned service declaration using the same

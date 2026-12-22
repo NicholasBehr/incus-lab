@@ -1,0 +1,503 @@
+//! One read-only projection for deployment, operator and monitoring clients.
+use super::*;
+use serde_json::{json, Value};
+
+fn snapshot(root: &Path) -> Result<(Vec<Binding>, Vec<Journal>, Option<Value>)> {
+    let records = if Path::new(ROOT).try_exists().map_err(|e| e.to_string())? {
+        all()?
+    } else {
+        vec![]
+    };
+    if !root.try_exists().map_err(|e| e.to_string())? {
+        return Ok((records, vec![], None));
+    }
+    private(root, true)?;
+    let marker = match fs::read(root.join(".lifecycle")) {
+        Ok(bytes) => Some(serde_json::from_slice(&bytes).map_err(|e| e.to_string())?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    Ok((records, JournalStore::inspect(root)?, marker))
+}
+
+fn freshness(last: u64, due: Option<u64>, now: u64, grace: u64) -> &'static str {
+    match due {
+        _ if last > now => "clock_error",
+        Some(t) if last < t && now.saturating_sub(t) >= grace => "overdue",
+        Some(t) if last < t => "due",
+        _ => "current",
+    }
+}
+
+fn inspect(
+    b: &Binding,
+    i: &PlannedInstance,
+    journals: &[Journal],
+    cfg: &Settings,
+    now: u64,
+    remote: bool,
+    info: &mut Value,
+) -> Result<&'static str> {
+    if !i.violations.is_empty() {
+        return Err("service contract violation".into());
+    }
+    let (policy, version) = b.policy_and_version(i)?;
+    info["version"] = json!(version);
+    let id = b.identity(i)?;
+    let mut due = None;
+    let mut next = None;
+    let mut overdue_cutoff = None;
+    for window in &policy.windows {
+        let (start, end) = window_bounds(&cfg.windows[window], u128::from(now) * 1_000_000_000)?;
+        due = due.max(Some((start / 1_000_000_000) as u64));
+        // Grace for this window must never mask a missed earlier one.
+        let cutoff = now.saturating_sub(cfg.grace_seconds);
+        let eligible = if start / 1_000_000_000 <= u128::from(cutoff) {
+            start
+        } else {
+            let civil = Command::new("date")
+                .env("TZ", "Europe/Zurich")
+                .args(["--date", &format!("@{cutoff}"), "+%F"])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !civil.status.success() {
+                return Err("invalid grace period".into());
+            }
+            let date = String::from_utf8(civil.stdout).map_err(|e| e.to_string())?;
+            let clock = &cfg.windows[window];
+            let candidate = calendar_time(date.trim(), clock)?;
+            if candidate / 1_000_000_000 <= u128::from(cutoff) {
+                candidate
+            } else {
+                calendar_time(&format!("{} -1 day", date.trim()), clock)?
+            }
+        };
+        overdue_cutoff = overdue_cutoff.max(Some((eligible / 1_000_000_000) as u64));
+        next = Some(next.map_or(end, |t: u128| t.min(end)));
+    }
+    info["windows"] = json!(policy.windows);
+    info["retention"] = json!(policy.retention.flags()?.join(" ").replace("--keep-", ""));
+    info["next_window"] = json!(next.map(|t| (t / 1_000_000_000) as u64));
+    info["window_start"] = json!(due);
+    info["image"] = json!(id.image);
+    info["revision"] = json!(id.revision);
+    info["capacity"] = json!(if check_capacity(i).is_ok() {
+        "ok"
+    } else {
+        "low_or_unknown"
+    });
+    let pending = journals
+        .iter()
+        .find(|j| j.instance == i.name && !matches!(j.phase, Phase::Cleaned | Phase::Abandoned));
+    info["pending_since"] = json!(pending
+        .and_then(backup_time)
+        .map(|t| (t / 1_000_000_000) as u64));
+    info["pending_phase"] = json!(pending.map(|j| j.phase));
+    let pending = pending.is_some();
+    let Some(point) = latest_matching_point(journals, i, &id) else {
+        return Ok(if pending {
+            "pending"
+        } else if journals.iter().any(|j| {
+            j.phase == Phase::Cleaned && j.binding.as_ref().is_some_and(|v| v.service_id == b.id)
+        }) {
+            "changed"
+        } else {
+            "unbacked"
+        });
+    };
+    let t = backup_time(point).ok_or("missing capture timestamp")?;
+    let last = (t / 1_000_000_000) as u64;
+    info["last_capture"] = json!(last);
+    let archive = format!(
+        "{}--prod--{}--{}",
+        host_name()?,
+        i.name,
+        point.recovery_point
+    );
+    let baseline = backup_guests::archive::verification_baseline(&id.repository_id, &archive);
+    if let Some((full, _)) = &baseline {
+        info["full_read"] = json!(full);
+        info["verification"] = json!(
+            if now.checked_sub(*full).is_some_and(|age| age < 40 * 86400) {
+                "recent"
+            } else {
+                "expired"
+            }
+        );
+    }
+    info["rotation_verification"] = json!(if cfg.incremental_rotation
+        && b.signed()
+        && !pending
+        && info["verification"] == "recent"
+    {
+        "incremental candidate"
+    } else {
+        "full"
+    });
+    if pending {
+        return Ok("pending");
+    }
+    if remote {
+        info["catalog"] = json!("failed");
+        let client = b.client(cfg)?;
+        let (repo, inventory) = client.repository_inventory(false)?;
+        if repo != id.repository_id
+            || !baseline
+                .as_ref()
+                .is_some_and(|(_, hash)| inventory.get(&archive) == Some(hash))
+            || !inventory.contains_key(&format!("incus-image--sha256-{}", id.image))
+        {
+            return Err("missing or changed recovery pair".into());
+        }
+        info["catalog"] = json!("matched");
+    }
+    if overdue_cutoff.is_some_and(|t| last < t) {
+        return Ok("overdue");
+    }
+    Ok(freshness(last, due, now, cfg.grace_seconds))
+}
+
+pub fn status(only: Option<&str>, json_output: bool, details: bool, mode: &str) -> Result<()> {
+    let cfg = settings()?.ok_or(
+        "per-instance status requires enrollment mode. Use history --latest for shared backups",
+    )?;
+    if only.is_some_and(|s| !name_is_safe(s)) {
+        return Err("unsafe service name".into());
+    }
+    let remote = matches!(mode, "doctor" | "migration");
+    if remote {
+        load_environment()?;
+    }
+    let root = Path::new("/var/lib/incus-backup/journals");
+    let mut initial = snapshot(root)?;
+    let mut plan = run_plan(only)?;
+    if initial != snapshot(root)? {
+        initial = snapshot(root)?;
+        plan = run_plan(only)?;
+        if initial != snapshot(root)? {
+            return Err("backup state is changing. Retry status".into());
+        }
+    }
+    let (records, journals, marker) = &initial;
+    let blocked = marker.is_some();
+    let now = UNIX_EPOCH.elapsed().map_err(|e| e.to_string())?.as_secs();
+    let names: BTreeSet<_> = records
+        .iter()
+        .map(|b| &b.name)
+        .chain(plan.instances.iter().map(|i| &i.name))
+        .filter(|n| only.is_none_or(|s| s == n.as_str()))
+        .collect();
+    let mut rows = Vec::new();
+    for name in names {
+        let live = plan.instances.iter().find(|i| i.name == *name);
+        let b = records
+            .iter()
+            .find(|b| !b.retired && b.name == *name)
+            .or_else(|| {
+                records
+                    .iter()
+                    .find(|b| b.name == *name && b.uuid.starts_with("recovery:"))
+            });
+        let mut info = json!({"name":name,"service_id":b.map(|b|&b.id),"repository":b.map(Binding::path),
+            "operation_id":marker.as_ref().map(|m|&m["id"]).cloned().unwrap_or_else(||json!(b.map(|b|&b.id))),
+            "instance":live.map(|i|&i.status),"guest_setup":"unchecked","verification":"unknown","catalog":"unchecked",
+            "signed":b.is_some_and(|b|b.attested),"image":b.and_then(|b|b.reservation_revision.as_ref().map(|v|&v.1))});
+        let (phase, reason, next) = match (b, live) {
+            _ if blocked => (
+                "blocked",
+                "lifecycle lock or unresolved marker",
+                "backup-guests run --plan".into(),
+            ),
+            (Some(b), None) if b.reserved() => (
+                if b.repo.is_some() {
+                    "provision"
+                } else {
+                    "escrow"
+                },
+                "reserved deployment",
+                format!("deploy-guest resume prod {name}"),
+            ),
+            (Some(b), None) if b.retired => (
+                "restore",
+                "imported identity",
+                format!("backup-guests history {name} --details"),
+            ),
+            (Some(_), None) => (
+                "blocked",
+                "bound instance missing",
+                "inspect Incus and recovery inventory".into(),
+            ),
+            (None, None) => (
+                "retired",
+                "no live instance",
+                "backup-admin recover-host --plan PROFILE.json".into(),
+            ),
+            (None, Some(_)) => (
+                "enroll",
+                "no binding",
+                format!("backup-guests enroll {name}"),
+            ),
+            (Some(b), Some(_)) if b.reserved() || b.retired => (
+                "blocked",
+                "unbound instance",
+                "inspect lifecycle state".into(),
+            ),
+            (Some(b), Some(_)) if b.repo.is_none() => (
+                "escrow",
+                "pending enrollment",
+                format!("backup-guests enroll {name}"),
+            ),
+
+            (Some(b), Some(i)) => match inspect(b, i, journals, &cfg, now, remote, &mut info) {
+                Ok(state) => {
+                    info["protection"] = json!(state);
+                    match state {
+                        "current" | "due" if info["verification"] == "recent" => (
+                            "protected",
+                            "local capture completed",
+                            format!("backup-guests status {name} --details"),
+                        ),
+                        "clock_error" => (
+                            "blocked",
+                            "future capture timestamp",
+                            "check host clock".into(),
+                        ),
+                        "pending" => (
+                            "capture",
+                            "capture pending",
+                            format!("backup-guests run {name} --plan"),
+                        ),
+                        _ => (
+                            "capture",
+                            "fresh verified capture required",
+                            format!("backup-guests run {name}"),
+                        ),
+                    }
+                }
+                Err(_) => (
+                    "blocked",
+                    "check identity, policy and recovery pair",
+                    format!("backup-guests run {name} --plan"),
+                ),
+            },
+        };
+        if phase == "capture"
+            && info["last_capture"].is_number()
+            && info["verification"] != "recent"
+            && info["protection"] != "pending"
+        {
+            info["protection"] = json!("unverified");
+        }
+        if info["protection"].is_null() {
+            info["protection"] = json!(if phase == "escrow" && live.is_some() {
+                "enrolling"
+            } else {
+                phase
+            });
+        }
+        if details
+            && live.is_some_and(|i| i.status == "Running" && i.violations.is_empty())
+            && !blocked
+        {
+            let ok = Command::new("timeout")
+                .args([
+                    "--kill-after=2s",
+                    "10s",
+                    "incus",
+                    "--force-local",
+                    "--project",
+                    PROJECT,
+                    "exec",
+                    name,
+                    "--",
+                    "/run/current-system/sw/bin/enroll-service",
+                    "status",
+                ])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|v| v.success());
+            info["guest_setup"] = json!(if ok { "ready" } else { "unconfirmed" });
+        }
+        info["phase"] = json!(phase);
+        info["reason"] = json!(reason);
+        info["reason_code"] = if info["catalog"] == "failed" {
+            json!("catalog_failed")
+        } else if info["capacity"] == "low_or_unknown" {
+            json!("capacity")
+        } else if phase == "capture"
+            && info["last_capture"].is_number()
+            && info["verification"] != "recent"
+        {
+            json!("baseline_required")
+        } else {
+            info["protection"].clone()
+        };
+        info["retryable"] = json!(!matches!(phase, "blocked" | "retired"));
+        info["next"] = json!(next);
+        info["healthy"] = json!(
+            phase == "retired"
+                || (phase == "protected"
+                    && info["capacity"] == "ok"
+                    && (!remote || info["catalog"] == "matched")
+                    && (mode != "migration" || info["signed"] == true))
+        );
+        rows.push(info);
+    }
+    if initial != snapshot(root)? {
+        return Err("backup state changed during inspection. Retry".into());
+    }
+    let orphaned = journals
+        .iter()
+        .filter(|j| {
+            only.is_none_or(|n| n == j.instance)
+                && !matches!(j.phase, Phase::Cleaned | Phase::Abandoned)
+                && !plan.instances.iter().any(|i| i.name == j.instance)
+        })
+        .count();
+    let healthy = orphaned == 0
+        && !blocked
+        && rows.iter().all(|r| r["healthy"] == true)
+        && rows.iter().any(|r| r["phase"] != "retired");
+    if json_output {
+        println!(
+            "{}",
+            json!({"schema":1,"services":rows,"healthy":healthy,"orphaned_captures":orphaned,"scheduling":cfg.scheduling,"checked_at":now,"grace_seconds":cfg.grace_seconds})
+        );
+    } else {
+        let width = rows
+            .iter()
+            .filter_map(|r| r["name"].as_str())
+            .map(str::len)
+            .max()
+            .unwrap_or(0)
+            .max(12);
+        println!(
+            "{:width$}  {:9}  {:9}  {:12}  {:19}  {:10}  WINDOWS",
+            "SERVICE", "VERSION", "INSTANCE", "PROTECTION", "LAST CAPTURE (UTC)", "BASELINE"
+        );
+        for r in &rows {
+            let text = |key: &str| r[key].as_str().unwrap_or("-");
+            let time = |key: &str| {
+                r[key]
+                    .as_u64()
+                    .map(lifecycle::restore::capture_time)
+                    .unwrap_or_else(|| "-".into())
+            };
+            let windows = r["windows"]
+                .as_array()
+                .map(|v| {
+                    if v.is_empty() {
+                        "manual".into()
+                    } else {
+                        v.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    }
+                })
+                .unwrap_or_else(|| "-".into());
+            println!(
+                "{:width$}  {:9}  {:9}  {:12}  {:19}  {:10}  {}",
+                text("name"),
+                text("version"),
+                text("instance"),
+                text("protection"),
+                time("last_capture").trim_end_matches(" UTC"),
+                text("verification"),
+                windows
+            );
+            if details || remote || only.is_some() {
+                println!(
+                    "  Repository {}   Catalog {}   Capacity {}
+  Full baseline {}   Next window {}   Retention {}",
+                    text("repository"),
+                    text("catalog"),
+                    text("capacity"),
+                    time("full_read"),
+                    time("next_window"),
+                    text("retention")
+                );
+            }
+            if details {
+                println!(
+                    "  Guest setup {}   Service ID {}   Signed {}",
+                    text("guest_setup"),
+                    text("service_id"),
+                    r["signed"]
+                );
+                if let Some(mode) = r["rotation_verification"].as_str() {
+                    println!("  Pre-rotation volume verification   {mode}");
+                }
+                if r["guest_setup"] == "unconfirmed" {
+                    println!("  Check enroll-service status inside the guest.");
+                }
+            }
+            if r["pending_phase"].is_string() {
+                println!(
+                    "  Pending {} since {}",
+                    text("pending_phase"),
+                    time("pending_since")
+                );
+            }
+            if r["healthy"] != true {
+                println!(
+                    "  {}   Next   {}",
+                    if mode == "migration" && r["phase"] == "protected" && r["signed"] != true {
+                        "Signed enrollment required"
+                    } else if r["capacity"] == "low_or_unknown" {
+                        "Check pool capacity"
+                    } else {
+                        text("reason")
+                    },
+                    text("next")
+                );
+            }
+        }
+        if orphaned > 0 {
+            println!("Unresolved captures without a live service: {orphaned}. Inspect backup-guests run --plan.");
+        }
+        if !cfg.scheduling {
+            println!("Scheduled capture timers are disabled.")
+        }
+        if !remote {
+            println!("Local evidence only. Use backup-guests doctor for remote archive and image checks.")
+        }
+    }
+    if mode == "deployment-status" {
+        return Ok(());
+    }
+    if rows.is_empty() && only.is_some() {
+        return Err("unknown service".into());
+    }
+    let failed = if mode == "status" {
+        blocked
+            || orphaned > 0
+            || rows.iter().any(|r| {
+                matches!(
+                    r["phase"].as_str(),
+                    Some("enroll" | "blocked" | "restore" | "provision" | "escrow")
+                )
+            })
+    } else {
+        !healthy
+    };
+    if failed {
+        return Err("protection requires attention".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn freshness_respects_grace_manual_and_clock() {
+        assert_eq!(freshness(1, Some(10), 14, 5), "due");
+        assert_eq!(freshness(1, Some(10), 15, 5), "overdue");
+        assert_eq!(freshness(10, Some(10), 15, 5), "current");
+        assert_eq!(freshness(1, None, 100, 5), "current");
+        assert_eq!(freshness(101, None, 100, 5), "clock_error");
+    }
+}

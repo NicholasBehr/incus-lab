@@ -70,6 +70,8 @@ fn main() -> Result<(), String> {
     };
     let state = backend.instance("prod", &args[1])?;
     let intent = Journal {
+        binding: None,
+        window: None,
         schema_version: 1,
         project: "prod".into(),
         instance: args[1].clone(),

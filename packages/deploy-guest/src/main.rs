@@ -286,7 +286,12 @@ fn prepare_import(
     })
 }
 
-fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Result<()> {
+fn preflight_create(
+    config: &Config,
+    project: &str,
+    name: &str,
+    fingerprint: &str,
+) -> Result<(Spec, String, String)> {
     let (spec, kind, revision) = timed(
         &format!("reading local image definition for {project}/{name}"),
         || image_spec(config, project, fingerprint),
@@ -314,6 +319,10 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
     for (role, volume) in &spec.volumes {
         storage::absent(project, &volume.pool, &format!("{name}-{role}"))?;
     }
+    Ok((spec, kind, revision))
+}
+fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Result<()> {
+    let (spec, kind, revision) = preflight_create(config, project, name, fingerprint)?;
     for (role, volume) in &spec.volumes {
         execute(incus(project).args([
             "storage",
@@ -331,7 +340,8 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
     timed(
         &format!("initializing Incus root for {project}/{name}"),
         || {
-            execute(incus(project).args([
+            let mut init = incus(project);
+            init.args([
                 "init",
                 fingerprint,
                 name,
@@ -341,10 +351,6 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
                 "root,pool=fast",
                 "-d",
                 &format!("root,size={}", spec.root_size),
-                "-c",
-                "security.privileged=false",
-                "-c",
-                &format!("security.nesting={}", spec.nesting),
                 "-c",
                 "security.guestapi=true",
                 "-c",
@@ -357,12 +363,24 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
                 &format!("user.service.project={project}"),
                 "-c",
                 &format!("user.service.kind={kind}"),
-            ]))
+            ]);
+            if spec.instance_type == "container" {
+                init.args([
+                    "-c",
+                    "security.privileged=false",
+                    "-c",
+                    &format!("security.nesting={}", spec.nesting),
+                ]);
+            } else {
+                init.arg("--vm");
+            }
+            execute(&mut init)
         },
     )?;
     spec.attach_render_device(project, name)?;
     for (role, volume) in &spec.volumes {
-        execute(incus(project).args([
+        let mut disk = incus(project);
+        disk.args([
             "config",
             "device",
             "add",
@@ -372,7 +390,11 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
             &format!("pool={}", volume.pool),
             &format!("source={name}-{role}"),
             &format!("path=/{role}"),
-        ]))?;
+        ]);
+        if spec.instance_type == "virtual-machine" {
+            disk.arg("io.bus=virtiofs");
+        }
+        execute(&mut disk)?;
     }
     instance(project, name, &spec)?;
     timed(&format!("starting {project}/{name}"), || {
@@ -427,6 +449,52 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
     println!("Created {project}/{name} from image {fingerprint} (revision {revision}); enroll credentials with enroll-service in its console.");
     Ok(())
 }
+#[derive(Debug)]
+struct PendingSetup;
+impl std::fmt::Display for PendingSetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("operator action pending")
+    }
+}
+impl std::error::Error for PendingSetup {}
+
+fn finish(name: &str, rotated: bool) -> Result<()> {
+    println!(
+        "Requesting a verified recovery point for {name}. A running service will briefly stop."
+    );
+    let mut command = cmd("backup-guests");
+    if rotated {
+        command.args(["post-rotation-capture", name]);
+    } else {
+        command.args(["run", name, "--yes", "--wait"]);
+    }
+    execute(&mut command)
+        .map_err(|e|format!("Deployment exists but its new recovery point is unconfirmed. Inspect backup-guests status {name}, then deploy-guest resume prod {name}. {e}"))?;
+    let current = query("prod", &format!("instances/{name}"))?;
+    if current["status"] == "Running" {
+        let source = BackupSource::read(&current)?;
+        let (spec, _, _) = image_spec(&config()?, "prod", &source.image)?;
+        healthy("prod", name, &spec)?;
+        let ready = incus("prod")
+            .args([
+                "exec",
+                name,
+                "--",
+                "/run/current-system/sw/bin/enroll-service",
+                "status",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?
+            .success();
+        if !ready {
+            println!("Recovery point verified. Guest setup unconfirmed. Check enroll-service status inside {name}. After setup run deploy-guest resume prod {name}.");
+            return Err(PendingSetup.into());
+        }
+    }
+    println!("Recovery point verified for {name}.");
+    Ok(())
+}
 fn run(mut args: Vec<String>) -> Result<()> {
     require(
         unsafe { libc::geteuid() } == 0,
@@ -463,6 +531,47 @@ fn run(mut args: Vec<String>) -> Result<()> {
     } else {
         None
     };
+    if !locked && args.first().is_some_and(|a| a == "cancel") {
+        require(
+            args.get(1).is_some_and(|p| p == "prod")
+                && args.get(2).is_some_and(|n| name(n))
+                && (args.len() == 3 || (args.len() == 4 && args[3] == "--plan")),
+            "expected cancel prod NAME [--plan]",
+        )?;
+        return execute(
+            cmd("backup-guests")
+                .arg("cancel")
+                .args(&args[2..])
+                .stdin(Stdio::inherit()),
+        );
+    }
+    if !locked && args.first().is_some_and(|a| a == "status") {
+        require(
+            args.get(1).is_some_and(|p| p == "prod"),
+            "expected status prod [NAME] [--json | --details]",
+        )?;
+        let json = args.last().is_some_and(|a| a == "--json");
+        let details = args.last().is_some_and(|a| a == "--details");
+        if json || details {
+            args.pop();
+        }
+        require(
+            args.len() == 2 || (args.len() == 3 && name(&args[2])),
+            "expected status prod [NAME] [--json | --details]",
+        )?;
+        return execute(
+            cmd("backup-guests")
+                .arg(if json { "deployment-status" } else { "status" })
+                .args(&args[2..])
+                .args(details.then_some("--details")),
+        );
+    }
+    let preview = !locked
+        && args.first().is_some_and(|a| a == "create")
+        && args.last().is_some_and(|a| a == "--plan");
+    if preview {
+        args.pop();
+    }
     let yes_option = args
         .last()
         .filter(|s| matches!(s.as_str(), "--yes-resources" | "--yes-data-loss"))
@@ -488,6 +597,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
     require(
         match action.as_str() {
             "import" => args.len() == 3 || (args.len() == 4 && name(&args[3])),
+            "resume" => !locked && project == "prod" && args.len() == 3,
             "remove" => args.len() == 3,
             "create" | "rotate" => args.len() == 4,
             _ => false,
@@ -509,10 +619,73 @@ fn run(mut args: Vec<String>) -> Result<()> {
     let project = &args[1];
     let config = config()?;
     if !locked {
+        let scoped =
+            project == "prod" && Path::new("/etc/backup-guests-instances.json").try_exists()?;
+        let name = &args[2];
+        if action == "resume" {
+            require(scoped, "resume requires per-instance backups")?;
+            let state = json_output(cmd("backup-guests").args(["deployment-status", name]))?;
+            require(
+                state["schema"] == 1 && state["services"][0]["name"] == *name,
+                "no matching deployment",
+            )?;
+            let row = &state["services"][0];
+            if let Some(image) = row["image"]
+                .as_str()
+                .filter(|_| matches!(row["phase"].as_str(), Some("escrow" | "provision")))
+            {
+                return run(vec![
+                    "create".into(),
+                    project.clone(),
+                    name.clone(),
+                    image.into(),
+                ]);
+            }
+            require(matches!(row["phase"].as_str(),Some("protected"|"capture")), "deployment cannot resume automatically. Inspect deploy-guest status prod NAME --json")?;
+            return finish(name, false);
+        }
+        if action == "create" && (preview || scoped) {
+            let (spec, kind, rev) = preflight_create(&config, project, name, &args[3])?;
+            println!("Service  {project}/{name} ({kind}, {})\nRevision {rev}\nImage    {}\nRoot     {}  CPU {}  RAM {}",spec.instance_type,args[3],spec.root_size,spec.cpu,spec.memory);
+            for (role, v) in &spec.volumes {
+                println!("/{role}  {} {}", v.pool, v.size);
+            }
+            if scoped {
+                let policy = spec
+                    .backup
+                    .unwrap_or_else(backup_guests::policy::Policy::legacy);
+                println!(
+                    "Backup   {} {}  {}",
+                    policy.mode,
+                    policy.windows.join(", "),
+                    policy.retention.flags()?.join(" ").replace("--keep-", "")
+                );
+                println!("Repository  borg/{name}-<12 hex> (assigned on reservation)\nRequires workstation escrow before provisioning. Guest setup starts after bootstrap. The first backup briefly stops the guest.");
+                if !preview {
+                    let status = cmd("backup-guests")
+                        .args(["reserve", name, &args[3]])
+                        .stdin(Stdio::inherit())
+                        .status()?;
+                    if status.code() == Some(3) {
+                        return Err(PendingSetup.into());
+                    }
+                    require(
+                        status.success(),
+                        "reservation failed. No service provisioned",
+                    )?;
+                }
+            }
+            if preview {
+                return Ok(());
+            }
+        }
         let mut lock = cmd("backup-guests");
         lock.arg("with-lock");
         if matches!(action.as_str(), "import" | "create" | "rotate") {
             lock.arg("--wait");
+        }
+        if action == "create" && scoped {
+            lock.args(["--provision", name, &args[3]]);
         }
         // Keep verified files private and alive until the synchronous worker exits.
         let import_temp = (action == "import").then(Temp::new).transpose()?;
@@ -559,7 +732,11 @@ fn run(mut args: Vec<String>) -> Result<()> {
             lock.arg("--prepared-import")
                 .arg(serde_json::to_string(&prepared)?);
         }
-        return execute(lock.args(args));
+        execute(lock.args(&args))?;
+        if scoped && matches!(action.as_str(), "create" | "rotate") {
+            return finish(name, action == "rotate");
+        }
+        return Ok(());
     }
     require_supervisor()?;
     match action.as_str() {
@@ -590,12 +767,79 @@ const HELP: &str = "deploy-guest manages live Incus services and root images.
 
   sync prod
   import PROJECT RUN_ID [SERVICE]
-  create PROJECT NAME IMAGE
+  create PROJECT NAME IMAGE [--plan] [--json]
+  status prod [NAME] [--json | --details]
+  cancel prod NAME [--plan]
+  resume prod NAME [--json]
   rotate PROJECT NAME IMAGE [--yes-resources]
   remove PROJECT NAME [--yes-data-loss]
 
 Remove retires the service and preserves off-host history.
 Use backup-guests restore PROJECT [NAME [POINT]] to recover a service.";
+
+// Automation must never inherit an interactive prompt. Only emit the
+// allowlisted status fields, never guest output or enrollment transcripts.
+fn machine(args: &[String]) -> Result<(i32, Value)> {
+    require(unsafe { libc::geteuid() } == 0, "run as root")?;
+    let valid = matches!(args,[a,p,n] if a=="resume" && p=="prod" && name(n))
+        || matches!(args,[a,p,n,img] if a=="create" && p=="prod" && name(n) && image_alias(img))
+        || matches!(args,[a,p,n,img,flag] if a=="create" && p=="prod" && name(n) && image_alias(img) && flag=="--plan");
+    if !valid {
+        return Ok((
+            2,
+            json!({"schema":1,"phase":"usage","reason_code":"invalid_arguments","retryable":false,"next":"deploy-guest --help"}),
+        ));
+    }
+    let service = &args[2];
+    require(
+        Path::new("/etc/backup-guests-instances.json").try_exists()?,
+        "per-instance deployment required",
+    )?;
+    if args.len() == 5 {
+        let config = config()?;
+        let image = resolve_image("prod", &args[3])?;
+        let (spec, kind, revision) = preflight_create(&config, "prod", service, &image)?;
+        let policy = spec
+            .backup
+            .clone()
+            .unwrap_or_else(backup_guests::policy::Policy::legacy);
+        return Ok((
+            0,
+            json!({"schema":1,"phase":"plan","operation_id":null,"reason_code":"preview",
+            "retryable":true,"name":service,"kind":kind,"image":image,"revision":revision,
+            "type":spec.instance_type,"volumes":spec.volumes,"root_size":spec.root_size,"memory":spec.memory,
+            "cpu":spec.cpu,"policy":policy,"next":format!("deploy-guest create prod {service} {image}")}),
+        ));
+    }
+    let result = Command::new(std::env::current_exe()?)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()?;
+    let state = json_output(cmd("backup-guests").args(["deployment-status", service]))?;
+    let mut row = state["services"][0].clone();
+    if row.is_null() {
+        return Err("no deployment record created".into());
+    }
+    let mut code = result.code().unwrap_or(1);
+    if row["phase"] == "blocked" {
+        code = 4;
+    }
+    if code == 3 && row["phase"] == "protected" {
+        row["phase"] = json!("guest_setup");
+        row["reason"] = json!("backup verified, guest credentials unconfirmed");
+        row["next"] = json!(format!(
+            "run enroll-service status inside {service}, then deploy-guest resume prod {service}"
+        ));
+    }
+    row["schema"] = json!(1);
+    row["reason_code"] = if code == 1 {
+        json!("command_failed")
+    } else {
+        row["phase"].clone()
+    };
+    Ok((code, row))
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -603,16 +847,31 @@ fn main() {
         println!("{HELP}");
         return;
     }
+    if args.last().is_some_and(|v| v == "--json")
+        && args
+            .first()
+            .is_some_and(|v| matches!(v.as_str(), "create" | "resume"))
+    {
+        let (code,result)=machine(&args[..args.len()-1]).unwrap_or_else(|e|{
+            eprintln!("deploy-guest: {e}");
+            (1,json!({"schema":1,"phase":"error","operation_id":null,"reason_code":"command_failed","retryable":false,"next":"inspect deployment state"}))
+        });
+        println!("{result}");
+        std::process::exit(code);
+    }
     let result = match args.first().map(String::as_str) {
         Some("recover") => {
             Err("recovery moved to backup-guests restore PROJECT [NAME [POINT]]".into())
         }
-        Some("sync" | "import" | "create" | "rotate" | "remove" | "--locked") => run(args),
+        Some(
+            "sync" | "import" | "create" | "rotate" | "remove" | "resume" | "status" | "cancel"
+            | "--locked",
+        ) => run(args),
         _ => Err(HELP.into()),
     };
     if let Err(e) = result {
         eprintln!("deploy-guest: {e}");
-        std::process::exit(1);
+        std::process::exit(if e.is::<PendingSetup>() { 3 } else { 1 });
     }
 }
 

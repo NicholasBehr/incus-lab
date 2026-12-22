@@ -7,6 +7,8 @@ pub struct Scope {
     pub wait: bool,
     pub verify: bool,
     pub json: bool,
+    pub details: bool,
+    pub latest: bool,
 }
 
 pub fn scope(action: &str, args: &[String]) -> Result<Scope, String> {
@@ -17,15 +19,19 @@ pub fn scope(action: &str, args: &[String]) -> Result<Scope, String> {
         wait: false,
         verify: false,
         json: false,
+        details: false,
+        latest: false,
     };
     let mut positional = Vec::new();
     for arg in args {
         let flag = match (action, arg.as_str()) {
             ("run" | "prune", "--plan") => Some(&mut result.plan),
             ("run" | "prune", "--yes") => Some(&mut result.yes),
-            ("run" | "prune", "--wait") => Some(&mut result.wait),
+            ("run" | "prune" | "verify", "--wait") => Some(&mut result.wait),
             ("history", "--verify") => Some(&mut result.verify),
-            ("history", "--json") => Some(&mut result.json),
+            ("history" | "status", "--details") => Some(&mut result.details),
+            ("history", "--latest") => Some(&mut result.latest),
+            ("history" | "status", "--json") => Some(&mut result.json),
             _ if arg.starts_with('-') => return Err(format!("unsupported {action} option: {arg}")),
             _ => None,
         };
@@ -52,8 +58,17 @@ pub fn scope(action: &str, args: &[String]) -> Result<Scope, String> {
     if result.plan && result.yes {
         return Err("--plan and --yes are mutually exclusive".into());
     }
-    if result.wait && !result.yes {
+    if result.wait && !result.yes && action != "verify" {
         return Err("--wait requires --yes".into());
+    }
+    if result.json && result.details {
+        return Err("--details and --json are mutually exclusive".into());
+    }
+    if result.latest && result.verify {
+        return Err(
+            "--latest cannot limit verification. Use history NAME --verify to check all its points"
+                .into(),
+        );
     }
     Ok(result)
 }
@@ -66,6 +81,20 @@ mod tests {
             action,
             &args.iter().map(|s| (*s).into()).collect::<Vec<_>>(),
         )
+    }
+    #[test]
+    fn full_check_can_be_scoped_without_mutation_flags() {
+        let scope = parse("verify", &["app", "--wait"]).unwrap();
+        assert!(scope.wait);
+        assert_eq!(scope.name.as_deref(), Some("app"));
+        for invalid in [
+            ["app", "--yes"],
+            ["app", "other"],
+            ["app", "--plan"],
+            ["--wait", "--wait"],
+        ] {
+            assert!(parse("verify", &invalid).is_err());
+        }
     }
     #[test]
     fn scopes_and_approval_are_explicit_and_fail_closed() {
@@ -90,6 +119,9 @@ mod tests {
             assert!(parse(action, &["--verify"]).is_err());
         }
         assert!(parse("history", &["--json", "--verify"]).unwrap().verify);
+        assert!(parse("history", &["--latest", "--details"]).is_ok());
+        assert!(parse("history", &["--json", "--details"]).is_err());
+        assert!(parse("history", &["--verify", "--latest"]).is_err());
         assert!(parse("history", &["--yes"]).is_err());
         assert!(parse("run", &["app", "--yes", "--wait"]).unwrap().wait);
         assert!(parse("run", &["app", "--wait"]).is_err());

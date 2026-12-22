@@ -13,7 +13,58 @@ from borg.helpers import remove_surrogates
 from borg_manifest import lookup
 
 
-def inspect_archive(archive, filename, layout, verify):
+class Incremental:
+    """Reuse authenticated chunk sizes only while the previous point still exists."""
+    def __init__(self, repository, key, manifest, baseline):
+        previous = Archive(repository, key, manifest, baseline)
+        self.reusable = {}
+        for item in previous.iter_items():
+            if item.path.startswith("volumes/"):
+                for chunk in item.get("chunks", ()):
+                    # Bound extra memory. Overflow chunks take the full read path.
+                    if len(self.reusable) < 2_000_000:
+                        self.reusable[chunk.id] = chunk.size
+        # Ask for the live repository index under the same lock. A cached
+        # client index cannot establish that the remote still has a chunk.
+        marker = None
+        while page := repository.list(limit=8192, marker=marker):
+            for ident in page:
+                if ident in self.reusable:
+                    self.reusable[ident] = -abs(self.reusable[ident])
+            if marker == page[-1]:
+                raise CommandError("Borg repository index did not advance")
+            marker = page[-1]
+        self.read = self.reused = 0
+        self.required = []
+
+    def check(self, archive, item):
+        if "chunks_healthy" in item:
+            raise CommandError("File contains damaged chunks")
+        if "chunks" not in item:
+            return
+        size = 0
+        for chunk in item.chunks:
+            size += chunk.size
+            if chunk.size > 0 and self.reusable.get(chunk.id) == -chunk.size:
+                self.reused += chunk.size
+            else:
+                self.required.append(chunk)
+                if len(self.required) == 64:
+                    self.flush(archive)
+        if "size" in item and item.size != size:
+            raise CommandError("File size and chunk sizes differ")
+
+    def flush(self, archive):
+        required, self.required = self.required, []
+        if required:
+            stream = archive.pipeline.fetch_many([chunk.id for chunk in required])
+            for chunk, data in zip(required, stream, strict=True):
+                if len(data) != chunk.size:
+                    raise CommandError("Chunk size mismatch")
+                self.read += len(data)
+
+
+def inspect_archive(archive, filename, layout, verify, incremental=None):
     if filename not in ("manifest.json", "image.json", "restore"):
         raise CommandError("Invalid metadata request")
     wanted = ("manifest.json", "config/instance.json") if filename == "restore" else (filename,)
@@ -22,7 +73,7 @@ def inspect_archive(archive, filename, layout, verify):
     def selected(item):
         return layout or verify or item.path in wanted
 
-    for item in archive.iter_items(selected, preload=verify):
+    for item in archive.iter_items(selected, preload=verify and incremental is None):
         if layout:
             # Stream the layout instead of buffering an entire filesystem in Python.
             print(json.dumps(dict(path=remove_surrogates(item.path),
@@ -36,13 +87,20 @@ def inspect_archive(archive, filename, layout, verify):
                 if hint is not None and [chunk.id for chunk in item.chunks] != [hint]:
                     raise CommandError("Manifest reference disagrees with archived file")
             # Use Borg's own extraction, including damaged-chunk and size checks.
-            if not verify:
+            if not verify or incremental is not None:
                 archive.repository.preload([chunk.id for chunk in item.chunks])
             with io.TextIOWrapper(io.BytesIO()) as output, redirect_stdout(output):
                 archive.extract_item(item, stdout=True)
                 metadata[item.path] = output.buffer.getvalue().decode("utf-8")
+        elif incremental is not None and item.path.startswith("volumes/"):
+            incremental.check(archive, item)
         elif verify:
+            if incremental is not None:
+                archive.repository.preload([chunk.id for chunk in item.get("chunks", ())])
             archive.extract_item(item, dry_run=True)
+    if incremental is not None:
+        incremental.flush(archive)
+        print(f"Volume verification read {incremental.read:,} bytes, reused {incremental.reused:,} bytes from prior verification", file=sys.stderr)
     if len(metadata) != len(wanted):
         raise CommandError("Missing archive metadata file")
     return json.dumps([metadata[path] for path in wanted]) if filename == "restore" else metadata[filename]
@@ -158,10 +216,15 @@ def read(self, args, repository, manifest, key):
             except Exception as error:
                 raise CommandError(f"Cannot read metadata batch: {error}") from error
             continue
-        name, filename, layout, verify = request
+        name, filename, layout, verify, *base = request
         try:
             archive = Archive(batch if batch.data else repository, key, manifest, name)
-            metadata = inspect_archive(archive, filename, layout, verify)
+            incremental = None
+            if base and base[0] is not None:
+                if not verify or not layout or filename != "manifest.json":
+                    raise CommandError("Invalid incremental verification request")
+                incremental = Incremental(repository, key, manifest, base[0])
+            metadata = inspect_archive(archive, filename, layout, verify, incremental)
         except Exception as error:
             # A failed read may leave prefetched chunks outstanding. Abort the
             # session and identify the archive without printing the SSH URL.

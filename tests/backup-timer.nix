@@ -29,6 +29,52 @@ let
       }
     ];
   };
+  pilot = nixpkgs.lib.nixosSystem {
+    system = "x86_64-linux";
+    modules = [
+      ../modules/nixos/backup-guests.nix
+      {
+        users.users.admin.isNormalUser = true;
+        services.incusBackup = {
+          enable = true;
+          package = runner;
+          perInstance = {
+            enable = true;
+            appendOnlyConfirmed = true;
+            enrollment.trust = {
+              storage = "demo@storage.invalid";
+              signer = "ssh-ed25519 " + nixpkgs.lib.concatStrings (nixpkgs.lib.replicate 68 "B");
+              pin22 = "ssh-ed25519 " + nixpkgs.lib.concatStrings (nixpkgs.lib.replicate 68 "C");
+              pin23 = "ssh-ed25519 " + nixpkgs.lib.concatStrings (nixpkgs.lib.replicate 68 "D");
+              vault = "abcdefghijklmnopqrstuvwxyz";
+            };
+          };
+          maintenance.enable = true;
+        };
+      }
+    ];
+  };
+  staged = pilot.extendModules {
+    modules = [ { services.incusBackup.perInstance.scheduling.enable = false; } ];
+  };
+  verificationOnly = pilot.extendModules {
+    modules = [
+      {
+        services.incusBackup = {
+          perInstance.incrementalRotation = true;
+          perInstance.monitoring = {
+            failureUnit = "notify.service";
+            heartbeatUnit = "heartbeat.service";
+          };
+        };
+      }
+    ];
+  };
+  pruning = pilot.extendModules {
+    modules = [ { services.incusBackup.maintenance.pruning.enable = true; } ];
+  };
+  windows = pruning.config.systemd.timers;
+  dispatch = pilot.config.systemd.services."backup-guests-window@";
   disabled = nixpkgs.lib.nixosSystem {
     system = "x86_64-linux";
     modules = [ ../modules/nixos/backup-guests.nix ];
@@ -41,6 +87,52 @@ let
   verifyService = configured.config.systemd.services.backup-guests-verify;
   verifyTimer = configured.config.systemd.timers.backup-guests-verify;
 in
+assert !(configured.config.systemd.services ? "backup-guests-rotation@");
+assert
+  pilot.config.systemd.services."backup-guests-rotation@".serviceConfig.ExecStart
+  == "${runner}/bin/backup-guests rotation-capture %i";
+assert
+  !(builtins.fromJSON pilot.config.environment.etc."backup-guests-instances.json".text)
+  .incremental_rotation;
+assert
+  (builtins.fromJSON verificationOnly.config.environment.etc."backup-guests-instances.json".text)
+  .incremental_rotation;
+assert !(configured.config.users.users ? backup-enroll);
+assert !(pilot.config.users.users ? backup-enroll);
+assert !pilot.config.services.openssh.enable;
+assert builtins.any (p: p.name == "backup-enroll-relay") pilot.config.environment.systemPackages;
+assert !(staged.config.systemd.timers ? "backup-guests-window@night");
+assert !(staged.config.systemd.timers ? backup-guests-monitor-health);
+assert !(staged.config.systemd.timers ? backup-guests-maintain);
+assert !(staged.config.systemd.timers ? backup-guests-verify);
+assert verificationOnly.config.systemd.timers ? backup-guests-verify;
+assert !(verificationOnly.config.systemd.timers ? backup-guests-maintain);
+assert
+  verificationOnly.config.systemd.services.backup-guests-monitor-health.unitConfig.OnSuccess
+  == "heartbeat.service";
+assert
+  verificationOnly.config.systemd.services."backup-guests-window@".onFailure == [ "notify.service" ];
+assert windows ? backup-guests-monitor-doctor;
+assert !(windows ? backup-guests);
+assert !(windows ? backup-guests-verify);
+assert windows.backup-guests-maintain.timerConfig.OnCalendar == "*-*-01 05:00:00 Europe/Zurich";
+assert builtins.all
+  (
+    name:
+    windows."backup-guests-window@${name}".timerConfig.Persistent
+    && windows."backup-guests-window@${name}".timerConfig.RandomizedDelaySec == "60min"
+  )
+  [
+    "night"
+    "morning"
+    "afternoon"
+    "evening"
+  ];
+assert
+  windows."backup-guests-window@afternoon".timerConfig.OnCalendar == "*-*-* 15:15:00 Europe/Zurich";
+assert dispatch.serviceConfig.ExecStart == "${runner}/bin/backup-guests dispatch %i";
+assert dispatch.serviceConfig.LoadCredential == [ ];
+assert !(dispatch.environment ? BORG_PASSCOMMAND);
 assert service.serviceConfig.ExecStart == "${runner}/bin/backup-guests run --yes --wait";
 assert builtins.elem "borg-passphrase:/var/lib/incus-backup-credentials/passphrase"
   service.serviceConfig.LoadCredential;

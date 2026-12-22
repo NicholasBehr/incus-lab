@@ -105,6 +105,15 @@ the shared Rust package, not service-specific host shell scripts. Rotation
 prints storage changes and capacity, then asks for approval in the same command. Every owned volume belongs
 to the same pre-upgrade snapshot/recovery set and off-host backup.
 
+Schema 2 requires a `backup` declaration. Declare `mode = "scheduled"` with
+distinct `windows` drawn from `night`, `morning`, `afternoon` and `evening`,
+or `mode = "manual"` with an empty list. Set a nonempty Borg retention policy
+using `last`, `within`, `daily`, `weekly`, `monthly` or `yearly`. Manual mode
+preserves mandatory lifecycle backups. All instances at one pinned revision
+share the policy. The [per-instance pilot](backup-instances.md) uses it for
+scheduling and retention. Install the schema 2 host tools before deploying
+the new declarations.
+
 Enable `services.serviceDeployment` on the host with repository, checkout and
 unprivileged fetch account. Every CLI mutation runs synchronously through the
 existing backup lock. Production rotation first runs and verifies a fresh targeted
