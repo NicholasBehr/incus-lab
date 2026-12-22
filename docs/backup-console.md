@@ -69,6 +69,14 @@ spellings for existing operators. New procedures use the commands above.
    job finishes, repeat `backup enroll NAME` to confirm the recovery pair.
    Reuse the original reservation and local intent after a failed enrollment.
    Stop on identity drift. Preserve any installed writer for inspection.
+5. For fresh enrollment, approval includes signing the first inventory.
+   Authenticate again if sudo prompts. The workstation requires exactly one
+   recovery point and its one root image, with no previous audit or adopted
+   history. It approves no removals and records no drill or repository scrub.
+   It saves the signed chain to 1Password after host exclusion ends. Keep the
+   printed digest independently. If disconnected or adopting history, check
+   `backup inventory NAME` and use `backup audit NAME` for a missing baseline.
+   An existing signed chain is never automatically replaced.
 
 For a new instance, use the [deployment console](deploy-console.md). Review
 `deploy create NAME IMAGE --plan` and apply by omitting the flag. Resume with
@@ -95,6 +103,13 @@ backup doctor paperless
 backup prune paperless --plan
 ```
 
+Each `backup run NAME` captures fresh data unless a pending upload must
+finish first. With incremental verification enabled, a signed instance can
+reuse verified chunks from its matching journal and receipt. Missing evidence
+falls back to a full read. Use `backup run NAME --full` for a full read of
+the new point or `backup verify NAME` for the whole retained repository.
+A `legacy` version identifies a checked image without a declared release.
+
 Run and verify follow by default. Closing the terminal ends observation.
 Job IDs and results last for the current boot. The recovery journal survives
 reboot. Use `backup cancel JOB` to stop verification or prevent further fresh
@@ -109,7 +124,28 @@ Prune uses the host's interactive preview and signed removal policy.
 - `backup inventory` and `backup inventory --details` independently inspect
   escrow and repository metadata. Use a full service ID when a name has
   multiple histories. `backup audit NAME` records holds, approved removals
-  and recovery evidence. Keep the resulting digest independently.
+  and recovery evidence. Review prompts precede the host lifecycle lock.
+  The workstation checks access, transaction and archive IDs again under
+  exclusion. Inventory integrity and compaction holds are separate. Unknown
+  capacity or a missing drill blocks reclaim without invalidating a backup.
+  Keep the resulting digest independently.
+- With matching host and workstation versions, enter `host` to accept a
+  repository check only if the reported date is trusted. The command offers
+  this only for the exact current catalog. Enter `df` for available GiB only
+  when the reported filesystem reflects the storage account quota. Otherwise
+  supply a whole number from the provider or leave capacity unknown.
+  A restore drill requires separate evidence. Use `0` to clear a mistaken date.
+- After a signed console review, revocation or compaction, the workstation
+  creates and reads back a versioned 1Password Document with signed records
+  and writer receipts. Profiles, recovery fields and evidence Documents use
+  indented JSON. Signatures and digests cover canonical data, so display
+  formatting is independent of verification. Save a signed baseline with
+  `backup evidence export ID --vault`. Use the same command to retry an
+  uncertain write after checking the Document in 1Password. A missing pinned
+  copy requires investigation. Keep an independent directory export if the
+  vault is unavailable. On a fresh workstation use
+  `backup evidence import ID --vault` and enter the separately saved latest
+  audit digest. Import requires an absent service state directory.
 - `backup rotate-writer NAME` replaces the exact old rule under exclusion,
   checks both ports deny the previous identity and verifies the new writer.
   Renew the audit. After retirement use `backup revoke-writer NAME` to remove the

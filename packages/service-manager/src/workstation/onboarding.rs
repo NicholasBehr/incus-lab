@@ -208,9 +208,7 @@ fn public_profile(cfg: &Value) -> Result<Vec<u8>> {
         .ok_or("invalid profile")?
         .remove("signingKey");
     fields(&v, "trust hostAddress storageKey maintenanceItem")?;
-    let mut bytes = serde_json::to_vec_pretty(&v)?;
-    bytes.push(b'\n');
-    Ok(bytes)
+    vault_json(&v)
 }
 
 fn profile_document(vault: &str, rows: &Value) -> Result<Option<String>> {

@@ -169,7 +169,7 @@ pub fn session(
     service: &str,
     work: &Path,
     console: Option<&mut console::Console>,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let trust = &cfg["trust"];
     let req = receive(reader)?;
     validate_request(&req, trust, service)?;
@@ -198,6 +198,9 @@ pub fn session(
     let adopting = !req["existing"].is_null();
     if adopting {
         println!("Adopting existing history with a fresh, full service backup.");
+    }
+    if managed && !adopting {
+        println!("Also sign and escrow the first verified recovery pair after backup. No removals will be authorized.");
     }
     approve(&format!(
         "Enroll {service} from {} and escrow its recovery material in 1Password?",
@@ -334,7 +337,7 @@ pub fn session(
             " Check activation on the host."
         }
     );
-    Ok(())
+    Ok((managed && !adopting).then(|| service_id.to_owned()))
 }
 #[cfg(test)]
 mod tests {

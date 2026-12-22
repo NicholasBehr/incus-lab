@@ -30,10 +30,14 @@ def digest(path):
 
 def main():
     assert Path("/etc/incus-backup-synthetic-host-lab").is_file(), "disposable host only"
-    package, rootfs, metadata, definition = map(Path, sys.argv[1:])
+    catalog_only = sys.argv[1] == "--catalog-only"
+    if catalog_only:
+        package, definition = map(Path, sys.argv[2:])
+    else:
+        package, rootfs, metadata, definition = map(Path, sys.argv[1:])
     kind = definition.parent.name
     roles = ["persist"] + (["persist-data"] if "persist-data" in definition.read_text() else [])
-    project = os.environ.get("SERVICE_DEPLOY_TEST_PROJECT", "test")
+    project = "prod" if catalog_only else os.environ.get("SERVICE_DEPLOY_TEST_PROJECT", "test")
     assert project in ("prod", "test")
     config = Path("/etc/deploy-guest.json")
     journal = Path("/var/lib/incus-backup/journals/.lifecycle")
@@ -47,7 +51,18 @@ def main():
     os.environ["PATH"] = ":".join([str(fake), *tools, "/run/current-system/sw/bin", "/bin"])
     executable = package / "bin/.deploy-guest-wrapped"
     template = Path("/run/systemd/system/backup-guests-service@.service")
-    if project == "prod":
+    if catalog_only:
+        # Two small, unbootable images exercise real Incus catalog updates.
+        rootfs, metadata = work / "rootfs.tar.xz", work / "old.tar.xz"
+        for path, name, contents in [
+            (metadata, "./metadata.yaml", b"architecture: x86_64\ncreation_date: 1\n"),
+            (rootfs, "./fixture", work.name.encode()),
+        ]:
+            with tarfile.open(path, "w:xz") as tar:
+                member = tarfile.TarInfo(name)
+                member.size = len(contents)
+                tar.addfile(member, io.BytesIO(contents))
+    elif project == "prod":
         assert not template.exists()
         unit = run("systemctl", "cat", "backup-guests.service")
         assert "BORG_REPO=ssh://borg@10.78.0.3/./repo" in unit, "synthetic Borg only"
@@ -173,7 +188,7 @@ else:
         images_before = {v["fingerprint"] for v in json.loads(incus("image", "list", "--format", "json"))}
         run(executable, "import", project, "2", good=False)
         assert images_before == {v["fingerprint"] for v in json.loads(incus("image", "list", "--format", "json"))}
-        assert not journal.exists(), "failed import preparation must occur before taking the lifecycle lock"
+        assert not journal.exists(), "failed import preparation must leave no marker"
         if project == "prod":
             # This fixture is confined to the synthetic host lab. Exercise
             # discovery and selection among unrelated CI artifacts.
@@ -184,8 +199,53 @@ else:
             data["artifacts"]["artifacts"].append({"name": "ci-timings-plan-1", "expired": False})
             data["artifacts"]["total_count"] = 2
             (work / "responses.json").write_text(json.dumps(data))
+            if catalog_only:
+                alias = f"{kind}-latest"
+                endpoint = f"/1.0/images/aliases/{alias}?project=prod"
+                locked("incus", "--force-local", "--project", "prod", "image", "import",
+                       metadata, rootfs, "--alias", alias, "user.service.version=0.9.0",
+                       f"user.service.kind={kind}", "user.service.repository=synthetic/fixture")
+                old = json.loads(incus("query", endpoint))["target"]
+                assert old not in images_before
+                # A real outstanding marker must block sync before even contacting GH.
+                run("backup-guests", "with-lock", "--", executable, "invalid", good=False)
+                marker = journal.read_bytes()
+                responses = work / "responses.json"
+                responses.rename(work / "hidden")
+                blocked = run(executable, "sync", "prod", good=False)
+                assert json.loads(marker)["id"] in blocked and journal.read_bytes() == marker, blocked
+                (work / "hidden").rename(responses)
+                resolve()
+                # Fail only the alias update after a successful import. Retry
+                # must repair it without manual lifecycle reconciliation.
+                real = shutil.which("incus")
+                shim = fake / "incus"
+                shim.write_text(f'''#!{sys.executable}
+import os, sys
+if "query" in sys.argv and "PUT" in sys.argv:
+    sys.exit("synthetic alias failure")
+os.execv({real!r}, sys.argv)
+''')
+                shim.chmod(0o755)
+                failure = run(executable, "sync", "prod", good=False)
+                assert "synthetic alias failure" in failure and "sync stopped" in failure, failure
+                shim.unlink()
+                assert not journal.exists() and json.loads(incus("query", endpoint))["target"] == old
+                rows = json.loads(incus("image", "list", "--format=json"))
+                [partial] = [i for i in rows if i["fingerprint"] not in images_before | {old}]
+                assert "user.service.artifact-1" not in partial["properties"]
             result = run(executable, "sync", "prod")
             assert not run(executable, "sync", "prod").strip()
+            if catalog_only:
+                target = json.loads(incus("query", endpoint))["target"]
+                assert target == partial["fingerprint"] and not journal.exists(), result
+                assert incus("image", "get-property", target, "user.service.artifact-1").strip() == "verified"
+                for image in [old, target]:
+                    locked("incus", "--force-local", "--project", project, "image", "delete", image)
+                run("userdel", account)
+                shutil.rmtree(work)
+                print("PASS: sync preflight, failed publication isolation, alias repair and idempotent retry")
+                return
         else:
             result = run(executable, "import", project, "1")
         alias = result.strip().splitlines()[-1]
@@ -282,7 +342,7 @@ else:
             locked("incus", "--force-local", "--project", project, *args)
     finally:
         config.unlink()
-        if project == "prod":
+        if project == "prod" and not catalog_only:
             template.unlink()
             run("/run/current-system/sw/bin/systemctl", "daemon-reload")
         # Failed fixtures intentionally remain available for inspection.

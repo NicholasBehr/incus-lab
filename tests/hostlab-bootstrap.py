@@ -95,14 +95,39 @@ p.mkdir(exist_ok=True)
 if sys.argv[1:] == ["read", "op://"+"v"*26+"/"+"m"*26+"/public key"]:
     print((Path.home()/"storage.pub").read_text().strip())
     sys.exit()
-assert sys.argv[1]=="item" and sys.argv[sys.argv.index("--vault")+1]=="v"*26
+assert sys.argv[sys.argv.index("--vault")+1]=="v"*26
+docs=Path.home()/"documents"
+docs.mkdir(exist_ok=True)
+if sys.argv[1]=="document":
+    if sys.argv[2]=="create":
+        title=sys.argv[sys.argv.index("--title")+1]
+        assert sys.argv[3]=="-" and title==sys.argv[sys.argv.index("--file-name")+1]
+        raw=sys.stdin.read()
+        assert raw.startswith('{\\n  "') and raw.endswith('\\n')
+        body=json.loads(raw)
+        ident="d"+f"{len(list(docs.iterdir())):025d}"
+        with (docs/ident).open("x") as f:
+            json.dump(dict(id=ident,title=title,category="DOCUMENT",vault=dict(id="v"*26),body=body),f)
+        if (Path.home()/"lose-document-reply").exists():
+            sys.exit(1)
+    else:
+        assert sys.argv[2]=="get"
+        print(json.dumps(json.loads((docs/sys.argv[3]).read_text())["body"]))
+    sys.exit()
+assert sys.argv[1]=="item"
 if sys.argv[2]=="list":
-    print(json.dumps([json.loads(f.read_text()) for f in p.iterdir()]))
+    rows=[json.loads(f.read_text()) for f in p.iterdir()]
+    for path in docs.iterdir():
+        doc=json.loads(path.read_text())
+        del doc["body"]
+        rows.append(doc)
+    print(json.dumps(rows))
 elif sys.argv[2]=="get":
     print((p/sys.argv[3]).read_text())
 else:
     assert sys.argv[2]=="create"
     d=json.load(sys.stdin)
+    assert d["fields"][0]["value"].startswith('{\\n  "')
     d.update(id=f"{len(list(p.iterdir())):026d}",vault=dict(id="v"*26))
     (p/d["id"]).write_text(json.dumps(d))
     print(json.dumps(d))

@@ -112,14 +112,17 @@ fn next(row: &Value) -> &'static str {
         _ => "inspect",
     }
 }
+fn cell<'a>(row: &'a Value, key: &str) -> &'a str {
+    match row[key].as_str() {
+        Some(v) => v,
+        None if key == "current" && row.get("version").is_some_and(Value::is_null) => "legacy",
+        None => "-",
+    }
+}
 fn table(rows: &[Value], cols: &[&str]) {
     let mut data = vec![cols.iter().map(|k| k.to_uppercase()).collect::<Vec<_>>()];
     for r in rows {
-        data.push(
-            cols.iter()
-                .map(|&k| r[k].as_str().unwrap_or("-").to_owned())
-                .collect(),
-        )
+        data.push(cols.iter().map(|&k| cell(r, k).to_owned()).collect())
     }
     let widths: Vec<_> = (0..cols.len())
         .map(|i| data.iter().map(|r| r[i].chars().count()).max().unwrap())
@@ -555,6 +558,15 @@ pub fn receive_admin(n: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_known_unversioned_roots_are_legacy() {
+        let mut row = json!({"name":"app","version":null});
+        enrich(&mut row, &json!([]), &[]).unwrap();
+        assert_eq!(cell(&row, "current"), "legacy");
+        assert!(row["current"].is_null() && row["upgrade"].is_null());
+        assert_eq!(cell(&row, "available"), "-");
+        assert_eq!(cell(&json!({"name":"app"}), "current"), "-");
+    }
     #[test]
     fn provenance_and_partial_inventory() {
         let image = |v: &str, ch: &str| json!({"properties":{"user.service.kind":"app","user.service.repository":"lab/app","user.service.artifact-12":"verified","user.service.version":v,"user.service.revision":"b".repeat(40)},"fingerprint":ch.repeat(64),"cached":false,"auto_update":false,"expires_at":"0001-01-01T00:00:00Z"});

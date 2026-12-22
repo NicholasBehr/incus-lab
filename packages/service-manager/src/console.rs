@@ -189,7 +189,55 @@ pub fn run(
     sid: Option<&str>,
     exchange: impl FnOnce(&mut Console, &mut BufReader<ChildStdout>, &mut ChildStdin) -> Result<()>,
 ) -> Result<()> {
-    let mut console = Console::open(cfg, args)?;
+    drive(
+        Console::open(cfg, args)?,
+        cfg,
+        work,
+        service,
+        args,
+        sid,
+        exchange,
+    )
+}
+
+/// Keep the sudo session, but do not request lifecycle exclusion until review
+/// is complete. An older host that starts an exchange immediately is rejected.
+pub(crate) fn audit<T>(
+    cfg: &Value,
+    work: &Path,
+    service: &str,
+    sid: &str,
+    prepare: impl FnOnce(i64, &str) -> Result<T>,
+    exchange: impl FnOnce(&mut Console, &mut BufReader<ChildStdout>, &mut ChildStdin, T) -> Result<()>,
+) -> Result<()> {
+    let args = ["maintenance", "audit", sid];
+    let mut console = Console::open(cfg, &args)?;
+    let event = console.marker(true)?.ok_or("Missing audit preview")?;
+    let [mode, id, time, catalog] = event.as_slice() else {
+        return Err("Expected a review before exclusion. Check the host version.".into());
+    };
+    require(mode == "review" && id == sid, "Unexpected audit preview")?;
+    let reviewed = prepare(time.parse()?, catalog)?;
+    console
+        .child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"proceed\n")?;
+    drive(console, cfg, work, service, &args, Some(sid), |c, r, w| {
+        exchange(c, r, w, reviewed)
+    })
+}
+
+fn drive(
+    mut console: Console,
+    cfg: &Value,
+    work: &Path,
+    service: &str,
+    args: &[&str],
+    sid: Option<&str>,
+    exchange: impl FnOnce(&mut Console, &mut BufReader<ChildStdout>, &mut ChildStdin) -> Result<()>,
+) -> Result<()> {
     let mut exchange = Some(exchange);
     let mut edited = false;
     while let Some(event) = console.marker(true)? {
@@ -391,13 +439,21 @@ fn deploy(cfg: &Value, args: &[&str]) -> Result<()> {
     if image.is_some() {
         api::select_keys(cfg, work)?
     }
+    let mut fresh = None;
     let result = run(cfg, work, n, &host, None, |console, r, w| {
         if image.is_none() {
             api::select_keys(cfg, work)?
         }
-        api::session(r, w, cfg, n, work, Some(console))
+        fresh = api::session(r, w, cfg, n, work, Some(console))?;
+        Ok(())
     });
-    if result.as_ref().is_err_and(|e| e.is::<SetupPending>()) {
+    let pending = result.as_ref().is_err_and(|e| e.is::<SetupPending>());
+    if result.is_ok() || pending {
+        if let Some(sid) = fresh {
+            maintenance::initial(cfg, work, &sid)?;
+        }
+    }
+    if pending {
         scratch.close()?;
         if approve(&format!("Open credential setup for {n} now?")).is_err() {
             eprintln!(
@@ -456,9 +512,21 @@ pub fn main(argv: &[String]) -> Result<()> {
     let work = dir.path();
     api::select_keys(&cfg, work)?;
     match args {
-        ["enroll", n] => run(&cfg, work, n, &["onboard", n], None, |c, r, w| {
-            api::session(r, w, &cfg, n, work, Some(c))
-        }),
+        ["enroll", n] => {
+            let mut fresh = None;
+            run(&cfg, work, n, &["onboard", n], None, |c, r, w| {
+                fresh = api::session(r, w, &cfg, n, work, Some(c))?;
+                Ok(())
+            })?;
+            if let Some(sid) = fresh {
+                maintenance::initial(&cfg, work, &sid)?;
+            } else {
+                println!(
+                    "Existing enrollment. Use backup inventory {n} to check its signed baseline."
+                );
+            }
+            Ok(())
+        }
         ["recover-host"] | ["recover-host", "--plan"] => {
             api::recover(&cfg, work, None, None, args.len() == 1, false, true)
         }

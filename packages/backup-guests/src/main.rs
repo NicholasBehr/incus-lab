@@ -541,9 +541,28 @@ fn archive_one(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CaptureMode<'a> {
     Full,
+    Manual,
     Scheduled(&'a str),
     Rotation,
     AfterRotation,
+}
+
+fn manual_candidate<'a>(
+    enabled: bool,
+    signed: bool,
+    journals: &'a [Journal],
+    instance: &PlannedInstance,
+    identity: &backup_guests::journal::BackupIdentity,
+) -> Option<&'a Journal> {
+    if !enabled
+        || !signed
+        || journals.iter().any(|j| {
+            j.instance == instance.name && !matches!(j.phase, Phase::Cleaned | Phase::Abandoned)
+        })
+    {
+        return None;
+    }
+    latest_matching_point(journals, instance, identity)
 }
 
 fn prepare_runtime() -> Result<(), String> {
@@ -759,9 +778,7 @@ fn run_backup_locked(
     let nominal = window
         .map(|w| registry::nominal(&settings.windows[w]))
         .transpose()?;
-    let completed = if nominal.is_some()
-        || matches!(mode, CaptureMode::Rotation | CaptureMode::AfterRotation)
-    {
+    let completed = if mode != CaptureMode::Full {
         store.pending()?
     } else {
         vec![]
@@ -824,10 +841,23 @@ fn run_backup_locked(
                     if let Some(j) = baseline {
                         let archive =
                             format!("{host}--prod--{}--{}", instance.name, j.recovery_point);
-                        client = client.rotation_baseline(archive);
+                        client = client.incremental_from(archive);
                         eprintln!("Checking the rotation baseline for {}. Reused data relies on periodic full checks.", instance.name);
                     } else {
                         eprintln!("Reading all volume data for rotation of {}.", instance.name);
+                    }
+                } else if mode == CaptureMode::Manual {
+                    if let Some(j) = manual_candidate(
+                        settings.incremental,
+                        b.signed(),
+                        &completed,
+                        instance,
+                        &identity,
+                    ) {
+                        client = client.incremental_from(format!(
+                            "{host}--prod--{}--{}",
+                            instance.name, j.recovery_point
+                        ));
                     }
                 } else if settings.incremental
                     && window.is_some()
@@ -942,7 +972,17 @@ fn verify_backup(wait: bool, only: Option<&str>, compare: bool) -> Result<(), St
                     client.compare_snapshot(&record, stage.path())?;
                     return stage.close();
                 }
-                client.verify_with_progress(|bytes| progress.report(&i.name, bytes))
+                client.verify_with_progress(|bytes| progress.report(&i.name, bytes))?;
+                if let Some(check) =
+                    backup_guests::archive::RepositoryCheck::load(&b.identity(i)?.repository_id)
+                {
+                    println!(
+                        "{}  Full repository check completed {}",
+                        i.name,
+                        backup_guests::lifecycle::restore::capture_time(check.time)
+                    );
+                }
+                Ok(())
             });
             progress.finish(&i.name, result.is_ok());
             Some(result)
@@ -1315,16 +1355,28 @@ fn run_command(scope: &cli::Scope) -> Result<(), String> {
             settings.read_workers,
             |i| -> Result<_, String> {
                 let b = &all[registry::active(&all, &i.name)?];
-                Ok((b.path(), b.policy(i)?, b.identity(i)?))
+                Ok((b.path(), b.policy(i)?, b.identity(i)?, b.signed()))
             },
         );
         for (index, (i, binding)) in plan.instances.iter().zip(bindings).enumerate() {
             match binding {
-                Ok((path, policy, identity)) => {
-                    preview["instances"][index]["backup"] =
-                        serde_json::json!({"identity":identity,"path":path,"policy":policy});
+                Ok((path, policy, identity, signed)) => {
+                    let check = if manual_candidate(
+                        scope.incremental && settings.incremental,
+                        signed,
+                        &pending,
+                        i,
+                        &identity,
+                    )
+                    .is_some()
+                    {
+                        "incremental candidate (full readback if baseline unavailable)"
+                    } else {
+                        "full verification"
+                    };
+                    preview["instances"][index]["backup"] = serde_json::json!({"identity":identity,"path":path,"policy":policy,"verification":check});
                     if !scope.plan {
-                        println!("{} → {}  full verification", i.name, path);
+                        println!("{} → {}  {check}", i.name, path);
                     }
                 }
                 Err(error) if scope.plan => {
@@ -1388,7 +1440,11 @@ fn run_command(scope: &cli::Scope) -> Result<(), String> {
         store.as_ref().ok_or("missing backup lock")?,
         only,
         Some(&plan),
-        CaptureMode::Full,
+        if scope.incremental {
+            CaptureMode::Manual
+        } else {
+            CaptureMode::Full
+        },
     )
 }
 
@@ -1490,15 +1546,9 @@ fn history(scope: &cli::Scope) -> Result<(), String> {
         let revision = meta.configuration_revision.as_deref().unwrap_or("-");
         if !scope.json {
             let date = capture_time(meta.capture_timestamp_unix);
-            let version = meta
-                .image_properties
-                .get("user.service.version")
-                .filter(|s| {
-                    !s.is_empty()
-                        && s.len() <= 32
-                        && s.bytes().all(|v| v.is_ascii_digit() || v == b'.')
-                })
-                .map_or("-", String::as_str);
+            let version = backup_guests::archive::release_label(
+                backup_guests::archive::archived_version(&meta.image_properties),
+            );
             let status = match checked {
                 Err(_) if !point.image_retained => "FAILED (image missing)",
                 Err(_) => "FAILED",
@@ -2651,6 +2701,19 @@ mod tests {
             last_matching_capture(std::slice::from_ref(&record), &instance, id)
         };
         assert_eq!(last(&identity), Some(100));
+        let candidate = |enabled, signed, additional: Option<Journal>| {
+            let mut journals = vec![record.clone()];
+            journals.extend(additional);
+            manual_candidate(enabled, signed, &journals, &instance, &identity).is_some()
+        };
+        assert!(candidate(true, true, None));
+        assert!(!candidate(false, true, None));
+        assert!(!candidate(true, false, None));
+        let mut pending = record.clone();
+        pending.phase = Phase::Resumed;
+        assert!(!candidate(true, true, Some(pending.clone())));
+        pending.instance = "other".into();
+        assert!(candidate(true, true, Some(pending)));
         identity.revision = "e".repeat(40);
         assert_eq!(last(&identity), None);
         instance.identity.insert(

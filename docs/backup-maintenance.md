@@ -42,7 +42,15 @@ reconciliation before continuing an existing chain.
 
 ## Record an observation
 
-For a guided review, run the host command below first, then use
+The workstation command `backup audit NAME` opens a preview before taking
+the host lifecycle lock. Only a confirmed review proceeds to revalidation
+and signing under exclusion. Escrow to 1Password follows host release. Use
+the [console evidence instructions](backup-console.md#workstation-administration)
+to backfill existing records or recover on a new workstation. The separate
+two-terminal workflow below holds the lock throughout and leaves evidence
+export to the operator.
+
+For a guided two-terminal review, run the host command below first, then use
 `nix run path:.#backup-admin -- audit PROFILE.json --interactive`. Choose
 the service and match the host code. Select numbered points and images by
 UTC time and ID. Enter keeps existing holds and approves no new removals.

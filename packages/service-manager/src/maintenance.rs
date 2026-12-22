@@ -22,6 +22,7 @@ enum Action {
     Status,
     Maintenance,
     Audit,
+    Initial,
     Revoked,
     Compact,
 }
@@ -31,6 +32,7 @@ impl Action {
             "status" => Self::Status,
             "maintenance" => Self::Maintenance,
             "audit" => Self::Audit,
+            "initial" => Self::Initial,
             "revoked" => Self::Revoked,
             "compact" => Self::Compact,
             _ => return Err("unknown maintenance action".into()),
@@ -43,7 +45,7 @@ impl Action {
         match self {
             Self::Status => "status",
             Self::Maintenance => "maintenance",
-            Self::Audit => "audit",
+            Self::Audit | Self::Initial => "audit",
             Self::Revoked => "revoked",
             Self::Compact => "compact",
         }
@@ -215,7 +217,6 @@ impl<'a> Service<'a> {
         let inv = &row.inventory;
         let mut warnings = issues.clone();
         if let Some(previous) = prior {
-            warnings.extend(row.blockers(inv.time));
             if inv.time.saturating_sub(previous.inventory.time) > 31 * DAY {
                 warnings.push("audit overdue")
             }
@@ -225,8 +226,20 @@ impl<'a> Service<'a> {
         } else {
             warnings.join(", ")
         };
+        let holds = row.blockers(inv.time);
+        let reclaim = if prior.is_none() || !warnings.is_empty() {
+            "audit required".to_owned()
+        } else if !holds.is_empty() {
+            holds.join(", ")
+        } else if row.last_loss == 0 {
+            "no observed deletions".into()
+        } else if prior.is_some_and(|a| a.reclaim_ready(inv, inv.time).is_ok()) {
+            "eligible for review".into()
+        } else {
+            "fresh audit required".into()
+        };
         let mut output = format!(
-            "{:<width$}  {:.12}  {:6}  {:11}  {message}\n",
+            "{:<width$}  {:.12}  {:6}  {:11}  {message:20}  {reclaim}\n",
             self.name,
             self.sid,
             inv.pairs.len(),
@@ -358,10 +371,19 @@ impl<'a> Service<'a> {
         Ok(())
     }
 
-    fn review(&self, row: &mut Audit) -> Result<()> {
+    fn review(&self, row: &mut Audit, suggestion: Option<(i64, &str)>) -> Result<()> {
         let review = match self.op.file {
             Some(file) => serde_json::from_slice::<Review>(&fs::read(file)?)?,
-            None => interactive_review(&row.inventory, &row.review)?,
+            None => {
+                let free = workstation::storage_command(
+                    &self.transport,
+                    s(&self.op.cfg["trust"]["storage"])?,
+                    "df -k .",
+                )
+                .ok()
+                .and_then(|data| available(&data));
+                interactive_review(&row.inventory, &row.review, suggestion, free)?
+            }
         };
         review.validate(&row.inventory)?;
         let released: Vec<_> = row
@@ -392,41 +414,12 @@ impl<'a> Service<'a> {
             self.name,
             basename(self.req)?
         ))?;
-        row.inventory = self.unchanged(&row.inventory)?;
         Ok(())
     }
 
-    fn exchange(
-        &self,
-        reader: &mut impl BufRead,
-        writer: &mut impl Write,
-        console: Option<&mut console::Console>,
-    ) -> Result<()> {
-        let hello = receive(reader)?;
-        let trust = &self.op.cfg["trust"];
+    fn prepare(&self, suggestion: Option<(i64, &str)>) -> Result<Audit> {
         let action = self.op.action;
-        let mut expected = json!({"mode":action.mode(),"service":self.sid,"repository":self.repo,"writer":self.proof["request"]["writer"],"nonce":hexid(s(&hello["nonce"])?,64)?,"trust":trust});
-        if hello.get("previous").is_some() || action == Action::Compact {
-            expected["previous"] = json!(self.chain.head)
-        }
-        if let Some(console) = console {
-            console.challenge(&hello)?;
-            expected["expires"] = hello["expires"].clone();
-            require(
-                (1..=86460).contains(&num(&hello["expires"])?.saturating_sub(now())),
-                "Expired maintenance challenge",
-            )?;
-        }
-        require(
-            hello == expected,
-            "Host and workstation evidence differ. Reconcile before release.",
-        )?;
-        if !self.op.console {
-            require(
-                prompt("Type the code displayed on the host > ")? == digest(encode(&hello))[..16],
-                "host challenge declined",
-            )?
-        }
+        let trust = &self.op.cfg["trust"];
         let (mut row, issues, output) = self.inspect()?;
         print!("{output}");
         if let Some(prior) = &self.chain.prior {
@@ -453,10 +446,67 @@ impl<'a> Service<'a> {
                 )?
             }
         }
-        if action == Action::Compact {
+        if action == Action::Initial {
+            require(self.chain.prior.is_none() && self.proof["request"]["existing"].is_null()
+                && row.inventory.pairs.len() == 1 && row.inventory.archives.len() == 2,
+                "Expected only the first recovery pair. Inspect backup inventory and run backup audit manually.")?;
+            let (point, image) = row
+                .inventory
+                .pairs
+                .first_key_value()
+                .ok_or("Missing recovery pair")?;
+            println!(
+                "First recovery pair {} UTC   point {:.12}   image {:.12}   no removals",
+                workstation::point_time(point)?,
+                row.inventory.archives[point],
+                row.inventory.archives[image]
+            );
+        } else if action == Action::Compact {
             self.reclaim(&mut row)?
         } else {
-            self.review(&mut row)?
+            self.review(&mut row, suggestion)?
+        }
+        Ok(row)
+    }
+
+    fn exchange(
+        &self,
+        reader: &mut impl BufRead,
+        writer: &mut impl Write,
+        console: Option<&mut console::Console>,
+        prepared: Option<Audit>,
+    ) -> Result<()> {
+        let hello = receive(reader)?;
+        let trust = &self.op.cfg["trust"];
+        let action = self.op.action;
+        let mut expected = json!({"mode":action.mode(),"service":self.sid,"repository":self.repo,"writer":self.proof["request"]["writer"],"nonce":hexid(s(&hello["nonce"])?,64)?,"trust":trust});
+        if hello.get("previous").is_some() || action == Action::Compact {
+            expected["previous"] = json!(self.chain.head)
+        }
+        if let Some(console) = console {
+            console.challenge(&hello)?;
+            expected["expires"] = hello["expires"].clone();
+            require(
+                (1..=86460).contains(&num(&hello["expires"])?.saturating_sub(now())),
+                "Expired maintenance challenge",
+            )?;
+        }
+        require(
+            hello == expected,
+            "Host and workstation evidence differ. Reconcile before release.",
+        )?;
+        if !self.op.console {
+            require(
+                prompt("Type the code displayed on the host > ")? == digest(encode(&hello))[..16],
+                "host challenge declined",
+            )?
+        }
+        let mut row = match prepared {
+            Some(row) => row,
+            None => self.prepare(None)?,
+        };
+        if action != Action::Compact {
+            row.inventory = self.unchanged(&row.inventory)?;
         }
         require(
             evidence::history(&self.root, trust, self.sid)?.head == self.chain.head,
@@ -489,18 +539,37 @@ impl<'a> Service<'a> {
                         .inventory,
                 )?;
             }
+            if matches!(self.op.action, Action::Initial | Action::Audit) {
+                return console::audit(
+                    self.op.cfg,
+                    self.op.work,
+                    self.name,
+                    self.sid,
+                    |time, catalog| self.prepare(Some((time, catalog))),
+                    |console, r, w, row| self.exchange(r, w, Some(console), Some(row)),
+                );
+            }
             console::run(
                 self.op.cfg,
                 self.op.work,
                 self.name,
                 &["maintenance", self.op.action.mode(), self.sid],
                 Some(self.sid),
-                |console, r, w| self.exchange(r, w, Some(console)),
+                |console, r, w| self.exchange(r, w, Some(console), None),
             )
         } else {
-            workstation::connect(self.op.cfg, self.name, |r, w| self.exchange(r, w, None))
+            workstation::connect(self.op.cfg, self.name, |r, w| {
+                self.exchange(r, w, None, None)
+            })
         }
     }
+}
+
+pub(crate) fn initial(cfg: &Value, work: &Path, sid: &str) -> Result<()> {
+    println!("Signing the first inventory. Authenticate to the host again if prompted.");
+    operate(cfg, work, "initial", Some(sid), None, true).inspect_err(|_| {
+        eprintln!("Enrollment completed. Check backup inventory {sid} before retrying. If the baseline is missing, use backup audit {sid}.");
+    })
 }
 
 pub fn operate(
@@ -543,7 +612,7 @@ pub fn operate(
         .unwrap_or(0)
         .max(12);
     println!(
-        "{:<width$}  {:12}  POINTS  TRANSACTION  REVIEW",
+        "{:<width$}  {:12}  POINTS  TRANSACTION  INVENTORY             COMPACTION",
         "SERVICE", "ID"
     );
     let op = Operation {
@@ -558,7 +627,12 @@ pub fn operate(
         let [record] = records.as_slice() else {
             return Err("Expected one service".into());
         };
-        return Service::open(&op, record)?.operate();
+        Service::open(&op, record)?.operate()?;
+        if console {
+            let sid = s(&record.1["id"])?;
+            evidence::escrow(cfg, sid).map_err(|e| format!("Signed locally and released the host. 1Password evidence unconfirmed ({e}). Retry with backup evidence export {sid} --vault"))?;
+        }
+        return Ok(());
     }
     // Only read-only work is concurrent. Each worker owns one repository lock,
     // independent SSH pins and Borg state. Render complete reports in vault order.

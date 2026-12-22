@@ -1,5 +1,6 @@
 use crate::journal::{Journal, JournalStore, Phase};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -28,6 +29,22 @@ pub struct RecoveryMetadata {
     pub persistence_devices: BTreeMap<String, BTreeMap<String, String>>,
     pub external_dependencies: BTreeMap<String, BTreeMap<String, String>>,
     pub volume_properties: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+pub fn archived_version(properties: &BTreeMap<String, String>) -> Option<&str> {
+    // Incus exposes image properties in the instance config under image.*.
+    properties
+        .get("image.user.service.version")
+        .or_else(|| properties.get("user.service.version"))
+        .map(String::as_str)
+}
+
+pub fn release_label(version: Option<&str>) -> &str {
+    match version {
+        Some(v) if crate::lifecycle::upgrade::version(v).is_ok() => v,
+        Some(_) => "invalid",
+        None => "legacy",
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -173,7 +190,7 @@ impl RepositoryList {
 enum Verification {
     Full,
     Scheduled,
-    Rotation(String),
+    FromArchive(String),
 }
 
 impl Verification {
@@ -181,7 +198,7 @@ impl Verification {
         match self {
             Self::Full => false,
             Self::Scheduled => true,
-            Self::Rotation(expected) => expected == archive,
+            Self::FromArchive(expected) => expected == archive,
         }
     }
 }
@@ -387,8 +404,8 @@ impl BorgClient {
         self.verification = Verification::Scheduled;
         self
     }
-    pub fn rotation_baseline(mut self, archive: String) -> Self {
-        self.verification = Verification::Rotation(archive);
+    pub fn incremental_from(mut self, archive: String) -> Self {
+        self.verification = Verification::FromArchive(archive);
         self
     }
     pub fn pinned(mut self, id: &str) -> Self {
@@ -582,7 +599,15 @@ impl BorgClient {
         if option_env!("BORG_READ_HELPER").is_none() {
             self.preflight()?;
         }
-        let before = if self.expected_id.is_some() {
+        let before = if let Some(repo) = &self.expected_id {
+            if !crate::recovery::fingerprint(repo) {
+                return Err("invalid pinned repository ID".into());
+            }
+            // Only the enrolled runner holding the per-repository lock owns
+            // host evidence. Standalone pinned readers still verify the catalog.
+            if self.repository_lock.is_some() {
+                clear_receipt(&format!("scrub-{repo}.json"))?;
+            }
             Some(self.repository_inventory(true)?)
         } else {
             None
@@ -592,7 +617,7 @@ impl BorgClient {
         }
         // Invalidate the reuse hint before a scrub. A failure or interruption
         // must not let the next scheduled backup trust the affected chunks.
-        let prior = if let Some((repo, _)) = &before {
+        let prior = if let (Some(_), Some((repo, _))) = (&self.repository_lock, &before) {
             Receipt::take(repo)?
         } else {
             None
@@ -626,14 +651,16 @@ impl BorgClient {
             if self.repository_inventory(true)? != (repo.clone(), inventory.clone()) {
                 return Err("inventory changed during full verification".into());
             }
+            if self.repository_lock.is_none() {
+                return Ok(());
+            }
+            let checked = RepositoryCheck::new(&repo, &inventory)?;
+            save_receipt(&format!("scrub-{repo}.json"), &checked)?;
             if let Some(mut receipt) = prior {
                 if receipt.repository == repo
                     && inventory.get(&receipt.archive) == Some(&receipt.id)
                 {
-                    receipt.full_read = std::time::UNIX_EPOCH
-                        .elapsed()
-                        .map_err(|e| e.to_string())?
-                        .as_secs();
+                    receipt.full_read = checked.time;
                     receipt.save()?;
                 }
             }
@@ -983,6 +1010,54 @@ impl BorgClient {
     }
 }
 
+// Separate from a single capture's reuse hint. Only a completed repository
+// scrub with unchanged inventory can supply a date for operator review.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryCheck {
+    pub repository: String,
+    pub time: u64,
+    pub catalog: String,
+}
+impl RepositoryCheck {
+    fn new(repo: &str, inventory: &BTreeMap<String, String>) -> Result<Self, String> {
+        let bytes = serde_json::to_vec(inventory).map_err(|e| e.to_string())?;
+        Ok(Self {
+            repository: repo.into(),
+            time: std::time::UNIX_EPOCH
+                .elapsed()
+                .map_err(|e| e.to_string())?
+                .as_secs(),
+            catalog: format!("{:x}", Sha256::digest(bytes)),
+        })
+    }
+    pub fn load(repo: &str) -> Option<Self> {
+        if !crate::recovery::fingerprint(repo) {
+            return None;
+        }
+        let data = fs::read(format!("/var/lib/incus-backup/scrub-{repo}.json")).ok()?;
+        let checked: Self = serde_json::from_slice(&data).ok()?;
+        let now = std::time::UNIX_EPOCH.elapsed().ok()?.as_secs();
+        checked.valid_for(repo, now).then_some(checked)
+    }
+    fn valid_for(&self, repo: &str, now: u64) -> bool {
+        self.repository == repo
+            && (1..=now).contains(&self.time)
+            && crate::recovery::fingerprint(&self.catalog)
+    }
+}
+
+fn clear_receipt(name: &str) -> Result<(), String> {
+    let dir = Path::new("/var/lib/incus-backup");
+    match fs::remove_file(dir.join(name)) {
+        Ok(()) => fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 // A receipt is only a bounded reuse hint. Keep its original full-read time
 // across increments and publish it after the authenticated reader exits.
 #[derive(Serialize, Deserialize)]
@@ -1003,14 +1078,7 @@ pub fn verification_baseline(repo: &str, archive: &str) -> Option<(u64, String)>
 impl Receipt {
     fn take(repo: &str) -> Result<Option<Self>, String> {
         let receipt = Self::load(repo);
-        let dir = Path::new("/var/lib/incus-backup");
-        match fs::remove_file(dir.join(format!("verified-{repo}.json"))) {
-            Ok(()) => fs::File::open(dir)
-                .and_then(|d| d.sync_all())
-                .map_err(|e| e.to_string())?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e.to_string()),
-        }
+        clear_receipt(&format!("verified-{repo}.json"))?;
         Ok(receipt)
     }
     fn load(repo: &str) -> Option<Self> {
@@ -1026,22 +1094,25 @@ impl Receipt {
                 .is_some_and(|age| age < 40 * 86400)
     }
     fn save(&self) -> Result<(), String> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let root = Path::new("/var/lib/incus-backup");
-        let path = root.join(format!("verified-{}.json", self.repository));
-        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|e| e.to_string())?;
-        serde_json::to_writer(&mut file, self).map_err(|e| e.to_string())?;
-        file.sync_all()
-            .and_then(|_| fs::rename(&tmp, &path))
-            .and_then(|_| fs::File::open(root)?.sync_all())
-            .map_err(|e| e.to_string())
+        save_receipt(&format!("verified-{}.json", self.repository), self)
     }
+}
+fn save_receipt(name: &str, receipt: &impl Serialize) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let root = Path::new("/var/lib/incus-backup");
+    let path = root.join(name);
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut file, receipt).map_err(|e| e.to_string())?;
+    file.sync_all()
+        .and_then(|_| fs::rename(&tmp, &path))
+        .and_then(|_| fs::File::open(root)?.sync_all())
+        .map_err(|e| e.to_string())
 }
 impl crate::reader::Reader<'_> {
     fn verify_capture(
@@ -1363,8 +1434,32 @@ impl BorgClient {
 mod retention_tests {
     use super::*;
     #[test]
+    fn scrub_hint_requires_canonical_catalog_current_repo_and_past_date() {
+        let inventory = BTreeMap::from([("b".into(), "2".into()), ("a".into(), "1".into())]);
+        let mut check = RepositoryCheck::new("repo", &inventory).unwrap();
+        assert_eq!(
+            check.catalog,
+            "21f76dfbfe6dfe21f762080ef484112cf2952974cef30741fd1931e1c6d92112"
+        );
+        assert!(check.valid_for("repo", check.time));
+        assert!(!check.valid_for("other", check.time));
+        assert!(!check.valid_for("repo", check.time - 1));
+        check.catalog = "invalid".into();
+        assert!(!check.valid_for("repo", check.time));
+    }
+    #[test]
+    fn archive_version_follows_incus_config_and_never_renders_invalid_metadata() {
+        let mut props = BTreeMap::new();
+        assert_eq!(release_label(archived_version(&props)), "legacy");
+        props.insert("user.service.version".into(), "1.0.2".into());
+        assert_eq!(release_label(archived_version(&props)), "1.0.2");
+        props.insert("image.user.service.version".into(), "2.0.1".into());
+        assert_eq!(release_label(archived_version(&props)), "2.0.1");
+        assert_eq!(release_label(Some("1.2.3\nfoo")), "invalid");
+    }
+    #[test]
     fn rotation_cannot_use_an_unrelated_receipt() {
-        let mode = Verification::Rotation("expected".into());
+        let mode = Verification::FromArchive("expected".into());
         assert!(mode.accepts("expected"));
         assert!(!mode.accepts("other"));
         assert!(!Verification::Full.accepts("expected"));

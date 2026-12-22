@@ -1,6 +1,25 @@
 use super::*;
 
+use backup_guests::journal::{JournalStore, Phase};
 use backup_guests::lifecycle::upgrade::version;
+
+const JOURNALS: &str = "/var/lib/incus-backup/journals";
+
+// Image publication can only add retained images and update catalog metadata.
+// Serialize it with guest operations, but never create or clear guest recovery
+// markers here. An interrupted publication can be retried against live inventory.
+fn catalog_lock(root: &Path) -> Result<JournalStore> {
+    let store = JournalStore::open_with_wait(root, true)?;
+    store.require_no_lifecycle()?;
+    require(
+        store
+            .pending()?
+            .iter()
+            .all(|point| matches!(point.phase, Phase::Cleaned | Phase::Abandoned)),
+        "image publication refused while recovery points are pending",
+    )?;
+    Ok(store)
+}
 
 pub(super) fn release<'a>(artifact: &'a str, revision: &str) -> Result<(&'a str, &'a str)> {
     require(hex(revision, &[40, 64]), "invalid release revision")?;
@@ -96,12 +115,35 @@ fn latest(images: &[Value], repository: &str, prepared: &PreparedImport) -> Resu
     Ok(target)
 }
 
-pub(super) fn preflight(config: &Config, project: &str, prepared: &PreparedImport) -> Result<()> {
-    latest(&inventory(project)?, &config.repository, prepared)?;
-    Ok(())
+pub(super) fn import(config: &Config, project: &str, run: &str, kind: Option<&str>) -> Result<()> {
+    // Check before any expensive network work, then release the lock while
+    // downloading. Never rely on a pre-download check for publication.
+    drop(catalog_lock(Path::new(JOURNALS))?);
+    let temp = Temp::new()?;
+    let prepared = prepare_import(config, run, kind, &temp)?;
+    let guard = catalog_lock(Path::new(JOURNALS))?;
+    // If the supervisor dies during an Incus write, keep the exclusion until
+    // that child exits. Fetch helpers never inherit the lock.
+    guard.inherit_lock()?;
+    publish(config, project, prepared)
 }
 
-pub(super) fn publish(config: &Config, project: &str, prepared: PreparedImport) -> Result<()> {
+fn update_alias(project: &str, alias: &str, target: &str) -> Command {
+    // incus query rejects --project. Scope this request in the URL only.
+    let mut command = cmd("incus");
+    command.args([
+        "--force-local",
+        "query",
+        "-X",
+        "PUT",
+        "-d",
+        &json!({"target":target}).to_string(),
+        &format!("/1.0/images/aliases/{alias}?project={project}"),
+    ]);
+    command
+}
+
+fn publish(config: &Config, project: &str, prepared: PreparedImport) -> Result<()> {
     let images = inventory(project)?;
     let target = latest(&images, &config.repository, &prepared)?;
     let PreparedImport {
@@ -164,14 +206,9 @@ pub(super) fn publish(config: &Config, project: &str, prepared: PreparedImport) 
     execute(set.arg(format!("description={kind}-{version}-{}", &revision[..8])))?;
     match existing {
         None => execute(incus(project).args(["image", "alias", "create", &alias, &target]))?,
-        Some(old) if old["target"] != target => execute(incus(project).args([
-            "query",
-            "-X",
-            "PUT",
-            "-d",
-            &json!({"target":target}).to_string(),
-            &format!("/1.0/images/aliases/{alias}?project={project}"),
-        ]))?,
+        Some(old) if old["target"] != target => {
+            execute(&mut update_alias(project, &alias, &target))?
+        }
         _ => {}
     }
     require(
@@ -198,9 +235,9 @@ pub(super) fn publish(config: &Config, project: &str, prepared: PreparedImport) 
 }
 
 pub(super) fn sync(config: &Config) -> Result<()> {
+    drop(catalog_lock(Path::new(JOURNALS))?);
     let images = inventory("prod")?;
     let mut page = 1;
-    let mut failed = false;
     loop {
         let response = json_output(&mut gh(
             config,
@@ -242,24 +279,63 @@ pub(super) fn sync(config: &Config) -> Result<()> {
             if info["event"] != "push" || run_revision(&info).ok() != Some(revision) {
                 continue;
             }
-            if let Err(error) =
-                super::run(vec!["import".into(), "prod".into(), run_id, kind.into()])
-            {
-                eprintln!("sync failed for {kind} {number}: {error}");
-                failed = true;
-            }
+            import(config, "prod", &run_id, Some(kind)).map_err(|error| {
+                format!("sync stopped at {kind} {number} (run {run_id}): {error}")
+            })?;
         }
         if artifacts.len() < 100 {
             break;
         }
         page += 1;
     }
-    require(!failed, "some releases could not be imported")
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alias_put_scopes_only_the_url() {
+        for project in ["test", "prod"] {
+            let command = update_alias(project, "nextcloud-latest", "abcd");
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                [
+                    "--force-local",
+                    "query",
+                    "-X",
+                    "PUT",
+                    "-d",
+                    r#"{"target":"abcd"}"#,
+                    &format!("/1.0/images/aliases/nextcloud-latest?project={project}")
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_excludes_guest_changes_and_preserves_intervening_markers() {
+        let work = Temp(std::env::temp_dir().join(format!(
+            "catalog-test-{}-{}",
+            std::process::id(),
+            stamp().unwrap()
+        )));
+        let root = &work.0;
+        let guard = catalog_lock(root).unwrap();
+        assert!(JournalStore::open(root).is_err());
+        drop(guard);
+        assert!(!root.join(".lifecycle").exists());
+        let guest = JournalStore::open_with_wait(root, true).unwrap();
+        guest.begin_lifecycle("blocked-upgrade", &[]).unwrap();
+        drop(guest);
+        assert!(catalog_lock(root)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("blocked-upgrade"));
+        assert!(root.join(".lifecycle").is_file());
+    }
 
     fn staged() -> PreparedImport {
         PreparedImport {

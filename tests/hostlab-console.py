@@ -89,7 +89,14 @@ def enroll(service):
     t.read(b"Escrow readback and recovery verified.",240)
     yes(t, b"Running guests briefly stop.")
     t.read(b"3/3  Confirm remote recovery pair",600)
+    sudo(t)
+    t.read(b"First recovery pair")
+    t.read(b"Exclusion released.")
+    t.read(b"Verified backup-evidence-")
     t.finish()
+    inv = client("inventory",service)
+    inv.finish()
+    assert b"metadata checked" in inv.buffer and b"drill unrecorded" in inv.buffer
     assert incus("config","get",service,"volatile.uuid") == (root/(service+".uuid")).read_text()
     assert incus("exec",service,"--","cat","/persist-data/marker")=="kept"
     print("Signed onboarding and first host job passed",service,flush=True)
@@ -102,13 +109,71 @@ def jobs(service):
     t.finish()
     job = re.search(rb"Job ([a-f0-9]{16})",t.buffer)[1].decode()
     assert job in run("backup","jobs")
-    run("backup","follow",job)
+    log = run("backup","follow",job)
+    assert "incremental candidate" in log, log[-500:]
+    reused = re.search(r"Volume verification read [0-9,]+ bytes, reused ([0-9,]+)",log)
+    assert reused and int(reused[1].replace(",","")) > 0,log[-900:]
+    assert "full verification" in run("backup","run",service,"--full","--plan")
     assert "completed" in run("backup","jobs")
     t = client("verify",service,"--compare")
     sudo(t)
     t.finish(300)
     assert "completed" in run("backup","jobs")
     print("Detached capture, local follow and remote comparison passed",service)
+
+
+def evidence(service):
+    # A full repository check can suggest a date. A capture alone cannot.
+    run("backup-guests", "verify", service)
+    marker = Path("/var/lib/incus-backup/journals/.lifecycle")
+    def review():
+        t = client("audit",service)
+        sudo(t)
+        for tag in (b"Add holds", b"Approve removals"):
+            t.read(tag)
+            t.answer("")
+        t.read(b"'host' confirms matching host check")
+        t.answer("host")
+        for tag in (b"Restore drill",b"Free storage",b"Required reserve"):
+            t.read(tag)
+            t.answer("")
+        t.read(b"Sign the audit")
+        assert not marker.exists()
+        return t
+
+    t = review()
+    t.answer("n")
+    assert t.proc.wait(timeout=30) != 0 and not marker.exists()
+    os.close(t.fd)
+    lost = admin/"lose-document-reply"
+    lost.touch()
+    try:
+        t = review()
+        t.answer("y")
+        t.read(b"Exclusion released.")
+        t.read(b"Retry with backup evidence export ")
+        sid=t.read(b" --vault").strip()
+        assert re.fullmatch("[a-f0-9]{32}",sid)
+        assert t.proc.wait(timeout=30) != 0 and not marker.exists()
+        os.close(t.fd)
+    finally:
+        lost.unlink()
+    documents = set((admin/"documents").iterdir())
+    export = client("evidence","export",sid,"--vault")
+    export.read(b"Keep this digest independently ")
+    digest = export.read(b"\n").strip()
+    export.finish()
+    assert len(digest)==64 and set((admin/"documents").iterdir())==documents
+    state=admin/".local/state/backup-admin/backup-guests-lab"/sid
+    saved=state.with_name(".vault-"+sid)
+    state.rename(saved)
+    restore=client("evidence","import",sid,"--vault")
+    restore.read(b"digest > ")
+    restore.answer(digest)
+    restore.finish()
+    for record in saved.glob("audit-*.json"):
+        assert record.read_bytes()==(state/record.name).read_bytes()
+    print("Pre-lock cancellation, matching scrub, uncertain write, retry and empty-state vault import passed")
 
 
 def rotate(service):
@@ -129,8 +194,12 @@ def audit(service, action):
     if action=="revoked":
         yes(t,b"Apply this restricted writer change")
         yes(t,b"Check denial on both ports?")
+    if action=="audit":
+        yes(t,b"carry forward the audit chain?")
     for marker in (b"Add holds",b"Approve removals",b"Full data check",b"Restore drill",b"Free storage",b"Required reserve"):
         t.read(marker)
+        if action=="audit":
+            assert not Path("/var/lib/incus-backup/journals/.lifecycle").exists()
         t.answer("")
     yes(t,b"Sign the ")
     t.finish()
@@ -175,6 +244,8 @@ def deploy():
     yes(t,b"Apply this restricted writer change")
     t.read(b"Escrow readback and recovery verified.",240)
     def defer(t):
+        sudo(t)
+        t.read(b"Verified backup-evidence-")
         t.read(b"Open credential setup")
         t.answer("n")
     fixture["finish_create"](service,t,defer)
@@ -272,4 +343,4 @@ else:
     if action in ("audit","revoked"):
         audit(service,action)
     else:
-        {"enroll":enroll,"restore":restore,"jobs":jobs,"rotate":rotate}[action](service)
+        {"evidence":evidence,"enroll":enroll,"restore":restore,"jobs":jobs,"rotate":rotate}[action](service)
