@@ -187,6 +187,11 @@ in
         type = types.ints.between 1 4;
         default = 4;
       };
+      verificationWorkers = mkOption {
+        type = types.ints.between 1 4;
+        default = 4;
+        description = "Concurrent independent repository checks, comparisons and catalog reads per command.";
+      };
       randomizedDelay = mkOption {
         type = types.str;
         default = "60min";
@@ -297,6 +302,7 @@ in
               incremental
               enrollment
               workers
+              verificationWorkers
               windows
               ;
           };

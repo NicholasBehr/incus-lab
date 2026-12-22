@@ -1,5 +1,7 @@
 """Independent inventory and operator-controlled maintenance evidence."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from io import StringIO
 import fcntl
 import hashlib
 import os
@@ -171,7 +173,10 @@ def snapshot(api, cfg, work, item, req, data, attestation, retired):
     trust = cfg["trust"]
     path = "borg/" + basename(req)
     repo = data["repository"]
-    pins = work / "storage"
+    # Per-repository scratch space isolates both the pin and writer.pub.
+    scratch = work / ("inspect-" + repo)
+    scratch.mkdir(mode=0o700, exist_ok=True)
+    pins = scratch / "storage"
     pins.write_text(known(trust, 23))
     transport = ssh(work / "storageKey.pub", pins, 23, agent=True)
 
@@ -186,7 +191,7 @@ def snapshot(api, cfg, work, item, req, data, attestation, retired):
         if retired:
             revoked(remote("cat .ssh/authorized_keys"), attestation["request"]["writer"])
         else:
-            api.check_access(remote, attestation["request"], work)
+            api.check_access(remote, attestation["request"], scratch)
         return api.transaction(remote, path)
 
     before = check()
@@ -230,7 +235,7 @@ def reclaim_ready(prior, row, now):
 
 def reclaim(api, cfg, work, req, data, row, inspect_again, confirm):
     target = url(req)
-    transport = ssh(work / "storageKey.pub", work / "storage", 23, agent=True)
+    transport = ssh(work / "storageKey.pub", work / ("inspect-" + data["repository"]) / "storage", 23, agent=True)
     def call(*args, **options):
         return borg(work / data["repository"], transport, data["password"], *args,
                     timeout=86400, **options)
@@ -265,7 +270,13 @@ def operate(api, cfg, work, action, sid, review_file):
         failed = bool(missing)
     width=max(12,max(len(req["name"]) for _,req,_ in records))
     print(f'{"SERVICE":<{width}}  {"ID":12}  POINTS  TRANSACTION  REVIEW')
-    for item, req, data in records:
+    def process(record):
+        item, req, data = record
+        output = StringIO() if action in ("status", "maintenance") else None
+
+        def emit(*args):
+            print(*args, file=output)
+
         root = Path.home() / ".local/state/backup-admin" / trust["host"] / req["id"]
         try:
             with (root / "lock").open("a") as lock:
@@ -285,33 +296,32 @@ def operate(api, cfg, work, action, sid, review_file):
                     warnings = blockers(row, row["time"]) if prior else []
                     if prior and row["time"] - prior["time"] > 31 * DAY:
                         warnings.append("audit overdue")
-                    print(f'{req["name"]:<{width}}  {req["id"][:12]}  {len(row["pairs"]):6}  {row["transaction"]:11}  '
+                    emit(f'{req["name"]:<{width}}  {req["id"][:12]}  {len(row["pairs"]):6}  {row["transaction"]:11}  '
                           + (", ".join(problems + warnings) or "metadata checked"))
                     if action != "status":
-                        print("Service ID", req["id"], "Repository", data["repository"], "previous evidence", parent or "none")
+                        emit("Service ID", req["id"], "Repository", data["repository"], "previous evidence", parent or "none")
                         if not retired and action == "maintenance":
-                            print("Expected port 23 entry. Remove only after retirement or incident fencing.")
-                            print(f'restrict,command="borg-1.4 serve --append-only --restrict-to-repository '
+                            emit("Expected port 23 entry. Remove only after retirement or incident fencing.")
+                            emit(f'restrict,command="borg-1.4 serve --append-only --restrict-to-repository '
                                   f'/home/borg/{basename(req)}" {proof["request"]["writer"]}')
                         if review_file is not None or action == "maintenance":
                             for key, ident in sorted(row["archives"].items()):
                                 flag = "planned removal" if prior and ident in prior["review"]["remove"] else ""
-                                print(ident, key, flag)
+                                emit(ident, key, flag)
                         for key in removed:
-                            print("Missing", prior["archives"][key], key)
+                            emit("Missing", prior["archives"][key], key)
                         if prior:
-                            print("Previous operator review", encode(prior["review"]).decode())
+                            emit("Previous operator review", encode(prior["review"]).decode())
                             for label in ("drill", "full_check"):
                                 date = prior["review"][label]
-                                print(label, (str((row["time"] - date) // DAY) + " days ago") if date else "unknown")
+                                emit(label, (str((row["time"] - date) // DAY) + " days ago") if date else "unknown")
                             loss = row["last_loss"]
-                            print("Last observed removal", datetime.fromtimestamp(loss, timezone.utc).strftime("%F %T UTC") if loss else "none")
+                            emit("Last observed removal", datetime.fromtimestamp(loss, timezone.utc).strftime("%F %T UTC") if loss else "none")
                     return row, problems
 
                 if action in ("status", "maintenance"):
                     _, problems = inspect()
-                    failed |= bool(problems)
-                    continue
+                    return output.getvalue(), bool(problems)
 
                 def exchange(reader, writer):
                     hello = receive(reader)
@@ -376,8 +386,17 @@ def operate(api, cfg, work, action, sid, review_file):
 
                 api.relay(cfg, req["name"], exchange)
         except Exception:
-            if action != "status":
+            if output is None:
                 raise
-            print(f'{req["name"]:<{width}}  {req["id"][:12]}  unavailable or inconsistent. Inspect receipt and access.')
-            failed = True
+            emit(f'{req["name"]:<{width}}  {req["id"][:12]}  unavailable or inconsistent. Inspect receipt and access.')
+            return output.getvalue(), True
+
+    if action in ("status", "maintenance"):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for report, problem in pool.map(process, records):
+                print(report, end="")
+                failed |= problem
+    else:
+        for record in records:
+            process(record)
     require(not failed, "audit required. No baseline was changed")

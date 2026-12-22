@@ -1021,3 +1021,39 @@ done
 These fixtures exercise correctness on a container and a VirtioFS VM.
 Loopback timing does not predict provider throughput. Dispose of the whole
 test VM after inspecting results, including retained roots and clone sources.
+
+## Borg subprocess supervision
+
+Use a fresh disposable NixOS test VM with an empty host journal, packaged
+`backup-guests`, Borg 1.4.5, Python 3.14, OpenSSH and coreutils on PATH.
+Run the [supervision test](../tests/hostlab-supervision.py) as root after
+creating the empty marker `/run/synthetic-supervision-lab` in that VM only.
+The script starts an isolated SSH server on loopback port 2222 with a fresh
+key and a forced Borg command restricted to a temporary directory. It creates
+a 256 MiB random fixture in an encrypted synthetic repository.
+
+The test interrupts live verification with Ctrl+C, TERM, HUP and abrupt
+runner death. The last case stops the reader first to force cleanup escalation.
+Check that the host lock survives the runner, descendants exit and the
+repository reopens. The test also interrupts the persistent worker during
+its pre-compaction check, holds a repository lock to exercise diagnostics,
+pauses SSH for a terminal progress update and runs a final full verification.
+Remove the test VM after checking for remaining processes. This exercise
+does not require production access or a hosted repository.
+
+## Concurrent repository checks
+
+In the same disposable VM, after the supervision test and before disposal,
+put Git and runuser on PATH. Copy [the synthetic deployment](../tests/deploy-guest-definition.nix)
+to `/root/deployment.nix` and run [the fleet test](../tests/hostlab-fleet.py)
+as root. It requires the marker above, no Incus daemon and no existing
+deployment or backup configuration. It installs a synthetic read-only Incus
+API fixture and three encrypted Borg repositories served on loopback port
+23. The test intentionally leaves its fixture in the disposable VM.
+
+Pause two full checks with a limit of two, exercise a conflicting check and
+an unrelated service, then verify ordered history, failure isolation,
+single-worker queueing and unattended prune with no eligible removals.
+The Rust Borg integration tests separately exercise actual deletion and
+refusal after catalog drift. These checks do not exercise a guest shutdown,
+a live ZFS restore, hosted storage or a real password vault.

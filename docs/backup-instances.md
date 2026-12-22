@@ -43,6 +43,7 @@ services.incusBackup = {
     scheduling.enable = false; # Enable after checking coverage.
     appendOnlyConfirmed = true; # Only after independent server-side testing.
     workers = 2;
+    verificationWorkers = 4;
     incremental = true;
     bbr = true;
   };
@@ -116,6 +117,7 @@ services.incusBackup = {
   perInstance = {
     scheduling.enable = false;
     workers = 2;
+    verificationWorkers = 4;
   };
   maintenance = {
     verification.enable = true;
@@ -254,6 +256,64 @@ SSH connection use before increasing it. BBR applies only to the SSH socket.
 Missing BBR fails the connection before capture. The Borg cache is rebuildable
 and separate from the verification evidence.
 
+## Parallel operations
+
+Set `services.incusBackup.perInstance.verificationWorkers` to 1–4 (default 4).
+This is a per-command bound for full checks, local comparisons, history,
+status, health, doctor, migration checks and retention reads. Set it to 1
+to reduce memory and bandwidth pressure. Capture and upload use the separate
+`workers` setting. Allow for the combined number of SSH sessions when
+running several commands. Each Borg process has its own cache and credentials
+for its service. One large service can still determine the elapsed time.
+Borg pipelines its chunk requests over one connection per full check.
+
+Full checks and history hold a shared lifecycle lock. One capture runner
+can back up unrelated services while they run. A separate exclusive lock
+on the service credential directory protects the repository and verification
+receipt across the entire job, including supervisor cleanup. With `--wait`,
+workers defer busy repositories until ready work has been assigned.
+Without it, a busy target reports a failure while other services continue.
+A partial result exits nonzero. Guest stops remain serialized. Local snapshot
+comparisons, restores, lifecycle changes and pruning require exclusive
+access to the host lifecycle lock.
+
+On the workstation, `backup-admin status`, `maintenance --plan` and
+`recover-host` use up to four concurrent repository reads after validating
+the vault records. Output follows the selection order. All selected recovery
+points must pass inspection before credential import. Vault access, approvals,
+signing and credential changes remain sequential.
+
+## Watching and interrupting verification
+
+Run `sudo backup-guests verify NAME` to check one active repository. The
+packaged CLI writes progress to stderr every 15 seconds on a terminal and
+every minute in a service log. Full checks start with repository and index
+checks, then report chunks and archives as Borg walks each phase. Counts
+describe work within the current phase. Different chunk sizes and server-side
+work make them unsuitable for estimating remaining time.
+
+MB received measures remote Borg protocol traffic during the phase, before
+SSH transport overhead. MB/s uses the latest interval and the final average
+covers the whole check. Fleet totals sum the most recent byte counters for
+each repository. The fleet average includes waiting and setup time. Long archive comparisons also report local bytes
+hashed and reused. Only the final successful command establishes verification.
+Stalled or disconnected transfers can show zero throughput.
+
+Ctrl+C cancels a foreground check. A dedicated Linux supervisor watches the
+runner through a process descriptor. If the runner exits, the supervisor
+terminates the Borg job and reaps its descendants, including SSH. It keeps
+the host lifecycle lock, when held, through cleanup. After five seconds it
+escalates termination for processes that have not exited. Remote lock release
+depends on the server detecting the disconnect. A killed supervisor or host
+loss still requires inspection. A cancelled full check leaves the incremental
+baseline invalid until fresh evidence is available.
+
+`--wait` queues for the host lifecycle lock. Borg catalog reads have a separate
+ten-second repository lock wait. For a repository lock timeout, inspect other
+clients and provider maintenance before retrying. Keep the lock in place
+while another operation may still be active. An interrupted lifecycle change
+can also leave a durable marker requiring manual reconciliation.
+
 ## What verification covers
 
 Borg deduplicates each capture within its own repository using zstd level 3.
@@ -291,10 +351,15 @@ full capture at any time with `backup-guests run NAME`.
 
 Use `backup-guests verify NAME` to check one live per-instance repository,
 including retained data. Omit the name for all active repositories.
-`--wait` waits for the lifecycle lock. Fleet checks and pruning release the
-lock after each complete repository and revalidate before starting another.
-An intervening configuration, registration or target deployment change
-requires a retry. No time limit is imposed on an individual repository.
+Unattended pruning checks repositories concurrently in bounded batches.
+Each successful check produces an in-memory result tied to the exact
+repository, archive IDs and retention decisions. Before deleting anything,
+the runner rechecks policy, authorization, snapshots and the Borg inventory.
+It applies one service at a time with its own lifecycle marker. A failed
+read excludes that service from pruning and fails the command. A mutation
+failure stops the operation for inspection. Interactive pruning processes
+one service per approval. Between batches the runner releases the lock and
+revalidates the next deployments. No time limit is imposed on a single check.
 The runner logs lock duration for holds of at least one second.
 
 A listed chunk may have corrupted contents. Incremental verification cannot

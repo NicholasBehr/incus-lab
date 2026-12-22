@@ -72,6 +72,9 @@ serviceRustPlatform.buildRustPackage {
   BACKUP_BBR = writeShellScript "backup-guests-bbr" ''
     exec ${python3.interpreter} -IS ${./src/bbr.py} "$@"
   '';
+  BORG_SUPERVISOR = writeShellScript "backup-guests-borg-supervisor" ''
+    exec ${python3.interpreter} -IS ${./src/borg_supervisor.py} "$@"
+  '';
   BORG_CREATE_HELPER = adapter "create" ./src/borg_manifest.py;
   BORG_WORKER = writeShellScript "backup-guests-borg-worker" ''
     if [ "$1" = serve ]; then

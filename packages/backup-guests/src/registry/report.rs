@@ -147,7 +147,7 @@ fn inspect(
     }
     if remote {
         info["catalog"] = json!("failed");
-        let client = b.client(cfg)?;
+        let client = b.available_client(cfg)?;
         let (repo, inventory) = client.repository_inventory(false)?;
         if repo != id.repository_id
             || !baseline
@@ -195,8 +195,8 @@ pub fn status(only: Option<&str>, json_output: bool, details: bool, mode: &str) 
         .chain(plan.instances.iter().map(|i| &i.name))
         .filter(|n| only.is_none_or(|s| s == n.as_str()))
         .collect();
-    let mut rows = Vec::new();
-    for name in names {
+    let names = names.into_iter().collect::<Vec<_>>();
+    let rows = fleet::map(&names, cfg.read_workers, |&name| {
         let live = plan.instances.iter().find(|i| i.name == *name);
         let b = records
             .iter()
@@ -351,8 +351,8 @@ pub fn status(only: Option<&str>, json_output: bool, details: bool, mode: &str) 
                     && (!remote || info["catalog"] == "matched")
                     && (mode != "migration" || info["signed"] == true))
         );
-        rows.push(info);
-    }
+        info
+    });
     if initial != snapshot(root)? {
         return Err("backup state changed during inspection. Retry".into());
     }

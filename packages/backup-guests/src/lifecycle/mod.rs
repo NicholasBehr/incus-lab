@@ -420,7 +420,30 @@ pub fn query(project: &str, path: &str) -> Result<Value> {
 }
 pub fn as_user(config: &Config, program: &str) -> Result<Command> {
     let user = std::ffi::CString::new(config.fetch_user.as_str())?;
-    let pw = unsafe { libc::getpwnam(user.as_ptr()) };
+    // Fleet policy queries run concurrently. getpwnam uses shared static storage.
+    let mut entry = std::mem::MaybeUninit::uninit();
+    let mut buffer = vec![0u8; 16384];
+    let mut pw = std::ptr::null_mut();
+    loop {
+        // SAFETY: the entry and scratch buffer remain live until home is copied.
+        let rc = unsafe {
+            libc::getpwnam_r(
+                user.as_ptr(),
+                entry.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut pw,
+            )
+        };
+        if rc == libc::ERANGE && buffer.len() < 1024 * 1024 {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        if rc != 0 {
+            return Err(std::io::Error::from_raw_os_error(rc).into());
+        }
+        break;
+    }
     require(!pw.is_null(), "fetch account does not exist")?;
     let (uid, gid, home) = unsafe {
         (
