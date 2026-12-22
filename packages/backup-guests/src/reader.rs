@@ -46,9 +46,21 @@ impl BorgClient {
         checkpoints: bool,
         read: impl FnOnce(&mut Reader) -> Result<T, String>,
     ) -> Result<T, String> {
+        let check_id = |id: &str| {
+            if self
+                .expected_id
+                .as_deref()
+                .is_some_and(|expected| expected != id)
+            {
+                Err("Borg repository ID differs from enrollment".to_string())
+            } else {
+                Ok(())
+            }
+        };
         let Some(helper) = option_env!("BORG_READ_HELPER") else {
             // Standalone Cargo builds have only the public Borg CLI.
             let (id, archives) = self.cli_inventory(checkpoints)?;
+            check_id(&id)?;
             return read(&mut Reader {
                 client: self,
                 id,
@@ -83,6 +95,7 @@ impl BorgClient {
                 remaining -= entries.len();
                 RepositoryList::extend(&mut archives, entries)?;
             }
+            check_id(&id)?;
             read(&mut Reader {
                 client: self,
                 id,
@@ -103,6 +116,17 @@ impl BorgClient {
 pub(crate) const MANIFEST_BATCH: usize = 128;
 
 impl Reader<'_> {
+    pub(crate) fn validate_binding(&self, manifest: &Manifest) -> Result<(), String> {
+        if manifest
+            .binding
+            .as_ref()
+            .is_some_and(|b| b.repository_id != self.id)
+            || (self.client.expected_id.is_some() && manifest.binding.is_none())
+        {
+            return Err("manifest does not belong to this repository".into());
+        }
+        Ok(())
+    }
     /// Pipeline the archive, item and manifest fetches over Borg RPC. Bound
     /// each request so neither side has to buffer an entire long history.
     pub(crate) fn manifests(&mut self, chunk: &[String]) -> Result<Vec<Manifest>, String> {
@@ -142,6 +166,7 @@ impl Reader<'_> {
                 let manifest =
                     serde_json::from_str(&metadata).map_err(|e| format!("manifest {name}: {e}"))?;
                 crate::recovery::validate_manifest(&manifest, name)?;
+                self.validate_binding(&manifest)?;
                 Ok(manifest)
             })
             .collect()
@@ -186,11 +211,21 @@ impl Reader<'_> {
         layout: bool,
         verify: bool,
     ) -> Result<Inspection, String> {
+        self.inspect_against(name, file, layout, verify, None)
+    }
+    pub(crate) fn inspect_against(
+        &mut self,
+        name: &str,
+        file: &str,
+        layout: bool,
+        verify: bool,
+        baseline: Option<&str>,
+    ) -> Result<Inspection, String> {
         if !self.archives.contains_key(name) {
             return Err(format!("missing Borg archive {name}"));
         }
         if let Some(session) = &mut self.session {
-            serde_json::to_writer(&mut session.input, &(name, file, layout, verify))
+            serde_json::to_writer(&mut session.input, &(name, file, layout, verify, baseline))
                 .map_err(|e| e.to_string())?;
             session.input.write_all(b"\n").map_err(|e| e.to_string())?;
             let mut items = Vec::new();

@@ -27,8 +27,8 @@ helpers. They are not production entry points. `capture-hostlab` has explicit
 fault-injection points used to test durable state transitions; the production
 binary has no environment-controlled crash hooks.
 
-Production root rotation uses `run NAME --yes` through the credential-bearing
-`backup-guests-service@NAME.service` template, then
+Production root rotation uses `backup-guests-rotation@NAME.service` in
+per-instance mode or `backup-guests-service@NAME.service` in shared mode, then
 `with-lock --require-backup NAME UNIX_NANOSECONDS -- COMMAND`. The latter checks
 the existing cleaned journal against the current instance UUID and volume set
 before starting a lifecycle command. Scheduled `run --yes` still covers all services.

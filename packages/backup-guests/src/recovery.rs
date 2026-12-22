@@ -180,6 +180,8 @@ pub fn validate_manifest(manifest: &Manifest, archive: &str) -> Result<(), Strin
         return Err("invalid recovery archive identity".into());
     }
     let journal = Journal {
+        binding: manifest.binding.as_deref().cloned(),
+        window: None,
         schema_version: 1,
         project: manifest.project.clone(),
         instance: manifest.instance.clone(),
@@ -551,6 +553,7 @@ impl BorgClient {
             let manifest: Manifest =
                 serde_json::from_str(&inspection.metadata).map_err(|e| e.to_string())?;
             validate_manifest(&manifest, archive)?;
+            reader.validate_binding(&manifest)?;
             crate::reader::Reader::validate_inspection(inspection, &manifest)?;
             let image_id = reader
                 .archives

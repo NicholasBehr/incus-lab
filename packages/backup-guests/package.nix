@@ -4,8 +4,10 @@
   serviceRustPlatform ? rustPlatform,
   borgbackup,
   openssh,
+  age,
   makeWrapper,
   coreutils,
+  tzdata,
   git,
   nix,
   incus,
@@ -17,6 +19,13 @@
   writeTextDir,
 }:
 let
+  enrollment = lib.fileset.toSource {
+    root = ../backup-protocol;
+    fileset = lib.fileset.unions [
+      ../backup-protocol/host.py
+      ../backup-protocol/protocol.py
+    ];
+  };
   manifestModule = writeTextDir "borg_manifest.py" (builtins.readFile ./src/borg_manifest.py);
   borgPath = lib.escapeShellArg "${manifestModule}:${borgbackup}/${python3.sitePackages}:${python3.pkgs.makePythonPath borgbackup.propagatedBuildInputs}";
   adapter =
@@ -49,6 +58,20 @@ serviceRustPlatform.buildRustPackage {
     openssh
   ];
   nativeBuildInputs = [ makeWrapper ];
+  ENROLLMENT_HOST = writeShellScript "backup-guests-enrollment" ''
+    export PATH="${
+      lib.makeBinPath [
+        borgbackup
+        age
+        openssh
+        coreutils
+      ]
+    }:$PATH"
+    exec ${python3.interpreter} -IS ${enrollment}/host.py "$@"
+  '';
+  BACKUP_BBR = writeShellScript "backup-guests-bbr" ''
+    exec ${python3.interpreter} -IS ${./src/bbr.py} "$@"
+  '';
   BORG_CREATE_HELPER = adapter "create" ./src/borg_manifest.py;
   BORG_WORKER = writeShellScript "backup-guests-borg-worker" ''
     if [ "$1" = serve ]; then
@@ -62,7 +85,8 @@ serviceRustPlatform.buildRustPackage {
   BORG_RECOVERY_HELPER = adapter "recovery" ./src/borg_recovery.py;
   BORG_READ_HELPER = adapter "read" ./src/borg_read.py;
   postInstall = ''
-    wrapProgram $out/bin/backup-guests --prefix PATH : ${
+    # systemd services and deploy-guest start with a minimal environment.
+    wrapProgram $out/bin/backup-guests --set TZDIR ${tzdata}/share/zoneinfo --prefix PATH : ${
       lib.makeBinPath [
         borgbackup
         openssh

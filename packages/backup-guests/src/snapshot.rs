@@ -305,6 +305,8 @@ mod tests {
 
     fn intent(status: &str) -> Journal {
         Journal {
+            binding: None,
+            window: None,
             schema_version: 1,
             project: "test".into(),
             instance: "app".into(),

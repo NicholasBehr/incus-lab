@@ -2,6 +2,8 @@
 set -euo pipefail
 
 binary="$1"
+"$binary" maintenance --help | grep -F 'fleet lifecycle lock'
+"$binary" enroll --help | grep -F 'backup-guests enroll NAME'
 "$binary" --help | grep -F 'restore PROJECT'
 "$binary" restore --help | grep -F 'separate recovery credentials'
 

@@ -35,6 +35,8 @@ fn borg(args: &[&str], root: &Path, directory: Option<&Path>) -> std::process::O
 
 fn journal() -> Journal {
     Journal {
+        binding: None,
+        window: None,
         schema_version: 1,
         project: "test".into(),
         instance: "fixture".into(),
@@ -101,6 +103,7 @@ fn stage(root: &Path, point: &Journal) -> PathBuf {
     .unwrap();
     fs::write(stage.join("excluded-sentinel"), "must not appear\n").unwrap();
     let manifest = Manifest {
+        binding: None,
         recovery_metadata: RecoveryMetadata {
             capture_timestamp_unix: 123,
             configuration_revision: None,

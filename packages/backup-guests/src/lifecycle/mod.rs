@@ -27,6 +27,8 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     pub schema: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<crate::policy::Policy>,
     pub instance_type: String,
     pub profile: String,
     pub root_size: String,
@@ -445,12 +447,7 @@ pub fn as_user(config: &Config, program: &str) -> Result<Command> {
     Ok(c)
 }
 pub fn spec(config: &Config, kind: &str, revision: &str) -> Result<Spec> {
-    let spec = recovery_spec(config, kind, revision)?;
-    require(
-        spec.instance_type == "container",
-        "create/rotate currently support containers only",
-    )?;
-    Ok(spec)
+    recovery_spec(config, kind, revision)
 }
 pub fn recovery_spec(config: &Config, kind: &str, revision: &str) -> Result<Spec> {
     require(
@@ -471,11 +468,15 @@ pub fn recovery_spec(config: &Config, kind: &str, revision: &str) -> Result<Spec
     )?;
     let spec: Spec = serde_json::from_slice(&value)?;
     require(
-        spec.schema == 1
+        matches!((spec.schema, &spec.backup), (1, None) | (2, Some(_)))
             && matches!(spec.instance_type.as_str(), "container" | "virtual-machine")
+            && (spec.instance_type != "virtual-machine" || !spec.nesting)
             && name(&spec.profile),
         "unsupported deployment schema, instance type or profile",
     )?;
+    if let Some(policy) = &spec.backup {
+        policy.validate()?;
+    }
     spec.validate_render_request(kind)?;
     storage::validate_layout(&spec.volumes)?;
     storage::bytes(&spec.root_size)?;
@@ -501,7 +502,10 @@ pub fn image_spec(
     let image = query(project, &format!("images/{fingerprint}"))?;
     require(
         image["fingerprint"] == fingerprint
-            && image["type"] == "container"
+            && matches!(
+                image["type"].as_str(),
+                Some("container" | "virtual-machine")
+            )
             && image["cached"] == false
             && image["auto_update"] == false
             && image["expires_at"] == "0001-01-01T00:00:00Z"
@@ -514,7 +518,12 @@ pub fn image_spec(
     let revision = image["properties"]["user.service.revision"]
         .as_str()
         .ok_or("missing source revision")?;
-    Ok((spec(config, kind, revision)?, kind.into(), revision.into()))
+    let spec = spec(config, kind, revision)?;
+    require(
+        image["type"] == spec.instance_type,
+        "image type differs from pinned deployment",
+    )?;
+    Ok((spec, kind.into(), revision.into()))
 }
 fn previous_image_spec(
     config: &Config,
@@ -549,11 +558,18 @@ pub fn validate_instance(
     let config = &instance["expanded_config"];
     require(
         instance["name"] == instance_name
-            && instance["type"] == "container"
+            && instance["type"] == spec.instance_type
             && instance["ephemeral"] == false
             && config["user.service.project"] == project
-            && config["security.privileged"] == "false"
-            && config["security.nesting"] == if spec.nesting { "true" } else { "false" }
+            && (if spec.instance_type == "container" {
+                config["security.privileged"] == "false"
+                    && config["security.nesting"] == if spec.nesting { "true" } else { "false" }
+            } else {
+                !spec.nesting
+                    && config["security.privileged"].is_null()
+                    && (config["security.nesting"].is_null()
+                        || config["security.nesting"] == "false")
+            })
             && config["security.guestapi"] == "true"
             && config["snapshots.schedule"]
                 .as_str()
@@ -602,7 +618,12 @@ pub fn validate_instance(
                     && d["path"] == format!("/{key}")
                     && (d["pool"] == "fast" || key == "persist-data" && d["pool"] == "bulk")
                     && d["source"] == format!("{instance_name}-{key}")
-                    && keys == BTreeSet::from(["type", "path", "pool", "source"]),
+                    && (if spec.instance_type == "virtual-machine" {
+                        d["io.bus"] == "virtiofs"
+                            && keys == BTreeSet::from(["type", "path", "pool", "source", "io.bus"])
+                    } else {
+                        keys == BTreeSet::from(["type", "path", "pool", "source"])
+                    }),
                 "invalid persistence device",
             )?,
             _ => {
@@ -968,17 +989,53 @@ pub fn prepare_root_change(
             Ok(op)
         },
     )?;
+    if project == "prod" && Path::new("/etc/backup-guests-instances.json").try_exists()? {
+        let before = image_spec(config, project, &op.plan.source.image)?
+            .0
+            .backup
+            .unwrap_or_else(crate::policy::Policy::legacy);
+        let after = op
+            .spec
+            .backup
+            .clone()
+            .unwrap_or_else(crate::policy::Policy::legacy);
+        if before != after {
+            println!(
+                "Backup policy change for {instance}\n  Current  {}\n  Proposed {}",
+                serde_json::to_string(&before)?,
+                serde_json::to_string(&after)?
+            );
+        }
+    }
     confirm_operation(&op.plan, yes)?;
     let approved = op.plan.token()?;
     let mut expected = None;
     if project == "prod" {
+        let before = if op.spec.instance_type == "virtual-machine" {
+            Some(image_spec(config, project, &op.plan.source.image)?.0)
+        } else {
+            None
+        };
         expected = Some(op.plan.source);
         let since = stamp()?.to_string();
-        let unit = format!("backup-guests-service@{}.service", instance);
+        let template =
+            if action == "rotate" && Path::new("/etc/backup-guests-instances.json").try_exists()? {
+                "backup-guests-rotation"
+            } else {
+                "backup-guests-service"
+            };
+        let unit = format!("{template}@{instance}.service");
         timed(
             &format!("running required off-host backup via {unit}"),
             || execute(cmd("systemctl").args(["start", &unit])),
         )?;
+        // The safety capture resumes a VM before upload. A deduplicated upload
+        // may finish before its agent can handle another graceful shutdown.
+        if let Some(before) = before {
+            timed("waiting for the resumed VM before rotation", || {
+                healthy(project, instance, &before)
+            })?;
+        }
         lock.args(["--require-backup", instance, &since]);
     }
     Ok((expected, approved))

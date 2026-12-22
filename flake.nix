@@ -74,6 +74,8 @@
           }
         );
       pkgs = import nixpkgs { inherit system overlays; };
+      workstation =
+        target: (import nixpkgs { system = target; }).callPackage ./packages/backup-admin/package.nix { };
       backupPackage = pkgs.callPackage ./packages/backup-guests/package.nix { };
       serviceDeployPackage = pkgs.callPackage ./packages/deploy-guest/package.nix { };
       guestStatePackage = pkgs.callPackage ./packages/guest-state/package.nix { };
@@ -220,7 +222,10 @@
       ) self.checks.${system};
 
       formatter.${system} = pkgs.nixfmt;
+      packages.aarch64-linux.backup-admin = workstation "aarch64-linux";
+      packages.aarch64-darwin.backup-admin = workstation "aarch64-darwin";
       packages.${system} = {
+        backup-admin = workstation system;
         guest-changes = pkgs.writeShellApplication {
           name = "guest-changes";
           runtimeInputs = [
@@ -291,6 +296,7 @@
       };
 
       checks.${system} = {
+        backup-admin = self.packages.${system}.backup-admin;
         nix-gc = pkgs.runCommand "nix-gc-isolated" { nativeBuildInputs = [ pkgs.nix.out ]; } ''
           bash ${./tests/nix-gc.sh}
           touch "$out"

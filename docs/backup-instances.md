@@ -1,0 +1,292 @@
+# Per-instance Borg backups
+
+This is an opt-in pilot for Borg 1.4.5. The bare-metal configuration still uses
+the shared repository. Enabling this mode starts independent histories. Keep
+the old credentials and a matching recovery tool available separately. Finish
+or reconcile all pending captures before switching. Never send a pending
+capture to another repository.
+
+[Workstation diagnostics](backup-admin.md) can check the SSH identity,
+authorization file and recovery mechanics independently. The
+[signed enrollment guide](backup-signed-enrollment.md) describes the optional
+verified handshake. The steps below cover the manual pilot.
+
+## Credentials and enrollment
+
+Use an independent encrypted repokey, random passphrase and restricted SSH key
+for each production instance. Give two instances of the same service separate
+repositories, even with identical root images. Both follow their pinned
+deployment declaration. There are no per-instance policy overrides.
+
+**Production gate.** Verify server-enforced append-only access with a disposable
+account first. Confirm that the backup login cannot use another command, SFTP,
+SCP or its own SSH configuration to rewrite committed data, change authorization,
+or compact a repository. A Borg client flag or a writable server configuration
+alone cannot provide this guarantee. The [Hetzner acceptance test](backup-testing.md#hetzner-append-only-acceptance)
+passed with two restricted keys on one disposable account. Repeat the access
+checks for the actual configuration before setting `appendOnlyConfirmed`.
+
+Replace the shared credential options only after the security and recovery
+rehearsals. Keep the package and enable settings. An example pilot configuration
+is shown below.
+
+```nix
+services.incusBackup = {
+  enable = true;
+  package = pkgs.callPackage ../../packages/backup-guests/package.nix { };
+  maintenance.pruning.enable = false;
+  perInstance = {
+    enable = true;
+    scheduling.enable = false; # Enable after checking coverage.
+    appendOnlyConfirmed = true; # Only after independent server-side testing.
+    workers = 2;
+    incremental = true;
+    bbr = true;
+  };
+};
+```
+
+1. On an independent workstation, prepare the restricted SSH account on
+   port 23 and its parent directory `borg`. Obtain the host's Ed25519
+   fingerprint from an independent source. Keep a separate full-access SSH
+   identity in a restricted 1Password maintenance item off-host. Record the
+   login, host pin and mapping between subaccount paths and maintenance paths.
+   Limit each maintenance key to the smallest practical group of repositories.
+2. In a private, unrecorded terminal run `sudo backup-guests enroll NAME`.
+   Interactive production creation also starts this wizard. It reserves a
+   random service ID and generates an Ed25519 key. On the independent
+   workstation, check that the Storage Box login starts in `/home` and
+   that `borg/NAME-12hex` resolves to the printed repository. Stop if the
+   account layout differs. Copy the wizard’s **entire line** into
+   `.ssh/authorized_keys` for port 23, including the leading `restrict,command=`.
+   No substitutions are needed. On retry, check the existing line for that
+   key and avoid duplicates. Preserve unrelated entries. Never register the
+   same key without restrictions or in the port 22 format. Keep the account
+   password off-host.
+
+   The forced command runs `borg-1.4 serve --append-only` with
+   `--restrict-to-repository` and the absolute path of this one repository.
+   Verify the installed line before typing `init` or, on resume, `confirm`.
+   Successful Borg access alone cannot prove the server enforces the rule.
+   The account needs permission to initialize that exact new path. If that
+   conflicts with the enforced restrictions, provision the empty encrypted
+   repository off-host and use the explicit completion path below.
+3. Confirm the independently obtained fingerprint. Type `init` to create a
+   new encrypted repository, then `show` to display the recovery record.
+   Save the entire record in **one 1Password item per service ID**. Link it to
+   the maintenance item, include the restricted login and the recovery
+   procedure, and use the ID in the title. The backup SSH key is replaceable.
+   Neither a private maintenance key nor a 1Password token belongs on the host.
+4. Reopen the saved item and confirm its repository ID suffix. This is an
+   operator acknowledgement. The wizard never contacts 1Password. A cancelled
+   wizard leaves a reservation and blocks capture. Rerun enrollment to resume.
+   If initialization committed before the ID was recorded, independently verify
+   the ID and use `sudo backup-guests enroll NAME ACCOUNT@HOST REPOSITORY_ID`.
+   This requires a reserved ID and an empty encrypted repository. Install
+   `ssh-key`, `passphrase` and `known-hosts` as private root-owned files in
+   `/var/lib/incus-backup-credentials/SERVICE_ID/` when provisioning manually.
+5. Run `sudo backup-guests run NAME` and check `history NAME --verify`. Use
+   `sudo backup-guests recovery-export NAME` to refresh the recovery item
+   after changes. Rehearse recovery independently before cutover.
+
+### Pausing and resuming
+
+A reservation records the service ID, live instance and volumes, pinned
+revision and image. It is excluded from repository selection until activation.
+A second enrollment for the same reservation is refused. While you work on
+SSH authorization and escrow, other services can back up. The scheduler
+reports the unprotected service and returns a failure so it stays visible.
+Rerun the same command to resume. If another operation holds the lock at
+activation, retry once it finishes. On a changed deployment, duplicate
+repository or unresolved lifecycle operation, inspect the incident first.
+Do not discard the reservation or initialize a second repository.
+
+## Controlled onboarding
+
+Stage the signed per-instance configuration with automatic scheduling off.
+The shared configuration and per-instance mode are mutually exclusive.
+Follow the [cutover checklist](backup-rollout.md)
+before changing the writer release. Keep the previous tools and history.
+
+```nix
+services.incusBackup = {
+  perInstance = {
+    scheduling.enable = false;
+    workers = 2;
+  };
+  maintenance = {
+    verification.enable = true;
+    pruning.enable = false;
+  };
+};
+```
+
+This fragment supplements the signed configuration. It disables automatic
+capture and maintenance timers. Explicit operations remain available.
+For each existing service run these commands on the host in order.
+
+```sh
+sudo backup-guests onboard NAME --plan
+sudo backup-guests onboard NAME
+sudo backup-guests migration status NAME
+```
+
+Start `backup-admin enroll NAME` on the workstation when the host waits.
+Onboarding verifies the deployment and pool capacity, performs signed
+enrollment, requests a first full capture when missing, then checks the
+remote archive ID and image presence. A matching local completion avoids
+a duplicate capture. Investigate a stale or inconsistent record before
+proceeding. No shared history is imported. Run `migration status` without a
+name to require signed coverage across the fleet. Confirm a pilot restore
+and the allowed protection gap before enabling scheduling. Pruning remains
+separate and defaults off with signed enrollment. A scheduled prune always performs a full check first.
+Review [signed removal approvals](backup-maintenance.md) before enabling it.
+
+For an unused new deployment, inspect `deploy-guest cancel prod NAME --plan`
+and run it again without `--plan` to confirm. Cancellation retains the local
+reservation record. Once writer preparation begins or a guest exists, the
+command refuses to discard the reservation. Reconcile escrow, provider
+authorization and host state explicitly.
+
+## Routine operation
+
+`backup-guests status` and `deploy-guest status prod` share one view of the
+current deployment. Use `--json` for timestamps in UTC seconds and stable
+service IDs. Use `--details` for IDs, retention, the next nominal window,
+pending work and a bounded `enroll-service status` check inside running guests.
+Guest setup is independent of backup health. Routine checks leave it unchecked.
+A changed deployment does not inherit the previous root's capture time.
+
+`backup-guests health --json` exits nonzero for missing coverage, pending
+work, expired or missing verification evidence, a lifecycle block, a low or
+unknown pool reserve, or an overdue capture. Due starts at the nominal window.
+The default overdue grace is three hours including timer jitter. Set
+`perInstance.monitoring.graceSeconds` to suit the worst-case capture time.
+A recent baseline records the last full read used by incremental verification.
+It does not establish that every archive remains readable.
+
+`backup-guests doctor` also checks each live repository, the exact latest
+verified persistence archive ID and the presence of the paired root image.
+It does not download the payload. Use `history --latest` for metadata checks
+and `verify` for full active-repository checks. A failed verification is
+reported after other active services are checked. Inspect retired history
+through the workstation using independent credentials.
+
+Monitoring defaults to the scheduling switch. Local checks run every 30 minutes
+after a ten-minute boot delay. The remote check runs daily at noon Zürich
+time plus up to 30 minutes. Failures are visible in systemd and the journal.
+For external alerts, configure existing notification units on the host.
+
+```nix
+services.incusBackup.perInstance.monitoring = {
+  failureUnit = "backup-notify.service";
+  heartbeatUnit = "backup-heartbeat.service";
+};
+```
+
+The example unit names are placeholders. Supply the units independently.
+The failure unit runs on failed backup, verification, retention and monitor
+units. The heartbeat runs only on successful local health checks. Keep
+notification credentials outside the Nix store and set a missing-heartbeat
+alarm externally. Confirm delivery and loss of heartbeat before cutover.
+Host checks measure local pools. Provider capacity and independent audit
+dates still require separate monitoring.
+
+The host defines four persistent Zürich timers at 03:15, 09:15, 15:15 and
+21:15 with up to 60 minutes of jitter. An already completed capture covers
+earlier missed windows of the same deployment. T3 selects night and afternoon
+and seven daily retention points. The other current services select night and
+seven daily, four weekly and three monthly points. Schema 1 uses that nightly
+default during transition. Schema 2 requires a policy. Manual mode requires
+an empty window list and still allows explicit and lifecycle backups. Disabled
+mode is rejected. Upgrade the host tools before importing schema 2 guests.
+
+The scheduler resolves the declared policy at the exact Git revision of the
+immutable image. Keep the deployment checkout and its revisions available.
+Guest quiescing is serialized. Up to four workers can stage, upload and read
+back different repositories. Start at two and measure memory, ZFS space and
+SSH connection use before increasing it. BBR applies only to the SSH socket.
+Missing BBR fails the connection before capture. The Borg cache is rebuildable
+and separate from the verification evidence.
+
+## What verification covers
+
+Borg deduplicates each capture within its own repository using zstd level 3.
+Manual backups, enrollment, restore, removal and rollback read all volume
+data. Rotation does too by default. A scheduled backup without a baseline
+also reads all volume data. Scheduled increments authenticate the complete layout, manifest and configuration and
+read the current repository index under the same lock. Only chunk IDs and
+sizes from the previous verified archive that still exist in that index are
+eligible for reuse. All other volume chunks are fetched and authenticated by
+Borg. Root images still receive an independent full check. The journal advances
+only after verification. Losing the receipt, pruning its baseline, replacing
+the baseline archive ID or exceeding 40 days since a full read causes a full
+readback. The reuse map is capped at two million entries per worker. Overflow
+chunks take the full read path.
+
+### Opt-in root rotation
+
+After signed enrollment and activation of a recurring full check, set
+`services.incusBackup.perInstance.incrementalRotation = true;` only if
+deferred corruption detection for reused chunks is acceptable. This is
+independent of scheduled incremental verification. Leave it off during
+migration. Check `backup-guests status NAME --details` for local eligibility.
+The live repository check makes the final decision.
+
+A rotation still takes two fresh quiesced captures. Before the rebuild the
+baseline must match the latest completed journal for the current deployment.
+After the rebuild the baseline must match the protected pre-rotation point
+recorded by the lifecycle operation. The service ID, repository, guest UUID,
+type and volumes must match. A changed volume layout or pending retry uses
+full verification. The new root requires its own verified image. A retry via
+`deploy-guest resume` uses full verification. The operator can force a fresh
+full capture at any time with `backup-guests run NAME`.
+
+### Full checks
+
+Use `backup-guests verify NAME` to check one live per-instance repository,
+including retained data. Omit the name for all active repositories.
+`--wait` waits for the lifecycle lock. Fleet checks and pruning release the
+lock after each complete repository and revalidate before starting another.
+An intervening configuration, registration or target deployment change
+requires a retry. No time limit is imposed on an individual repository.
+The runner logs lock duration for holds of at least one second.
+
+A listed chunk may have corrupted contents. Incremental verification cannot
+detect that until the next full read. On the first of each month at 05:00
+Zürich time the maintenance job runs a full Borg data check before applying
+the retention preview. It refreshes the verification baseline only for an
+unchanged inventory. There is no separate duplicate check timer when maintenance
+is enabled. Without maintenance, the monthly verification timer runs alone.
+Starting a full check invalidates the old receipt until the check succeeds. A failed maintenance operation can leave a blocking lifecycle marker. Inspect
+the incident before resolving it. Monitor both backup and maintenance failures.
+A monthly prune means the seven daily rule is applied monthly. Additional
+captures accumulate between runs and append-only space remains allocated.
+
+Compaction stays manual. Use the separate maintenance identity on a trusted
+workstation, coordinate exclusion with the host lifecycle lock, verify the
+repository, inspect unexpected deletions and allow a recovery grace period
+before reclaiming space. Do not compact during an incident. Keep provider
+snapshots and enough free space for recovery. Image archives are retained
+conservatively, including currently unreferenced images.
+
+## Recovery
+
+For signed deployments use the [replacement host procedure](backup-host-recovery.md).
+It issues a fresh writer and imports the full identity from the vault without
+requiring the original registry. A retired binding must be reauthorized
+before restore. A revoked writer cannot list archives. Use the independent
+workstation catalog to inspect those histories.
+
+For existing manual deployments use the [restore workflow](restore.md) with explicit recovery access, the
+SSH pin, the repository path and `BORG_REMOTE_PATH=borg-1.4`. Use a separate
+restricted recovery login for reads. Keep full-access maintenance off-host.
+For a manual pilot only, restore the private registry JSON from the recovery
+item to `/var/lib/incus-backup/instances/SERVICE_ID.json`, recreate the
+restricted SSH credential directory and pin, and restore the deployment
+checkout before applying a restore. Use mode 0700 for the directories and
+0600 for files. Check the repository ID against the escrowed one before
+recovery. Never overwrite another active identity or adopt history by name.
+After approved restore the worker updates the Incus UUID and owned mounts
+under the lifecycle lock. The usual mandatory fresh backup still applies.
+Retired histories are excluded from automated pruning. Migrate to signed enrollment before retirement to support supervised reactivation.

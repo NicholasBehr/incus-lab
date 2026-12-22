@@ -30,7 +30,10 @@ fn borg(multiple_operations: bool) -> Result<BorgClient> {
         },
         _ => return Err("provide separate recovery credentials using BORG_REPO (or BORG_REPO_FILE), BORG_PASSCOMMAND and BORG_RSH; see docs/restore.md".into()),
     };
-    let client = BorgClient::new(&repository)?;
+    let mut client = BorgClient::new(&repository)?;
+    if let Ok(id) = std::env::var("BORG_EXPECTED_REPOSITORY_ID") {
+        client = client.pinned(&id);
+    }
     Ok(if multiple_operations {
         client.reuse_ssh()?
     } else {
@@ -432,7 +435,7 @@ fn validate_virtiofs_opt_in(name: &str, roles: &[String]) -> Result<()> {
         "VM persistence is not explicitly opted into exclusive mmap",
     )
 }
-fn capture_time(seconds: u64) -> String {
+pub fn capture_time(seconds: u64) -> String {
     let Ok(seconds) = libc::time_t::try_from(seconds) else {
         return "unknown".into();
     };
@@ -935,7 +938,14 @@ fn worker(path: &Path) -> Result<()> {
             .join(&v.archive_path)
             .join(".incus-service-volume");
         require(
-            fs::symlink_metadata(&marker)?.is_file(),
+            fs::symlink_metadata(&marker)
+                .map_err(|e| {
+                    format!(
+                        "cannot inspect {}/.incus-service-volume in recovery point {}: {e}",
+                        v.mount, plan.point.archive
+                    )
+                })?
+                .is_file(),
             "recovery volume marker is missing or not a regular file",
         )?;
         require(
@@ -1162,7 +1172,7 @@ fn supervisor() -> Result<Command> {
     Ok(lock)
 }
 
-pub const HELP: &str = "backup-guests restore PROJECT [NAME [POINT]] [--list | --plan] [--yes-data-loss] [--replacement-image FINGERPRINT]
+pub const HELP: &str = "backup-guests restore prod NAME ARCHIVE --service-id SERVICE_ID [--plan]\nbackup-guests restore PROJECT [NAME [POINT]] [--list | --plan] [--yes-data-loss] [--replacement-image FINGERPRINT]
 
 Use --list to show recovery points or --plan to inspect the selected restore.
 POINT is a local recovery snapshot or an exact Borg archive name.
@@ -1271,8 +1281,8 @@ pub fn run(args: &[String]) -> Result<()> {
             replacement,
         );
     }
-    // Recovery credentials are supplied by the operator; never read the host's
-    // append-only backup credential to populate this picker.
+    // Only use credentials explicitly supplied by the operator or selected
+    // through the registry by full service ID. Never infer an identity by name.
     let client = if project == "prod"
         && (std::env::var_os("BORG_REPO").is_some() || std::env::var_os("BORG_REPO_FILE").is_some())
     {
@@ -1385,14 +1395,9 @@ fn restore_archive(
         .open(&path)?;
     serde_json::to_writer(&mut file, &plan)?;
     file.sync_all()?;
-    // Preserve only the explicitly supplied Borg recovery environment. Never
-    // obtain the unattended host's append-only credentials on the user's behalf.
+    // The SSH fd-passing helper also checks the enrolled destination in the worker.
     let mut lock = supervisor()?;
-    for (key, value) in std::env::vars_os() {
-        if key.to_str().is_some_and(|s| s.starts_with("BORG_")) {
-            lock.env(key, value);
-        }
-    }
+    lock.envs(std::env::vars_os().filter(|(key, _)| recovery_variable(key)));
     if plan.current.is_some() {
         let since = stamp()?.to_string();
         progress("requesting a fresh verified backup of the current service before restore");
@@ -1403,6 +1408,13 @@ fn restore_archive(
                 plan.point.manifest.instance
             ),
         ]))?;
+        if let Some(current) = &plan.current {
+            if current["type"] == "virtual-machine" && current["status"] == "Running" {
+                let source = BackupSource::read(current)?;
+                let (before, _, _) = image_spec(&config()?, "prod", &source.image)?;
+                healthy("prod", &plan.point.manifest.instance, &before)?;
+            }
+        }
         lock.args(["--require-backup", &plan.point.manifest.instance, &since]);
     }
     lock.arg("--")
@@ -1420,9 +1432,23 @@ fn restore_archive(
     })
 }
 
+fn recovery_variable(key: &std::ffi::OsStr) -> bool {
+    key == "INCUS_BACKUP_BBR_HOST" || key.to_str().is_some_and(|s| s.starts_with("BORG_"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restore_worker_keeps_borg_and_the_bbr_pin_only() {
+        assert!(recovery_variable("BORG_RSH".as_ref()));
+        assert!(recovery_variable("INCUS_BACKUP_BBR_HOST".as_ref()));
+        assert!(!recovery_variable(
+            "INCUS_BACKUP_BBR_HOST_OVERRIDE".as_ref()
+        ));
+        assert!(!recovery_variable("SSH_AUTH_SOCK".as_ref()));
+    }
+
     #[test]
     fn unified_catalog_orders_both_sources_and_separates_hosts() {
         let local = Point::Local {
@@ -1467,6 +1493,7 @@ mod tests {
     fn spec() -> Spec {
         Spec {
             schema: 1,
+            backup: None,
             instance_type: "container".into(),
             profile: "default".into(),
             root_size: "2GiB".into(),

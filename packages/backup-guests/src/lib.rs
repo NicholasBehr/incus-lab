@@ -10,10 +10,42 @@ pub mod removal;
 pub mod snapshot;
 pub mod staging;
 
+thread_local! {static SERVICE:std::cell::RefCell<String>=const{std::cell::RefCell::new(String::new())};}
+
+pub fn with_service<T>(name: &str, job: impl FnOnce() -> T) -> T {
+    let old = SERVICE.replace(format!("{name}  "));
+    let result = job();
+    SERVICE.replace(old);
+    result
+}
+
 pub fn timed<T>(message: &str, operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let message = SERVICE.with(|prefix| format!("{}{message}", prefix.borrow()));
     eprintln!("backup-guests: {message}");
     let start = std::time::Instant::now();
-    let result = operation();
+    // Long uploads and checks can go minutes without Borg output. Keep
+    // non-interactive logs quiet and never guess a percentage or an ETA.
+    let result = if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        std::thread::scope(|scope| {
+            let (done, wait) = std::sync::mpsc::channel::<()>();
+            let label = &message;
+            scope.spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    wait.recv_timeout(std::time::Duration::from_secs(15))
+                {
+                    eprintln!(
+                        "backup-guests: {label}   {}s elapsed",
+                        start.elapsed().as_secs()
+                    );
+                }
+            });
+            let result = operation();
+            drop(done);
+            result
+        })
+    } else {
+        operation()
+    };
     let status = if result.is_ok() {
         "completed"
     } else {
@@ -26,3 +58,5 @@ pub fn timed<T>(message: &str, operation: impl FnOnce() -> Result<T, String>) ->
     result
 }
 mod worker;
+
+pub mod policy;

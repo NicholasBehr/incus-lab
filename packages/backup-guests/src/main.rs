@@ -1,5 +1,6 @@
 mod cli;
 mod credential_recovery;
+mod registry;
 use backup_guests::archive::{BorgClient, Manifest};
 use backup_guests::incus_api::query;
 use backup_guests::incus_backend::IncusCli;
@@ -229,6 +230,8 @@ fn plan_instance(instance: &Instance) -> PlannedInstance {
                         | "volatile.uuid.generation"
                         | "volatile.base_image"
                         | "user.service.revision"
+                        | "user.service.kind"
+                        | "user.service.backup-point"
                 )
             })
             .map(|(k, v)| (k.clone(), v.clone()))
@@ -496,172 +499,309 @@ fn archive_one(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureMode<'a> {
+    Full,
+    Scheduled(&'a str),
+    Rotation,
+    AfterRotation,
+}
+
 fn run_backup_locked(
     store: &JournalStore,
     only: Option<&str>,
     approved: Option<&Plan>,
+    mode: CaptureMode<'_>,
 ) -> Result<(), String> {
+    let window = match mode {
+        CaptureMode::Scheduled(w) => Some(w),
+        _ => None,
+    };
     store.require_no_lifecycle()?;
     let plan = selected_plan(only)?;
     if approved.is_some_and(|approved| *approved != plan) {
         return Err("backup discovery changed after approval; retry".into());
     }
-    let mut failures = Vec::new();
-    let repository = borg_repository()?;
-    let borg = BorgClient::new(&repository)?.reuse_ssh()?;
     let host = host_name()?;
     let host = host.as_str();
     let runtime = Path::new("/run/incus-backup");
     fs::create_dir_all(runtime).map_err(|error| format!("create runtime directory: {error}"))?;
     fs::set_permissions(runtime, fs::Permissions::from_mode(0o700))
         .map_err(|error| format!("protect runtime directory: {error}"))?;
-    let backend = IncusCli::production_local();
-    let mut verified = Default::default();
-    let mut replayed = BTreeSet::new();
-    let (mut batch, pending) = CaptureBatch::open(store)?;
-    let pending: Vec<_> = pending
-        .into_iter()
-        .filter(|journal| only.is_none_or(|name| journal.instance == name))
-        .collect();
-    if !pending.is_empty() {
-        timed("checking Borg repository access", || borg.preflight())?;
-    }
-    let mut counts = BTreeMap::new();
-    for journal in &pending {
-        *counts.entry(journal.instance.clone()).or_insert(0) += 1;
-    }
-    for journal in pending {
-        replayed.insert(journal.instance.clone());
-        let result = (|| -> Result<(), String> {
-            if counts[&journal.instance] != 1 {
-                return Err("multiple pending recovery points".into());
-            }
-            let instance = plan
-                .instances
-                .iter()
-                .find(|instance| instance.name == journal.instance)
-                .ok_or("pending service missing from plan")?;
-            if !instance.violations.is_empty() {
-                return Err(instance.violations.join("; "));
-            }
-            if journal.phase == Phase::Archived {
-                return cleanup_archived(store, &borg, &journal, host, None);
-            }
-            let journal = match journal.phase {
-                Phase::Snapshotted => resume_if_needed(store, &backend, &journal)?,
-                Phase::Resumed => journal.clone(),
-                _ => return Err("capture requires manual reconciliation".into()),
-            };
-            archive_one(&mut verified, store, &borg, &journal, host)
-        })();
-        if let Err(error) = result {
-            failures.push(format!("{}: {error}", journal.instance));
-        }
-    }
-    // The zero-capacity handoff bounds successful work to one upload and
-    // one capture. A running guest is resumed before the producer can block.
-    // Only the consumer owns Borg, stages mounts and cleans up snapshots.
-    std::thread::scope(|scope| {
-        let (send, receive) = std::sync::mpsc::sync_channel(0);
-        let needs_preflight = replayed.is_empty();
-        let first_image = plan
-            .instances
+    let (batch, pending) = CaptureBatch::open(store)?;
+    let batch = std::sync::Mutex::new(batch);
+    let run = |instances: &[PlannedInstance],
+               only: Option<&str>,
+               borg: BorgClient,
+               binding: Option<&backup_guests::journal::BackupIdentity>|
+     -> Result<(), String> {
+        let backend = IncusCli::production_local();
+        let mut failures = Vec::new();
+        let mut verified = Default::default();
+        let mut replayed = BTreeSet::new();
+        let batch = &batch;
+        let pending: Vec<_> = pending
             .iter()
-            .find(|p| p.violations.is_empty())
-            .and_then(|p| p.identity.get("volatile.base_image"))
-            .cloned();
-        let capture = move || {
-            let mut capture_errors = Vec::new();
-            for instance in &plan.instances {
-                if replayed.contains(&instance.name) {
-                    continue;
+            .filter(|journal| only.is_none_or(|name| journal.instance == name))
+            .collect();
+        if !pending.is_empty() {
+            timed("checking Borg repository access", || borg.preflight())?;
+        }
+        let mut counts = BTreeMap::new();
+        for journal in &pending {
+            *counts.entry(journal.instance.clone()).or_insert(0) += 1;
+        }
+        for journal in pending {
+            replayed.insert(journal.instance.clone());
+            let result = (|| -> Result<(), String> {
+                if journal.binding.as_ref() != binding {
+                    return Err("pending capture belongs to a different repository".into());
                 }
-                let result = (|| -> Result<Journal, String> {
-                    if !instance.violations.is_empty() {
-                        return Err(format!(
-                            "violates the service contract: {}",
-                            instance.violations.join("; ")
-                        ));
-                    }
-                    check_capacity(instance)?;
-                    let state = backend.instance(PROJECT, &instance.name)?;
-                    if state.kind != instance.kind
-                        || state.status != instance.status
-                        || state.ephemeral
-                    {
-                        return Err(format!("{} changed since planning", instance.name));
-                    }
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map_err(|error| error.to_string())?
-                        .as_nanos();
-                    let point = format!("backup-guests-{now}-{}", std::process::id());
-                    let intent = Journal {
-                        schema_version: 1,
-                        project: PROJECT.into(),
-                        instance: instance.name.clone(),
-                        instance_kind: state.kind,
-                        instance_id: state.id,
-                        original_status: state.status,
-                        recovery_point: point.clone(),
-                        snapshots: instance
-                            .volumes
-                            .iter()
-                            .map(|volume| SnapshotIntent {
-                                pool: volume.pool.clone(),
-                                volume: volume.source.clone(),
-                                snapshot: point.clone(),
-                            })
-                            .collect(),
-                        phase: Phase::Prepared,
-                    };
-                    timed(
-                        &format!("capturing and resuming prod/{}", instance.name),
-                        || batch.capture(&backend, &intent),
-                    )
-                })();
-                match result {
-                    Ok(captured) => {
-                        if send.send(captured).is_err() {
-                            break;
-                        }
-                    }
-                    Err(error) => capture_errors.push(format!("{}: {error}", instance.name)),
+                if counts[&journal.instance] != 1 {
+                    return Err("multiple pending recovery points".into());
                 }
-            }
-            capture_errors
-        };
-        let mut producer = None;
-        if needs_preflight {
-            let result = timed("checking Borg repository access and planned image", || {
-                borg.preflight_capture(first_image.as_deref(), &mut verified, || {
-                    producer = Some(scope.spawn(capture));
-                })
-            });
+                let instance = instances
+                    .iter()
+                    .find(|instance| instance.name == journal.instance)
+                    .ok_or("pending service missing from plan")?;
+                if !instance.violations.is_empty() {
+                    return Err(instance.violations.join("; "));
+                }
+                if journal.phase == Phase::Archived {
+                    return cleanup_archived(store, &borg, journal, host, None);
+                }
+                let guard = batch.lock().map_err(|_| "capture lock poisoned")?;
+                let journal = match journal.phase {
+                    Phase::Snapshotted => resume_if_needed(store, &backend, journal)?,
+                    Phase::Resumed => journal.clone(),
+                    _ => return Err("capture requires manual reconciliation".into()),
+                };
+                drop(guard);
+                archive_one(&mut verified, store, &borg, &journal, host)
+            })();
             if let Err(error) = result {
-                if producer.is_none() {
-                    return Err(error);
+                failures.push(format!("{}: {error}", journal.instance));
+            }
+        }
+        // The zero-capacity handoff bounds successful work to one upload and
+        // one capture. A running guest is resumed before the producer can block.
+        // Only the consumer owns Borg, stages mounts and cleans up snapshots.
+        std::thread::scope(|scope| {
+            let (send, receive) = std::sync::mpsc::sync_channel(0);
+            let needs_preflight = replayed.is_empty();
+            let first_image = instances
+                .iter()
+                .find(|p| p.violations.is_empty())
+                .and_then(|p| p.identity.get("volatile.base_image"))
+                .cloned();
+            let capture = move || {
+                let mut capture_errors = Vec::new();
+                for instance in instances {
+                    if replayed.contains(&instance.name) {
+                        continue;
+                    }
+                    let result = (|| -> Result<Journal, String> {
+                        if !instance.violations.is_empty() {
+                            return Err(format!(
+                                "violates the service contract: {}",
+                                instance.violations.join("; ")
+                            ));
+                        }
+                        let mut batch = batch.lock().map_err(|_| "capture lock poisoned")?;
+                        check_capacity(instance)?;
+                        let state = backend.instance(PROJECT, &instance.name)?;
+                        if instance.identity.get("volatile.uuid") != Some(&state.id)
+                            || state.kind != instance.kind
+                            || state.status != instance.status
+                            || state.ephemeral
+                        {
+                            return Err(format!("{} changed since planning", instance.name));
+                        }
+                        let now = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map_err(|error| error.to_string())?
+                            .as_nanos();
+                        let point = format!("backup-guests-{now}-{}", std::process::id());
+                        let intent = Journal {
+                            binding: binding.cloned(),
+                            window: window.map(str::to_owned),
+                            schema_version: 1,
+                            project: PROJECT.into(),
+                            instance: instance.name.clone(),
+                            instance_kind: state.kind,
+                            instance_id: state.id,
+                            original_status: state.status,
+                            recovery_point: point.clone(),
+                            snapshots: instance
+                                .volumes
+                                .iter()
+                                .map(|volume| SnapshotIntent {
+                                    pool: volume.pool.clone(),
+                                    volume: volume.source.clone(),
+                                    snapshot: point.clone(),
+                                })
+                                .collect(),
+                            phase: Phase::Prepared,
+                        };
+                        timed(
+                            &format!("capturing and resuming prod/{}", instance.name),
+                            || batch.capture(&backend, &intent),
+                        )
+                    })();
+                    match result {
+                        Ok(captured) => {
+                            if send.send(captured).is_err() {
+                                break;
+                            }
+                        }
+                        Err(error) => capture_errors.push(format!("{}: {error}", instance.name)),
+                    }
                 }
-                // Access was confirmed. Retry the speculative image read
-                // against the staged manifest before attempting an upload.
-                eprintln!("image preverification failed, will recheck at upload: {error}");
+                capture_errors
+            };
+            let mut producer = None;
+            if needs_preflight {
+                let result = timed("checking Borg repository access and planned image", || {
+                    borg.preflight_capture(first_image.as_deref(), &mut verified, || {
+                        producer = Some(scope.spawn(capture));
+                    })
+                });
+                if let Err(error) = result {
+                    if producer.is_none() {
+                        return Err(error);
+                    }
+                    // Access was confirmed. Retry the speculative image read
+                    // against the staged manifest before attempting an upload.
+                    eprintln!("image preverification failed, will recheck at upload: {error}");
+                }
+            } else {
+                producer = Some(scope.spawn(capture));
             }
+            for captured in receive {
+                if let Err(error) = archive_one(&mut verified, store, &borg, &captured, host) {
+                    failures.push(format!("{}: {error}", captured.instance));
+                }
+            }
+            failures.extend(
+                producer
+                    .expect("preflight started capture")
+                    .join()
+                    .expect("capture thread panicked"),
+            );
+            Ok::<(), String>(())
+        })?;
+        if failures.is_empty() {
+            Ok(())
         } else {
-            producer = Some(scope.spawn(capture));
+            Err(failures.join("\n"))
         }
-        for captured in receive {
-            if let Err(error) = archive_one(&mut verified, store, &borg, &captured, host) {
-                failures.push(format!("{}: {error}", captured.instance));
+    };
+    let Some(settings) = registry::settings()? else {
+        if window.is_some() {
+            return Err("named windows require per-instance enrollment".into());
+        }
+        return run(
+            &plan.instances,
+            only,
+            BorgClient::new(&borg_repository()?)?.reuse_ssh()?,
+            None,
+        );
+    };
+    let records = registry::all()?;
+    let nominal = window
+        .map(|w| registry::nominal(&settings.windows[w]))
+        .transpose()?;
+    let completed = if nominal.is_some()
+        || matches!(mode, CaptureMode::Rotation | CaptureMode::AfterRotation)
+    {
+        store.pending()?
+    } else {
+        vec![]
+    };
+    let mut jobs = Vec::new();
+    let mut failures = Vec::new();
+    if only.is_none() {
+        for b in records.iter().filter(|b| !b.retired() && !b.reserved()) {
+            if !plan.instances.iter().any(|i| i.name == b.name) {
+                failures.push(format!("{} missing from production discovery", b.name));
             }
         }
-        failures.extend(
-            producer
-                .expect("preflight started capture")
-                .join()
-                .expect("capture thread panicked"),
-        );
-        Ok::<(), String>(())
-    })?;
+    }
+    for instance in &plan.instances {
+        let decision = (|| -> Result<_, String> {
+            let b = &records[registry::active(&records, &instance.name)?];
+            let policy = b.policy(instance)?;
+            let identity = b.identity(instance)?;
+            let already_captured = nominal.is_some_and(|due| {
+                last_matching_capture(&completed, instance, &identity).is_some_and(|t| t >= due)
+            });
+            let due = (!already_captured
+                && window.is_none_or(|w| policy.windows.iter().any(|v| v == w)))
+                || pending.iter().any(|j| j.instance == instance.name);
+            Ok(due.then_some((instance, b)))
+        })();
+        match decision {
+            Ok(Some(job)) => jobs.push(job),
+            Ok(None) => (),
+            Err(e) => failures.push(format!("{}: {e}", instance.name)),
+        }
+    }
+    for j in &pending {
+        if only.is_none_or(|n| n == j.instance) && !jobs.iter().any(|(i, _)| i.name == j.instance) {
+            failures.push(format!("{} has an unresolved pending capture", j.instance));
+        }
+    }
+    let queue = std::sync::Mutex::new(jobs.into_iter());
+    let worker = || {
+        let mut errors = Vec::new();
+        loop {
+            let Some((instance, b)) = queue.lock().unwrap().next() else {
+                break;
+            };
+            let result = backup_guests::with_service(&instance.name, || -> Result<(), String> {
+                let mut client = b.client(&settings)?;
+                let identity = b.identity(instance)?;
+                if matches!(mode, CaptureMode::Rotation | CaptureMode::AfterRotation) {
+                    let baseline = if !settings.incremental_rotation
+                        || !b.signed()
+                        || pending.iter().any(|j| j.instance == instance.name)
+                    {
+                        None
+                    } else if mode == CaptureMode::AfterRotation {
+                        rotation_source(&completed, instance, &identity)
+                    } else {
+                        latest_matching_point(&completed, instance, &identity)
+                    };
+                    if let Some(j) = baseline {
+                        let archive =
+                            format!("{host}--prod--{}--{}", instance.name, j.recovery_point);
+                        client = client.rotation_baseline(archive);
+                        eprintln!("Checking the rotation baseline for {}. Reused data relies on periodic full checks.", instance.name);
+                    } else {
+                        eprintln!("Reading all volume data for rotation of {}.", instance.name);
+                    }
+                } else if settings.incremental && window.is_some() {
+                    client = client.incremental();
+                }
+                run(
+                    std::slice::from_ref(instance),
+                    Some(&instance.name),
+                    client.reuse_ssh()?,
+                    Some(&identity),
+                )
+            });
+            if let Err(e) = result {
+                errors.push(format!("{}: {e}", instance.name));
+            }
+        }
+        errors
+    };
+    std::thread::scope(|s| {
+        let handles: Vec<_> = (0..settings.workers).map(|_| s.spawn(worker)).collect();
+        for handle in handles {
+            failures.extend(handle.join().expect("backup worker panicked"));
+        }
+    });
     if failures.is_empty() {
         Ok(())
     } else {
@@ -669,21 +809,131 @@ fn run_backup_locked(
     }
 }
 
-fn verify_backup(wait: bool) -> Result<(), String> {
-    let repository = borg_repository()?;
-    let borg = BorgClient::new(&repository)?;
-    let _store = JournalStore::open_with_wait(Path::new("/var/lib/incus-backup/journals"), wait)?;
-    borg.verify_data()?;
+// Yield only at a completed repository boundary. Never carry an approval,
+// writer, inventory, or pending-operation decision across the unlock.
+fn next_repository(
+    store: JournalStore,
+    wait: bool,
+    settings: &registry::Settings,
+    records: &[registry::Binding],
+    instance: &PlannedInstance,
+) -> Result<JournalStore, String> {
+    drop(store);
+    let guard = JournalStore::open_with_wait(Path::new("/var/lib/incus-backup/journals"), wait)?;
+    guard.require_no_lifecycle()?;
+    if registry::settings()?.as_ref() != Some(settings)
+        || registry::all()? != records
+        || selected_plan(Some(&instance.name))?.instances.as_slice()
+            != std::slice::from_ref(instance)
+    {
+        return Err(format!(
+            "deployment or registry changed before checking {}. Retry maintenance",
+            instance.name
+        ));
+    }
+    Ok(guard)
+}
+
+fn verify_backup(wait: bool, only: Option<&str>) -> Result<(), String> {
+    let mut store =
+        JournalStore::open_with_wait(Path::new("/var/lib/incus-backup/journals"), wait)?;
+    store.require_no_lifecycle()?;
+    if let Some(settings) = registry::settings()? {
+        let mut failures = Vec::new();
+        let records = registry::all()?;
+        let plan = selected_plan(only)?;
+        for (index, i) in plan.instances.iter().enumerate() {
+            if index > 0 {
+                store = next_repository(store, wait, &settings, &records, i)?;
+            }
+            println!("Checking {}", i.name);
+            let result = (|| {
+                let b = &records[registry::active(&records, &i.name)?];
+                b.policy(i)?;
+                let client = b.client(&settings)?;
+                timed(&format!("full data check for {}", i.name), || {
+                    client.verify_data()
+                })
+            })();
+            if let Err(e) = result {
+                failures.push(format!("{}: {e}", i.name));
+            }
+        }
+        for b in records.iter().filter(|b| !b.retired() && !b.reserved()) {
+            if only.is_none() && !plan.instances.iter().any(|i| i.name == b.name) {
+                failures.push(format!("{} missing from production discovery", b.name))
+            }
+        }
+        if !failures.is_empty() {
+            return Err(failures.join("\n"));
+        }
+        if plan.instances.is_empty() {
+            return Err("no active repositories to verify".into());
+        }
+    } else {
+        if only.is_some() {
+            return Err("verify NAME requires per-instance repositories. Use verify for the shared repository".into());
+        }
+        BorgClient::new(&borg_repository()?)?.verify_data()?;
+    }
     println!("Borg repository data verified");
     Ok(())
 }
 
 fn maintenance(scope: &cli::Scope) -> Result<(), String> {
     load_environment()?;
-    let store =
+    let mut store =
         JournalStore::open_with_wait(Path::new("/var/lib/incus-backup/journals"), scope.wait)?;
     store.require_no_lifecycle()?;
-    let borg = BorgClient::new(&borg_repository()?)?.reuse_ssh()?;
+    if let Some(settings) = registry::settings()? {
+        let plan = selected_plan(scope.name.as_deref())?;
+        let records = registry::all()?;
+        let mut tasks = Vec::new();
+        for i in &plan.instances {
+            let b = &records[registry::active(&records, &i.name)?];
+            let policy = b.policy(i)?;
+            tasks.push((
+                b,
+                policy.retention,
+                i.identity.get("user.service.backup-point").cloned(),
+            ));
+        }
+        for (index, (b, retention, protected)) in tasks.into_iter().enumerate() {
+            if index > 0 {
+                store = next_repository(
+                    store,
+                    scope.wait,
+                    &settings,
+                    &records,
+                    &plan.instances[index],
+                )?;
+            }
+            println!("{}  {}", b.name, retention.flags()?.join(" "));
+            maintain_one(
+                scope,
+                &store,
+                b.client(&settings)?
+                    .with_retention(retention)
+                    .protect(protected)
+                    .reuse_ssh()?,
+                Some(&b.name),
+            )?;
+        }
+        return Ok(());
+    }
+    maintain_one(
+        scope,
+        &store,
+        BorgClient::new(&borg_repository()?)?.reuse_ssh()?,
+        scope.name.as_deref(),
+    )
+}
+fn maintain_one(
+    scope: &cli::Scope,
+    store: &JournalStore,
+    borg: BorgClient,
+    only: Option<&str>,
+) -> Result<(), String> {
     let journals = store.pending()?;
     if journals
         .iter()
@@ -692,10 +942,15 @@ fn maintenance(scope: &cli::Scope) -> Result<(), String> {
         return Err("maintenance refused while recovery points are pending".into());
     }
     let host = host_name()?;
-    let only = scope.name.as_deref();
     let mut snapshots = backup_guests::local::snapshots(PROJECT, Some(&journals))?;
     snapshots.retain(|s| only.is_none_or(|name| s.instance == name));
     let preview = borg.prune(&host, only, true)?;
+    if registry::settings()?.is_some() {
+        println!(
+            "Proposed removal IDs  {}",
+            serde_json::to_string(&preview.removals()).map_err(|e| e.to_string())?
+        );
+    }
     for report in &preview.reports {
         println!("{report}");
     }
@@ -707,6 +962,19 @@ fn maintenance(scope: &cli::Scope) -> Result<(), String> {
         "Apply this Borg retention and local snapshot cleanup",
         scope.yes,
     )?;
+    if let (Some(name), Some(settings)) = (only, registry::settings()?) {
+        let records = registry::all()?;
+        let b = &records[registry::active(&records, name)?];
+        let i = &selected_plan(Some(name))?.instances[0];
+        b.authorize_prune(&settings, &preview.removals())?;
+        if !borg.matches_policy(
+            &b.identity(i)?,
+            &b.policy(i)?.retention,
+            i.identity.get("user.service.backup-point"),
+        ) {
+            return Err("deployment or retention changed after approval".into());
+        }
+    }
     let mut current = backup_guests::local::snapshots(PROJECT, Some(&store.pending()?))?;
     current.retain(|s| only.is_none_or(|name| s.instance == name));
     if snapshots != current || borg.prune(&host, only, true)? != preview {
@@ -824,21 +1092,73 @@ fn run_command(scope: &cli::Scope) -> Result<(), String> {
             store.require_no_lifecycle()?;
         }
     }
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&preview).map_err(|e| e.to_string())?
-    );
+    let mut invalid_binding = false;
+    if registry::settings()?.is_some() {
+        let all = registry::all()?;
+        for (index, i) in plan.instances.iter().enumerate() {
+            let binding = (|| -> Result<_, String> {
+                let b = &all[registry::active(&all, &i.name)?];
+                Ok((b.path(), b.policy(i)?, b.identity(i)?))
+            })();
+            match binding {
+                Ok((path, policy, identity)) => {
+                    preview["instances"][index]["backup"] =
+                        serde_json::json!({"identity":identity,"path":path,"policy":policy});
+                    if !scope.plan {
+                        println!("{} → {}  full verification", i.name, path);
+                    }
+                }
+                Err(error) if scope.plan => {
+                    invalid_binding = true;
+                    preview["instances"][index]["backup"] = serde_json::json!({"blocked":error});
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
     if scope.plan {
-        return if plan.instances.iter().any(|i| !i.violations.is_empty()) {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&preview).map_err(|e| e.to_string())?
+        );
+        return if invalid_binding || plan.instances.iter().any(|i| !i.violations.is_empty()) {
             Err("backup plan contains contract violations".into())
         } else {
             Ok(())
         };
     }
+    println!(
+        "{:<22} {:<16} {:<10} PERSISTENT VOLUMES",
+        "PRODUCTION SERVICE", "TYPE", "STATE"
+    );
     for instance in &plan.instances {
+        println!(
+            "{:<22} {:<16} {:<10} {}",
+            instance.name,
+            instance.kind,
+            instance.status,
+            instance
+                .volumes
+                .iter()
+                .map(|v| format!("{}/{}", v.pool, v.source))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        for violation in &instance.violations {
+            eprintln!("  Blocked: {violation}");
+        }
         if instance.violations.is_empty() {
             check_capacity(instance)?;
         }
+    }
+    for record in pending.iter().filter(|p| {
+        only.is_none_or(|n| p.instance == n)
+            && !matches!(p.phase, Phase::Cleaned | Phase::Abandoned)
+    }) {
+        println!(
+            "Resume {}  {}  {:?}",
+            record.instance, record.recovery_point, record.phase
+        );
     }
     confirm(
         "Back up these production services (running guests are briefly stopped)",
@@ -849,43 +1169,161 @@ fn run_command(scope: &cli::Scope) -> Result<(), String> {
         store.as_ref().ok_or("missing backup lock")?,
         only,
         Some(&plan),
+        CaptureMode::Full,
     )
 }
 
 fn history(scope: &cli::Scope) -> Result<(), String> {
     load_environment()?;
-    let client = BorgClient::new(&borg_repository()?)?;
-    let points = client.history(scope.name.as_deref(), scope.verify)?;
+    let mut points = Vec::new();
+    let mut failures = Vec::new();
+    if let Some(settings) = registry::settings()? {
+        for b in registry::selected(scope.name.as_deref())? {
+            if b.retired() && !scope.json {
+                eprintln!("{} retired or awaiting restore. Use backup-admin recover-host --plan for independently accessible history.", b.path());
+            }
+            match b
+                .client(&settings)
+                .and_then(|c| c.history(Some(&b.name), scope.verify))
+            {
+                Ok(entries) => points.extend(entries),
+                Err(e) => failures.push(format!("{}: {e}", b.name)),
+            }
+        }
+    } else {
+        points =
+            BorgClient::new(&borg_repository()?)?.history(scope.name.as_deref(), scope.verify)?;
+    }
+    if points.is_empty() && !failures.is_empty() {
+        return Err(failures.join("\n"));
+    }
     if scope.name.is_some() && points.is_empty() {
         return Err("requested production service has no Borg history".into());
     }
-    let mut failures = Vec::new();
+    use backup_guests::lifecycle::restore::capture_time;
+    let mut seen = BTreeSet::new();
+    points.sort_by_key(|(p, _)| {
+        std::cmp::Reverse(p.manifest.recovery_metadata.capture_timestamp_unix)
+    });
+    if scope.latest {
+        points.retain(|(p, _)| {
+            seen.insert((
+                p.manifest.host.clone(),
+                p.manifest.instance.clone(),
+                p.manifest.binding.as_ref().map(|b| b.service_id.clone()),
+            ))
+        });
+    }
+    let hosts = points
+        .iter()
+        .map(|(p, _)| p.manifest.host.clone())
+        .collect::<BTreeSet<_>>();
+    let mut ids: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for (p, _) in &points {
+        if let Some(b) = &p.manifest.binding {
+            ids.entry(p.manifest.instance.clone())
+                .or_default()
+                .insert(b.service_id.clone());
+        }
+    }
+    let label = |m: &Manifest| {
+        if let Some(b) = &m.binding {
+            if ids[&m.instance].len() > 1 {
+                return format!("{}-{}", m.instance, &b.service_id[..12]);
+            }
+        }
+        if hosts.len() == 1 {
+            m.instance.clone()
+        } else {
+            format!("{}/{}", m.host, m.instance)
+        }
+    };
+    let width = points
+        .iter()
+        .map(|(p, _)| label(&p.manifest).len())
+        .max()
+        .unwrap_or_default()
+        .max(12);
+    if !scope.json {
+        if points.is_empty() {
+            println!("No production recovery points found.");
+            return Ok(());
+        }
+        if hosts.len() == 1 {
+            println!("Production recovery points on {}", hosts.first().unwrap());
+        }
+        println!(
+            "{:<19}  {:<width$}  TYPE  VERSION     REVISION  IMAGE     CHECK",
+            "CAPTURED (UTC)",
+            if hosts.len() == 1 {
+                "SERVICE"
+            } else {
+                "HOST/SERVICE"
+            }
+        );
+    }
     for (point, checked) in &points {
         let m = &point.manifest;
+        let meta = &m.recovery_metadata;
+        let revision = meta.configuration_revision.as_deref().unwrap_or("-");
         if !scope.json {
+            let date = capture_time(meta.capture_timestamp_unix);
+            let version = meta
+                .image_properties
+                .get("user.service.version")
+                .filter(|s| {
+                    !s.is_empty()
+                        && s.len() <= 32
+                        && s.bytes().all(|v| v.is_ascii_digit() || v == b'.')
+                })
+                .map_or("-", String::as_str);
+            let status = match checked {
+                Err(_) if !point.image_retained => "FAILED (image missing)",
+                Err(_) => "FAILED",
+                Ok(()) if scope.verify => "data",
+                Ok(()) => "metadata",
+            };
             println!(
-                "{}/{}/{} {} {} revision={} image={} {}",
-                m.host,
-                m.project,
-                m.instance,
-                m.recovery_metadata.capture_timestamp_unix,
-                m.instance_type,
-                m.recovery_metadata
-                    .configuration_revision
-                    .as_deref()
-                    .unwrap_or("unknown"),
-                m.recovery_metadata.root_image,
-                match &checked {
-                    Ok(()) if scope.verify => "data verified",
-                    Ok(()) => "metadata checked; data not verified",
-                    Err(_) => "FAILED",
-                }
+                "{:<19}  {:<width$}  {:<4}  {:<10}  {:<8.8}  {:<8.8}  {status}",
+                date.trim_end_matches(" UTC"),
+                label(m),
+                if m.instance_type == "container" {
+                    "CT"
+                } else {
+                    "VM"
+                },
+                version,
+                revision,
+                meta.root_image
             );
-            println!("  {}", point.archive);
+            if scope.details {
+                if let Some(b) = &m.binding {
+                    println!(
+                        "  Service ID  {}\n  Repository  {}",
+                        b.service_id, b.repository_id
+                    );
+                }
+                println!(
+                    "  Archive   {}\n  Revision  {}\n  Image     {}",
+                    point.archive, revision, meta.root_image
+                );
+            }
         }
         if let Err(error) = checked {
             failures.push(format!("{}: {error}", point.archive));
         }
+    }
+    if !scope.json {
+        println!(
+            "{} shown, {} errors. {}",
+            points.len(),
+            failures.len(),
+            if scope.verify {
+                "Successful rows have data verified."
+            } else {
+                "Metadata checked, data not verified. Use --details for IDs."
+            }
+        );
     }
     if scope.json {
         println!(
@@ -911,7 +1349,20 @@ fn remove_history(service: &str, yes: bool) -> Result<(), String> {
         return Err("usage: backup-guests remove NAME [--yes-data-loss]".into());
     }
     load_environment()?;
-    let borg = BorgClient::new(&borg_repository()?)?.reuse_ssh()?;
+    let borg = if let Some(settings) = registry::settings()? {
+        let records = registry::selected(Some(service))?;
+        if records.len() != 1 || !records[0].retired() {
+            return Err("removal requires one unambiguous retired repository".into());
+        }
+        if records[0].signed() {
+            return Err(
+                "signed retired history is protected. Preserve it for independent recovery".into(),
+            );
+        }
+        records[0].client(&settings)?.reuse_ssh()?
+    } else {
+        BorgClient::new(&borg_repository()?)?.reuse_ssh()?
+    };
     let store = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))?;
     store.require_no_lifecycle()?;
     if store
@@ -1014,6 +1465,52 @@ fn backup_time(record: &Journal) -> Option<u128> {
         .ok()
 }
 
+fn last_matching_capture(
+    journals: &[Journal],
+    instance: &PlannedInstance,
+    identity: &backup_guests::journal::BackupIdentity,
+) -> Option<u128> {
+    latest_matching_point(journals, instance, identity).and_then(backup_time)
+}
+
+fn latest_matching_point<'a>(
+    journals: &'a [Journal],
+    instance: &PlannedInstance,
+    identity: &backup_guests::journal::BackupIdentity,
+) -> Option<&'a Journal> {
+    let uuid = instance.identity.get("volatile.uuid")?;
+    journals
+        .iter()
+        .filter(|j| {
+            j.binding.as_ref() == Some(identity)
+                && j.instance_kind == instance.kind
+                && matches_capture(j, &instance.name, uuid, &instance.volumes)
+        })
+        .filter(|j| backup_time(j).is_some())
+        .max_by_key(|j| backup_time(j))
+}
+
+// The root changed. Only its explicit, freshly protected predecessor may
+// provide a chunk baseline, never proof of coverage of the new root.
+fn rotation_source<'a>(
+    journals: &'a [Journal],
+    instance: &PlannedInstance,
+    identity: &backup_guests::journal::BackupIdentity,
+) -> Option<&'a Journal> {
+    let uuid = instance.identity.get("volatile.uuid")?;
+    let point = instance.identity.get("user.service.backup-point")?;
+    journals.iter().find(|j| {
+        j.recovery_point == *point
+            && j.window.is_none()
+            && j.instance_kind == instance.kind
+            && j.binding.as_ref().is_some_and(|prior| {
+                prior.service_id == identity.service_id
+                    && prior.repository_id == identity.repository_id
+            })
+            && matches_capture(j, &instance.name, uuid, &instance.volumes)
+    })
+}
+
 fn fresh_backup(
     record: &Journal,
     name: &str,
@@ -1021,11 +1518,21 @@ fn fresh_backup(
     volumes: &[PlannedVolume],
     since: u128,
 ) -> bool {
+    record.window.is_none()
+        && backup_time(record).is_some_and(|time| time >= since)
+        && matches_capture(record, name, instance_id, volumes)
+}
+
+fn matches_capture(
+    record: &Journal,
+    name: &str,
+    instance_id: &str,
+    volumes: &[PlannedVolume],
+) -> bool {
     record.project == PROJECT
         && record.instance == name
         && record.instance_id == instance_id
         && record.phase == Phase::Cleaned
-        && backup_time(record).is_some_and(|time| time >= since)
         && record.snapshots.len() == volumes.len()
         && volumes.iter().all(|volume| {
             record
@@ -1038,6 +1545,16 @@ fn fresh_backup(
 // Operator backup commands default to the host append-only identity. Recovery
 // export and full-access compaction keep their separate credential boundaries.
 fn load_environment() -> Result<(), String> {
+    if registry::settings()?.is_some() {
+        if std::env::vars_os()
+            .any(|(k, _)| k.as_encoded_bytes().starts_with(b"BORG_") && k != "BORG_HOST_ID")
+        {
+            return Err(
+                "per-instance operations require a clean Borg credential environment".into(),
+            );
+        }
+        return Ok(());
+    }
     if std::env::var_os("BORG_REPO").is_none() && std::env::var_os("BORG_REPO_FILE").is_none() {
         let environment: BTreeMap<String, Option<String>> = serde_json::from_slice(
             &fs::read("/etc/backup-guests-environment.json").map_err(|e| e.to_string())?,
@@ -1069,21 +1586,40 @@ fn load_environment() -> Result<(), String> {
     Ok(())
 }
 
-fn configured_repository() -> Result<(), String> {
+fn configured_repository(name: &str) -> Result<(), String> {
     load_environment()?;
+    if let Some(settings) = registry::settings()? {
+        let records = registry::all()?;
+        let b = &records[registry::active(&records, name)?];
+        b.policy(&selected_plan(Some(name))?.instances[0])?;
+        return b.client(&settings)?.preflight();
+    }
     BorgClient::new(&borg_repository()?)?.preflight()
 }
 
 const HELP: &str = "backup-guests manages recovery points and restores services.
 
+  status [NAME] [--details | --json]
+  health [NAME] [--json]
+  doctor [NAME] [--json]
+  migration baseline [NAME]
+  migration status [NAME] [--json]
+  migration check MAX_GAP_SECONDS [NAME]
+  onboard NAME [--plan]
+  cancel NAME [--plan]
+  maintenance audit|revoked|compact [SERVICE_ID]
+  rotate-writer NAME [--plan]
+  recover-host NAME SERVICE_ID REPOSITORY_ID
+  restore prod NAME ARCHIVE --service-id SERVICE_ID [--plan]
+  enroll NAME [ACCOUNT@HOST REPOSITORY_ID]
   run [NAME] [--plan | --yes [--wait]]
-  history [NAME] [--verify] [--json]
+  history [NAME] [--latest | --verify] [--details | --json]
   restore PROJECT [NAME [POINT]] [--list | --plan] [--yes-data-loss] [--replacement-image FINGERPRINT]
   prune [NAME] [--plan | --yes [--wait]]
   remove NAME [--yes-data-loss]
-  verify [--wait]
+  verify [NAME] [--wait]
   compact
-  recovery-export
+  recovery-export [NAME]
   abandon-capture NAME POINT
   resolve-lifecycle ID
   with-lock [--wait] [--require-backup NAME UNIX_NANOSECONDS | --backup-stopped NAME] -- COMMAND [ARGS...]
@@ -1097,6 +1633,162 @@ fn main() {
         println!("{HELP}");
         return;
     }
+    if args.get(1).is_some_and(|s| s == "deployment-status") && args.len() <= 3 {
+        if let Err(e) = registry::status(
+            args.get(2).map(String::as_str),
+            true,
+            false,
+            "deployment-status",
+        ) {
+            eprintln!("backup-guests: {e}");
+            std::process::exit(4)
+        }
+        return;
+    }
+    if let Some(action @ ("onboard" | "cancel")) = args.get(1).map(String::as_str) {
+        if args[2..] == ["--help"] {
+            println!("backup-guests {action} NAME [--plan]\nOnboard enrolls an existing service and confirms its first recovery pair. Cancel only releases unused local reservations before writer creation.");
+            return;
+        }
+        let preview = args.len() == 4 && args[3] == "--plan";
+        let result = if args.len() != 3 && !preview {
+            Err(format!("expected {action} NAME [--plan]"))
+        } else if action == "cancel" {
+            registry::cancel(&args[2], preview)
+        } else {
+            registry::onboard(&args[2], preview)
+        };
+        if let Err(e) = result {
+            eprintln!("backup-guests: {e}");
+            std::process::exit(1)
+        }
+        return;
+    }
+    if args.get(1).is_some_and(|x| x == "rotate-writer") {
+        let result = match &args[2..] {
+            [name] if name_is_safe(name) => registry::rotate_writer(name, false),
+            [name, flag] if name_is_safe(name) && flag == "--plan" => {
+                registry::rotate_writer(name, true)
+            }
+            _ => Err("usage: backup-guests rotate-writer NAME [--plan]".into()),
+        };
+        if let Err(error) = result {
+            eprintln!("backup-guests: {error}");
+            std::process::exit(1)
+        }
+        return;
+    }
+    if args[1..] == ["maintenance", "--help"] {
+        println!("backup-guests maintenance audit|revoked|compact [SERVICE_ID]\n\nOmit the ID to choose a service by number. Start the matching backup-admin command on the workstation.\nThe fleet lifecycle lock stays held until signed release. Interruption requires manual reconciliation.\n  audit    Review an active service\n  compact  Exclude host writes during supervised workstation reclaim\n  revoked  Confirm both SSH ports deny the retired writer");
+        return;
+    }
+    if args[1..] == ["enroll", "--help"] {
+        println!("backup-guests enroll NAME\n\nUse a private terminal. Prepare a Hetzner Storage Box login rooted at /home, an independently verified host fingerprint and a 1Password recovery item. The wizard prints a repository-specific append-only authorized_keys line for port 23. Install it from a separate workstation before continuing.\nIn signed mode, run backup-admin enroll on your workstation and select this session. For a custom profile use backup-admin enroll PROFILE.json NAME. Manual completion of an independently verified empty repository with enroll NAME ACCOUNT@HOST REPOSITORY_ID is available only in the manual pilot.");
+        return;
+    }
+    if matches!(
+        args.get(1).map(String::as_str),
+        Some(
+            "enroll"
+                | "dispatch"
+                | "rotation-capture"
+                | "post-rotation-capture"
+                | "reserve"
+                | "recover-host"
+                | "maintenance"
+        )
+    ) {
+        let result = load_environment().and_then(|()| {
+            if args[1] == "maintenance" {
+                return registry::independent_maintenance(&args[2..]);
+            }
+            if args[1] == "recover-host" {
+                return registry::recover(&args[2..]);
+            }
+            if args[1] == "enroll" {
+                return registry::enroll(&args[2..], None).map(|_| ());
+            }
+            if args[1] == "reserve" {
+                if args.len() != 4 {
+                    return Err("expected reserve NAME IMAGE".into());
+                }
+                return match registry::enroll(&args[2..3], Some(&args[3]))? {
+                    registry::EnrollmentOutcome::Complete => Ok(()),
+                    registry::EnrollmentOutcome::Reserved => std::process::exit(3),
+                };
+            }
+            if matches!(
+                args[1].as_str(),
+                "rotation-capture" | "post-rotation-capture"
+            ) {
+                if args.len() != 3 || !name_is_safe(&args[2]) || registry::settings()?.is_none() {
+                    return Err("expected rotation-capture NAME with per-instance settings".into());
+                }
+                let store = JournalStore::open_with_wait(
+                    Path::new("/var/lib/incus-backup/journals"),
+                    true,
+                )?;
+                let mode = if args[1] == "rotation-capture" {
+                    CaptureMode::Rotation
+                } else {
+                    CaptureMode::AfterRotation
+                };
+                return run_backup_locked(&store, Some(&args[2]), None, mode);
+            }
+            if args.len() != 3 || !backup_guests::policy::WINDOWS.contains(&args[2].as_str()) {
+                return Err("expected dispatch night|morning|afternoon|evening".into());
+            }
+            let store =
+                JournalStore::open_with_wait(Path::new("/var/lib/incus-backup/journals"), true)?;
+            run_backup_locked(&store, None, None, CaptureMode::Scheduled(&args[2]))
+        });
+        if let Err(error) = result {
+            eprintln!("backup-guests: {error}");
+            std::process::exit(1)
+        }
+        return;
+    }
+    if args.get(1).is_some_and(|s| s == "migration")
+        && args
+            .get(2)
+            .is_some_and(|s| matches!(s.as_str(), "baseline" | "check"))
+    {
+        if let Err(e) = registry::migration(&args[2..]) {
+            eprintln!("backup-guests: {e}");
+            std::process::exit(1)
+        }
+        return;
+    }
+    if let Some(mode @ ("status" | "health" | "doctor" | "migration")) =
+        args.get(1).map(String::as_str)
+    {
+        if args.last().is_some_and(|a| a == "--help") {
+            println!("backup-guests status|health|doctor [NAME] [--details | --json]\nbackup-guests migration baseline [NAME]  (shared writer)\nbackup-guests migration status [NAME] [--details | --json]\nbackup-guests migration check MAX_GAP_SECONDS [NAME]  (signed writer, requires follow-up point)\n--details also checks enroll-service status inside running guests.\nStatus shows local evidence. Health exits nonzero on unhealthy coverage. Doctor checks remote catalog IDs and image presence. Migration status additionally requires signed enrollment. No payload readback.");
+            return;
+        }
+        let tail = if mode == "migration" {
+            args[2..].strip_prefix(&[String::from("status")])
+        } else {
+            Some(&args[2..])
+        };
+        let result = tail
+            .ok_or_else(|| "expected migration status".to_string())
+            .and_then(|a| cli::scope("status", a))
+            .and_then(|s| registry::status(s.name.as_deref(), s.json, s.details, mode));
+        if let Err(e) = result {
+            eprintln!("backup-guests: {e}");
+            std::process::exit(1)
+        }
+        return;
+    }
+    if args[1..] == ["run", "--help"] || args[1..] == ["prune", "--help"] {
+        println!("backup-guests {} [NAME] [--plan | --yes [--wait]]\n\nScope is production only. Omit NAME to select all services.\n  --plan  Preview without changing backups\n  --yes   Skip interactive approval\n  --wait  Wait for the lifecycle lock (requires --yes)",args[1]);
+        return;
+    }
+    if args[1..] == ["history", "--help"] {
+        println!("backup-guests history [NAME] [--latest | --verify] [--details | --json]\n\nShow production captures newest first in UTC. CT means container, VM means virtual machine.\n  --latest   Show the newest point per host and service\n  --details  Include full archive names, revisions and image fingerprints\n  --verify   Read and verify all selected data and images (can take hours)\n  --json     Emit recovery points for scripts. Check the exit status for failures.");
+        return;
+    }
     if args[1..] == ["restore", "--help"] {
         println!("{}", backup_guests::lifecycle::restore::HELP);
         return;
@@ -1107,7 +1799,7 @@ fn main() {
         args.get(1).map(String::as_str),
         Some("restore" | "--restore-worker" | "--local-restore-worker")
     ) {
-        if let Err(error) = backup_guests::lifecycle::restore::run(&args[1..]) {
+        if let Err(error) = registry::restore(&args[1..]) {
             eprintln!("backup-guests: {error}");
             std::process::exit(1);
         }
@@ -1122,6 +1814,13 @@ fn main() {
         if let Err(error) = result {
             eprintln!("backup-guests: {error}");
             std::process::exit(1);
+        }
+        return;
+    }
+    if args.len() == 3 && args[1] == "recovery-export" {
+        if let Err(e) = load_environment().and_then(|()| registry::export(&args[2])) {
+            eprintln!("backup-guests: {e}");
+            std::process::exit(1)
         }
         return;
     }
@@ -1153,9 +1852,15 @@ fn main() {
             args.remove(2);
         }
         let result = (|| -> Result<i32, String> {
+            let provision = args.len() >= 7
+                && args[2] == "--provision"
+                && name_is_safe(&args[3])
+                && args[5] == "--";
             let removal = args.len() >= 6 && args[2] == "--backup-stopped" && args[4] == "--";
             let (command_index, requirement) = if args.len() >= 4 && args[2] == "--" {
                 (3, None)
+            } else if provision {
+                (6, None)
             } else if removal {
                 if !name_is_safe(&args[3]) {
                     return Err("invalid removal service name".into());
@@ -1173,7 +1878,7 @@ fn main() {
                 return Err("usage: backup-guests with-lock [--wait] [--backup-stopped NAME | --require-backup NAME UNIX_NANOSECONDS] -- COMMAND [ARGS...]".into());
             };
             if removal {
-                configured_repository()?;
+                configured_repository(&args[3])?;
                 let discovered = run_plan(Some(&args[3]))?;
                 let target = discovered
                     .instances
@@ -1204,7 +1909,15 @@ fn main() {
                     return Err(service.violations.join("; "));
                 }
                 let state = IncusCli::production_local().instance(PROJECT, name)?;
-                Some(records.iter().filter(|record| fresh_backup(record, name, &state.id, &service.volumes, since))
+                let binding = if registry::settings()?.is_some() {
+                    let registry = registry::all()?;
+                    let b = &registry[registry::active(&registry, name)?];
+                    b.policy(service)?;
+                    Some(b.identity(service)?)
+                } else {
+                    None
+                };
+                Some(records.iter().filter(|record|record.binding==binding && fresh_backup(record, name, &state.id, &service.volumes, since))
                     .max_by_key(|record| backup_time(record).unwrap_or_default())
                     .ok_or("no fresh, verified backup for this instance and its current volumes; complete pending backup recovery, then retry rotation")?
                     .recovery_point.clone())
@@ -1220,6 +1933,9 @@ fn main() {
                     .as_nanos(),
                 std::process::id()
             );
+            if provision {
+                registry::provision(&args[3], &args[4], false)?;
+            }
             store.begin_lifecycle(&id, &args[command_index..])?;
             if removal {
                 // Capture a deliberately stopped service, so the ordinary backup
@@ -1241,7 +1957,7 @@ fn main() {
                     .map_err(|e| e.to_string())?
                     .as_nanos();
                 store.permit_lifecycle(&id)?;
-                run_backup_locked(&store, Some(name), None)?;
+                run_backup_locked(&store, Some(name), None, CaptureMode::Full)?;
                 let plan = run_plan(Some(name))?;
                 let service = plan
                     .instances
@@ -1277,6 +1993,22 @@ fn main() {
             }
             let status = command.status().map_err(|e| e.to_string())?;
             if status.success() {
+                if provision {
+                    registry::provision(&args[3], &args[4], true)?;
+                }
+                if let Some((name, _)) = requirement {
+                    if registry::settings()?.is_some() {
+                        registry::refresh(name)?;
+                    }
+                }
+                if removal
+                    && registry::settings()?.is_some()
+                    && run_plan(Some(&args[3]))?.instances.is_empty()
+                {
+                    let mut records = registry::all()?;
+                    let index = registry::active(&records, &args[3])?;
+                    records[index].retire()?;
+                }
                 store.resolve_lifecycle(&id)?;
             } else {
                 eprintln!("{}", store.lifecycle_guidance(&id));
@@ -1313,10 +2045,16 @@ fn main() {
         }
         return;
     }
-    let wait_for_verify = matches!(&args[1..], [cmd, flag] if cmd == "verify" && flag == "--wait");
-    if wait_for_verify || (args.len() == 2 && matches!(args[1].as_str(), "verify" | "compact")) {
+    if args[1..] == ["verify", "--help"] {
+        println!("backup-guests verify [NAME] [--wait]\n\nRead all encrypted data, including retained points. This can take hours.\nNAME limits the check to one live per-instance repository. Omit for the fleet.\nEach repository holds the lifecycle lock during its check. --wait queues for the lock.");
+        return;
+    }
+    if args.get(1).is_some_and(|cmd| cmd == "verify") || args[1..] == ["compact"] {
         let result = if args[1] == "verify" {
-            load_environment().and_then(|()| verify_backup(wait_for_verify))
+            cli::scope("verify", &args[2..]).and_then(|scope| {
+                load_environment()?;
+                verify_backup(scope.wait, scope.name.as_deref())
+            })
         } else {
             // Compaction never silently acquires the host append-only credential.
             (|| {
@@ -1651,6 +2389,8 @@ mod tests {
             source: "app-persist".into(),
         }];
         let mut record = Journal {
+            binding: None,
+            window: None,
             schema_version: 1,
             project: "prod".into(),
             instance: "app".into(),
@@ -1665,6 +2405,38 @@ mod tests {
             }],
             phase: Phase::Cleaned,
         };
+        let mut instance = plan_instance(&fixture_instance(CONTAINER));
+        instance
+            .identity
+            .insert("volatile.uuid".into(), "uuid".into());
+        instance.volumes.retain(|v| v.mount == "/persist");
+        let mut identity = backup_guests::journal::BackupIdentity {
+            service_id: "a".repeat(32),
+            repository_id: "b".repeat(64),
+            revision: "c".repeat(40),
+            image: "d".repeat(64),
+        };
+        record.binding = Some(identity.clone());
+        let last = |id: &backup_guests::journal::BackupIdentity| {
+            last_matching_capture(std::slice::from_ref(&record), &instance, id)
+        };
+        assert_eq!(last(&identity), Some(100));
+        identity.revision = "e".repeat(40);
+        assert_eq!(last(&identity), None);
+        instance.identity.insert(
+            "user.service.backup-point".into(),
+            record.recovery_point.clone(),
+        );
+        let source = |journal: &Journal, id: &backup_guests::journal::BackupIdentity| {
+            rotation_source(std::slice::from_ref(journal), &instance, id).is_some()
+        };
+        assert!(source(&record, &identity));
+        let mut other = identity.clone();
+        other.repository_id = "f".repeat(64);
+        assert!(!source(&record, &other));
+        record.window = Some("night".into());
+        assert!(!source(&record, &identity));
+        record.window = None;
         assert!(fresh_backup(&record, "app", "uuid", &volumes, 100));
         assert!(!fresh_backup(&record, "app", "uuid", &volumes, 101));
         assert!(!fresh_backup(&record, "app", "other-uuid", &volumes, 100));
@@ -1672,6 +2444,7 @@ mod tests {
         assert!(!fresh_backup(&record, "app", "uuid", &volumes, 100));
         record.phase = Phase::Cleaned;
         record.snapshots[0].volume = "other-persist".into();
+        assert!(!source(&record, &identity));
         assert!(!fresh_backup(&record, "app", "uuid", &volumes, 100));
     }
 }

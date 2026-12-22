@@ -36,7 +36,7 @@ cleanup() {
 }
 trap cleanup EXIT
 provision() {
-  incus init "$image" "$name" --project prod "${vm_args[@]}" -c limits.cpu=1 -c limits.memory=1GiB -c user.service.revision=hostlab-fixture-v1 -d root,size=4GiB
+  incus init "$image" "$name" --project prod "${vm_args[@]}" -c limits.cpu=1 -c limits.memory="${HOSTLAB_GUEST_MEMORY:-1GiB}" -c user.service.revision=hostlab-fixture-v1 -d root,size=4GiB
   for role in persist persist-data external; do
     pool=fast path=/persist
     if [[ $role == persist-data ]]; then pool=$secondary_pool path=/persist-data; fi
@@ -62,7 +62,21 @@ provision
 incus exec "$name" --project prod -- python3 /root/probe.py seed
 incus exec "$name" --project prod -- setfacl -m u:1235:r /persist/metadata
 incus exec "$name" --project prod -- getfacl -n /persist/metadata >"$work/acl"
-systemctl start backup-guests.service
+revision=hostlab-fixture-v1
+if [[ -n ${HOSTLAB_INSTANCE_RUNNER:-} ]]; then
+  env -u BORG_REPO -u BORG_RSH -u BORG_BASE_DIR -u BORG_PASSCOMMAND \
+    python3 tests/hostlab-instances.py "$HOSTLAB_INSTANCE_RUNNER" fixture "$name" "$image"
+  revision=$(incus config get "$name" user.service.revision --project prod)
+  id=$(jq -r --arg name "$name" 'select(.name==$name and .retired==false)|.id' /var/lib/incus-backup/instances/*.json)
+  [[ $id =~ ^[0-9a-f]{32}$ ]]
+  dir="/var/lib/incus-backup-credentials/$id"
+  export BORG_REPO="ssh://borg@10.78.0.3:23/./borg/$name-${id:0:12}"
+  export BORG_PASSCOMMAND="cat $dir/passphrase"
+  export BORG_RSH="ssh -F /dev/null -i $dir/ssh-key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$dir/known-hosts"
+  export BORG_BASE_DIR="$work/borg"
+else
+  systemctl start backup-guests.service
+fi
 journal=$(find /var/lib/incus-backup/journals -path "*/prod-$name-*/state.json" | sort | tail -1)
 [[ -n $journal && $(jq -r .phase "$journal") == cleaned ]]
 point=$(jq -r .recovery_point "$journal")
@@ -72,9 +86,9 @@ jq -s -e 'all(.[]; (.path | startswith("volumes/persist/") or startswith("volume
 jq -s -e 'all(.[]; (.path | contains("excluded-sentinel") | not))' "$work/items" >/dev/null
 mkdir "$work/extracted"
 (cd "$work/extracted"; borg extract --sparse "$BORG_REPO::$archive")
-jq -e --arg image "$image" '.recovery_metadata |
+jq -e --arg image "$image" --arg revision "$revision" '.recovery_metadata |
   .capture_timestamp_unix > 0 and
-  .configuration_revision == "hostlab-fixture-v1" and
+  .configuration_revision == $revision and
   (.root_image | startswith($image)) and
   (.persistence_devices | keys) == ["persist", "persist-data"] and
   .external_dependencies.external.path == "/data" and

@@ -392,6 +392,7 @@ impl Stage {
             .clone();
         let image_archive = crate::recovery::image_archive(&root_image)?;
         let manifest = Manifest {
+            binding: journal.binding.clone().map(Box::new),
             schema_version: 2,
             host: host.into(),
             project: journal.project.clone(),
