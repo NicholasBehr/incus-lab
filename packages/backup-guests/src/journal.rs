@@ -525,6 +525,13 @@ mod tests {
         ))
     }
 
+    // A subprocess spawned by another parallel test can briefly hold a copy
+    // of our lock descriptor between fork and exec. Reopen tests check durable
+    // state after release. Keep the concurrent-writer assertion nonblocking.
+    fn reopen(root: &Path) -> JournalStore {
+        JournalStore::open_with_wait(root, true).unwrap()
+    }
+
     #[test]
     fn own_final_backup_permission_does_not_survive_reopen_or_allow_another_lifecycle() {
         let path = temporary_root();
@@ -538,7 +545,7 @@ mod tests {
             store.permit_lifecycle("removal-test").unwrap();
             store.require_no_lifecycle().unwrap();
         }
-        let store = JournalStore::open(&path).unwrap();
+        let store = reopen(&path);
         assert!(store.require_no_lifecycle().is_err());
         store.resolve_lifecycle("removal-test").unwrap();
         fs::remove_dir_all(path).unwrap();
@@ -555,7 +562,7 @@ mod tests {
             assert!(store.require_no_lifecycle().is_err());
             assert!(store.pending().unwrap().is_empty());
         }
-        let store = JournalStore::open(&root).unwrap();
+        let store = reopen(&root);
         assert!(store.require_no_lifecycle().is_err());
         assert!(store.resolve_lifecycle("wrong").is_err());
         store.resolve_lifecycle("lifecycle-test").unwrap();
@@ -576,7 +583,7 @@ mod tests {
         next.phase = Phase::Quiescing;
         store.advance(&next).unwrap();
         drop(store);
-        let reopened = JournalStore::open(&root).unwrap();
+        let reopened = reopen(&root);
         assert_eq!(reopened.pending().unwrap(), vec![next]);
         fs::remove_dir_all(root).unwrap();
     }
@@ -594,9 +601,13 @@ mod tests {
         let (started, ready) = mpsc::channel();
         let (finished, result) = mpsc::channel();
         let waiting_root = root.clone();
+        // Model the inherited descriptor without racing a real subprocess.
+        let inherited = store._lock.try_clone().unwrap();
+        drop(store);
+        assert!(JournalStore::open(&root).is_err());
         let worker = std::thread::spawn(move || {
             started.send(()).unwrap();
-            let store = JournalStore::open_with_wait(&waiting_root, true).unwrap();
+            let store = reopen(&waiting_root);
             finished.send(store.require_no_lifecycle()).unwrap();
         });
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -604,7 +615,7 @@ mod tests {
             result.recv_timeout(Duration::from_millis(50)),
             Err(mpsc::RecvTimeoutError::Timeout)
         ));
-        drop(store);
+        drop(inherited);
         assert!(result
             .recv_timeout(Duration::from_secs(5))
             .unwrap()
