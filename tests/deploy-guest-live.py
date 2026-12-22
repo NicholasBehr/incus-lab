@@ -143,6 +143,13 @@ root = Path({str(work)!r})
 data = json.loads((root / "responses.json").read_text())
 endpoint = sys.argv[-1]
 if endpoint.endswith("/zip"):
+    if (root / "interrupt").exists():
+        attempts = root / "home" / "attempts"
+        count = int(attempts.read_text()) + 1 if attempts.exists() else 1
+        attempts.write_text(str(count))
+        if count == 1:
+            sys.stdout.buffer.write(b"partial zip")
+            sys.exit("unexpected EOF")
     with (root / "artifact.zip").open("rb") as f:
         import shutil
         shutil.copyfileobj(f, sys.stdout.buffer)
@@ -198,6 +205,8 @@ else:
             }
             data["artifacts"]["artifacts"].append({"name": "ci-timings-plan-1", "expired": False})
             data["artifacts"]["total_count"] = 2
+            if catalog_only:
+                data["artifacts"]["artifacts"][0]["size_in_bytes"] = artifact.stat().st_size
             (work / "responses.json").write_text(json.dumps(data))
             if catalog_only:
                 alias = f"{kind}-latest"
@@ -227,7 +236,22 @@ if "query" in sys.argv and "PUT" in sys.argv:
 os.execv({real!r}, sys.argv)
 ''')
                 shim.chmod(0o755)
+                (work / "interrupt").touch()
+                attempts = work / "home" / "attempts"
+                checksum = digest(artifact)
+                cache = Path("/var/cache/incus-backup/deploy-artifacts") / f"{checksum}.zip"
+                assert not cache.exists()
                 failure = run(executable, "sync", "prod", good=False)
+                assert "Retry 2/3" in failure and "MB/s" in failure, failure
+                assert attempts.read_text() == "2" and digest(cache) == checksum
+                assert "synthetic alias failure" in failure and "sync stopped" in failure, failure
+                # A same-size cache edit must trigger a fresh download before publication.
+                with cache.open("r+b") as f:
+                    f.write(b"bad")
+                failure = run(executable, "sync", "prod", good=False)
+                assert "Cached artifact failed validation" in failure, failure
+                assert attempts.read_text() == "3" and digest(cache) == checksum
+                artifact.rename(work / "hidden.zip")
                 assert "synthetic alias failure" in failure and "sync stopped" in failure, failure
                 shim.unlink()
                 assert not journal.exists() and json.loads(incus("query", endpoint))["target"] == old
@@ -237,6 +261,9 @@ os.execv({real!r}, sys.argv)
             result = run(executable, "sync", "prod")
             assert not run(executable, "sync", "prod").strip()
             if catalog_only:
+                assert "Reused verified artifact 1 from cache" in result, result
+                assert attempts.read_text() == "3"
+                cache.unlink()
                 target = json.loads(incus("query", endpoint))["target"]
                 assert target == partial["fingerprint"] and not journal.exists(), result
                 assert incus("image", "get-property", target, "user.service.artifact-1").strip() == "verified"
@@ -244,7 +271,7 @@ os.execv({real!r}, sys.argv)
                     locked("incus", "--force-local", "--project", project, "image", "delete", image)
                 run("userdel", account)
                 shutil.rmtree(work)
-                print("PASS: sync preflight, failed publication isolation, alias repair and idempotent retry")
+                print("PASS: sync preflight, transfer retry and speed, cache repair and reuse, failed publication isolation, alias repair and idempotent retry")
                 return
         else:
             result = run(executable, "import", project, "1")

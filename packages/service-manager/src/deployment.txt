@@ -11,7 +11,7 @@ Provision and retire
 Change a root
   upgrade NAME [VERSION] [--plan | --detach]
   upgrade --all [--plan | --detach]
-  jobs    follow JOB
+  jobs [--json]    follow JOB [--log | --json]
 
 Use the workstation for creation, escrow, Immich setup --admin and retirement.
 Use backup restore NAME for a matching root and data, backup recover-host after host loss.

@@ -97,6 +97,9 @@ backup history paperless --latest
 backup run paperless --detach
 backup jobs
 backup follow JOB
+backup follow JOB --log
+backup jobs --json
+backup follow JOB --json
 backup verify paperless --compare
 backup verify paperless --detach
 backup doctor paperless
@@ -111,8 +114,37 @@ the new point or `backup verify NAME` for the whole retained repository.
 A `legacy` version identifies a checked image without a declared release.
 
 Run and verify follow by default. Closing the terminal ends observation.
-Job IDs and results last for the current boot. The recovery journal survives
-reboot. Use `backup cancel JOB` to stop verification or prevent further fresh
+Resume with a unique prefix of at least six hexadecimal characters. The live
+table refreshes once per second. During transfer, columns show decimal bytes
+per second. Completed rows show totals. Counters measure Borg protocol
+traffic in the instrumented phases, including framing. SSH overhead, setup
+and metadata traffic outside those phases are excluded. A stale sample
+loses its rate after 15 seconds. A minute without data on a live connection
+shows a separate notice. Local hashing or deduplication can cause long quiet
+periods. Percentages require a known total.
+
+Shutdown, snapshot and restart timings measure separate host operations.
+A running VM started less than two minutes ago, or with an unknown start
+time, gets up to a minute to finish booting before capture. The guest agent
+must report systemd running or degraded. A timeout leaves the guest running
+without creating a pending capture. Other services can capture while it waits.
+The optional readiness time starts after restart and ends when all health
+commands from the deployed revision pass. Probes stop with archival or after
+two minutes. An unconfirmed probe leaves readiness unknown. Inspect guest
+health separately. This observation cannot change a backup decision.
+
+Use `--log` for this boot's detailed console worker journal. On the host,
+redirected follow defaults to plain log output. JSON jobs returns a schema 1
+object with a jobs array. JSON follow emits one schema 1 job object per line
+including the terminal outcome. Redirecting those commands remotely uses
+noninteractive sudo and requires existing permission. Otherwise use an
+interactive terminal or run them directly on the host.
+
+The host keeps up to 128 recent summaries shared by both tools across
+reboots, including scheduled captures. Missing timings mean unavailable
+measurements. The recovery journal remains authoritative. History and
+status show host time, with UTC and full identifiers in details.
+Use `backup cancel JOB` on a console job to stop verification or prevent further fresh
 captures in a running batch. A captured service finishes its upload and
 pending journal recovery can still run. Check the final outcome with
 `backup follow JOB`. Comparison hashes the latest retained snapshots against

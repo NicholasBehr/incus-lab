@@ -4,13 +4,15 @@ use crate::archive::{BorgClient, Item, Manifest, RepositoryList};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{ChildStdin, ChildStdout, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::Duration;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Response {
     Item(Item),
     Metadata(String),
+    InvalidImage { invalid_image: bool },
 }
 
 pub(crate) struct Inspection {
@@ -24,7 +26,44 @@ struct Session {
 }
 
 impl Session {
-    fn receive<T: serde::de::DeserializeOwned>(&mut self) -> Result<T, String> {
+    /// Only an empty response plus the adapter's explicit transport exit
+    /// permits another attempt. The inventory and caller run exactly once.
+    fn start(
+        mut command: impl FnMut() -> Command,
+        mut pause: impl FnMut(Duration),
+    ) -> Result<(Child, Self, RepositoryList, usize), String> {
+        let mut delays = [1, 3].into_iter();
+        loop {
+            let mut child = command()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("start Borg reader: {e}"))?;
+            let mut session = Self {
+                input: child.stdin.take().unwrap(),
+                output: BufReader::new(child.stdout.take().unwrap()),
+            };
+            let header = session.receive_optional();
+            if let Ok(Some((listed, remaining))) = header {
+                return Ok((child, session, listed, remaining));
+            }
+            drop(session);
+            let status = child.wait().map_err(|e| e.to_string())?;
+            header?; // Parsing and I/O errors are never retryable.
+            if status.code() != Some(75) {
+                return Err(Self::EOF.into());
+            }
+            let Some(delay) = delays.next() else {
+                return Err("Borg reader connection interrupted after three attempts".into());
+            };
+            eprintln!("backup-guests: retrying Borg reader connection in {delay}s");
+            pause(Duration::from_secs(delay));
+        }
+    }
+
+    const EOF: &'static str = "Borg reader stopped before completing its response. See the Borg error above. For a lock timeout, check for active clients and retry after they finish.";
+
+    fn receive_optional<T: serde::de::DeserializeOwned>(&mut self) -> Result<Option<T>, String> {
         let mut line = String::new();
         if self
             .output
@@ -32,9 +71,15 @@ impl Session {
             .map_err(|e| e.to_string())?
             == 0
         {
-            return Err("Borg reader stopped before completing its response. See the Borg error above. For a lock timeout, check for active clients and retry after they finish.".into());
+            return Ok(None);
         }
-        serde_json::from_str(&line).map_err(|e| format!("Borg reader response: {e}"))
+        serde_json::from_str(&line)
+            .map(Some)
+            .map_err(|e| format!("Borg reader response: {e}"))
+    }
+
+    fn receive<T: serde::de::DeserializeOwned>(&mut self) -> Result<T, String> {
+        self.receive_optional()?.ok_or_else(|| Self::EOF.into())
     }
 }
 
@@ -73,23 +118,19 @@ impl BorgClient {
                 session: None,
             });
         };
-        let mut command = self.command(helper);
-        command.args(["list", "--lock-wait", "10"]);
-        if checkpoints {
-            command.arg("--consider-checkpoints");
-        }
-        let mut child = command
-            .arg(&self.repository)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("start Borg reader: {e}"))?;
-        let mut session = Session {
-            input: child.stdin.take().unwrap(),
-            output: BufReader::new(child.stdout.take().unwrap()),
-        };
+        let (mut child, mut session, listed, mut remaining) = Session::start(
+            || {
+                let mut command = self.command(helper);
+                command.args(["list", "--lock-wait", "10"]);
+                if checkpoints {
+                    command.arg("--consider-checkpoints");
+                }
+                command.arg(&self.repository);
+                command
+            },
+            std::thread::sleep,
+        )?;
         let result = (move || {
-            let (listed, mut remaining): (RepositoryList, usize) = session.receive()?;
             let id = listed.validate_header()?;
             let mut archives = BTreeMap::new();
             while remaining > 0 {
@@ -224,7 +265,7 @@ impl Reader<'_> {
         file: &str,
         layout: bool,
         verify: bool,
-        baseline: Option<&str>,
+        baseline: Option<(&str, Option<&str>)>,
         source: Option<(&std::path::Path, bool)>,
     ) -> Result<Inspection, String> {
         if !self.archives.contains_key(name) {
@@ -249,6 +290,14 @@ impl Reader<'_> {
             loop {
                 match session.receive().map_err(|e| format!("{name}: {e}"))? {
                     Response::Item(item) => items.push(item),
+                    Response::InvalidImage { invalid_image } => {
+                        let reason = if invalid_image {
+                            "unsafe image archive contents: payload or file order differs from Incus image record"
+                        } else {
+                            "invalid Borg reader response"
+                        };
+                        return Err(format!("{name}: {reason}"));
+                    }
                     Response::Metadata(metadata) => return Ok(Inspection { metadata, items }),
                 }
             }
@@ -273,5 +322,47 @@ impl Reader<'_> {
             self.client.run(&["extract", "--dry-run", &target], None)?;
         }
         Ok(Inspection { metadata, items })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn helper(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[test]
+    fn reader_retries_transport_only_before_header() {
+        let mut delays = Vec::new();
+        let mut scripts = [
+            "exit 75",
+            "exit 75",
+            r#"echo '[{"archives":[],"encryption":{"mode":"repokey"},"repository":{"id":"x"}},0]'; exit 75"#,
+        ].into_iter();
+        let (mut child, session, _, count) = Session::start(
+            || helper(scripts.next().unwrap()),
+            |delay| delays.push(delay.as_secs()),
+        )
+        .unwrap();
+        drop(session);
+        assert_eq!(child.wait().unwrap().code(), Some(75));
+        assert_eq!(count, 0);
+        assert_eq!(delays, [1, 3]);
+    }
+
+    #[test]
+    fn reader_rejects_malformed_and_non_transient_failures_without_retry() {
+        for script in ["echo broken; exit 75", "exit 2", "exit 0"] {
+            assert!(Session::start(|| helper(script), |_| panic!("unexpected retry")).is_err());
+        }
+        let mut delays = Vec::new();
+        assert!(
+            Session::start(|| helper("exit 75"), |delay| delays.push(delay.as_secs())).is_err()
+        );
+        assert_eq!(delays, [1, 3]);
     }
 }

@@ -1,6 +1,59 @@
 //! One read-only projection for deployment, operator and monitoring clients.
 use super::*;
+use operation_progress::{duration, local_time, size, Row, Summary};
 use serde_json::{json, Value};
+
+// Performance observations are optional. Never infer protection or a
+// successful verification from job telemetry.
+#[derive(Clone, Copy)]
+pub(crate) struct Job<'a> {
+    pub(crate) summary: &'a Summary,
+    pub(crate) row: &'a Row,
+}
+
+impl Job<'_> {
+    pub(crate) fn elapsed(self) -> String {
+        let end = self.row.ended_ms.unwrap_or(self.summary.finished_ms);
+        match end.checked_sub(self.row.started_ms) {
+            Some(ms) if self.row.started_ms != 0 => duration(ms),
+            _ => "—".into(),
+        }
+    }
+
+    fn outcome(self) -> &'static str {
+        match self.row.phase.as_str() {
+            "Completed" => "completed",
+            "Failed" => "failed",
+            _ => "incomplete",
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct JobIndex<'a> {
+    latest: BTreeMap<&'a str, Job<'a>>,
+    pub(crate) captures: BTreeMap<&'a str, Job<'a>>,
+}
+
+impl<'a> JobIndex<'a> {
+    pub(crate) fn new(saved: &'a [Summary]) -> Self {
+        let mut index = Self::default();
+        // saved() is newest first. A later failed job must not overwrite
+        // measurements for the last successfully published archive.
+        for summary in saved {
+            for (service, row) in &summary.services {
+                let job = Job { summary, row };
+                if !summary.command.starts_with("fleet ") {
+                    index.latest.entry(service).or_insert(job);
+                }
+                if let Some(archive) = row.archive.as_deref() {
+                    index.captures.entry(archive).or_insert(job);
+                }
+            }
+        }
+        index
+    }
+}
 
 fn snapshot(root: &Path) -> Result<(Vec<Binding>, Vec<Journal>, Option<Value>)> {
     let records = if Path::new(ROOT).try_exists().map_err(|e| e.to_string())? {
@@ -395,6 +448,8 @@ fn status_attempt(
             json!({"schema":1,"services":rows,"healthy":healthy,"orphaned_captures":orphaned,"scheduling":cfg.scheduling,"checked_at":now,"grace_seconds":cfg.grace_seconds})
         );
     } else {
+        let saved = operation_progress::saved();
+        let jobs = JobIndex::new(&saved);
         let width = rows
             .iter()
             .filter_map(|r| r["name"].as_str())
@@ -403,8 +458,14 @@ fn status_attempt(
             .unwrap_or(0)
             .max(12);
         println!(
-            "{:width$}  {:9}  {:9}  {:12}  {:19}  {:10}  WINDOWS",
-            "SERVICE", "VERSION", "INSTANCE", "PROTECTION", "LAST CAPTURE (UTC)", "BASELINE"
+            "{:width$}  {:9}  {:9}  {:12}  {:19}  {:10}  {:10}  WINDOWS",
+            "SERVICE",
+            "VERSION",
+            "INSTANCE",
+            "PROTECTION",
+            "LAST CAPTURE (HOST)",
+            "BASELINE",
+            "LAST JOB"
         );
         for r in &rows {
             let text = |key: &str| r[key].as_str().unwrap_or("-");
@@ -412,6 +473,13 @@ fn status_attempt(
                 r[key]
                     .as_u64()
                     .map(lifecycle::restore::capture_time)
+                    .unwrap_or_else(|| "-".into())
+            };
+            let job = jobs.latest.get(text("name")).copied();
+            let local = |key: &str| {
+                r[key]
+                    .as_u64()
+                    .map(local_time)
                     .unwrap_or_else(|| "-".into())
             };
             let windows = r["windows"]
@@ -428,14 +496,15 @@ fn status_attempt(
                 })
                 .unwrap_or_else(|| "-".into());
             println!(
-                "{:width$}  {:9}  {:9}  {:12}  {:19}  {:10}  {}",
+                "{:width$}  {:9}  {:9}  {:12}  {:19}  {:10}  {:10}  {}",
                 text("name"),
                 r.get("version")
                     .map_or("-", |v| backup_guests::archive::release_label(v.as_str())),
                 text("instance"),
                 text("protection"),
-                time("last_capture").trim_end_matches(" UTC"),
+                local("last_capture"),
                 text("verification"),
+                job.map_or("—", Job::outcome),
                 windows
             );
             if details || remote || only.is_some() {
@@ -445,17 +514,27 @@ fn status_attempt(
                     .unwrap_or_else(|| "unknown".into());
                 println!(
                     "  Repository {}   Catalog {}   Capacity {}
-  Capture baseline {}   Last full repository check {scrub}
-  Next window {}   Retention {}",
+  Last capture {}   Capture baseline {}   Last full repository check {scrub}
+  Next window {} host time   Retention {}",
                     text("repository"),
                     text("catalog"),
                     text("capacity"),
+                    time("last_capture"),
                     time("full_read"),
-                    time("next_window"),
+                    local("next_window"),
                     text("retention")
                 );
-            }
-            if details || remote || only.is_some() {
+                if let Some(job) = job {
+                    println!(
+                        "  Last job {}   {}   {}   {} sent   {} received   {} verification reuse",
+                        job.summary.id,
+                        job.summary.command,
+                        job.elapsed(),
+                        size(job.row.uploaded),
+                        size(job.row.downloaded),
+                        job.row.reuse()
+                    );
+                }
                 if let Some(used) = r["local_exclusive_bytes"].as_u64() {
                     println!(
                         "  Local ZFS  {}   {:.1} MiB exclusive",
@@ -538,6 +617,39 @@ fn status_attempt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_follows_the_archive_while_status_follows_the_latest_attempt() {
+        let job = |id: &str, command: &str, phase: &str, archive: Option<&str>| Summary {
+            id: id.into(),
+            command: command.into(),
+            started_ms: 1000,
+            finished_ms: 9000,
+            state: "failed".into(),
+            services: BTreeMap::from([(
+                "fixture".into(),
+                Row {
+                    phase: phase.into(),
+                    archive: archive.map(str::to_owned),
+                    started_ms: 2000,
+                    ended_ms: Some(6500),
+                    ..Default::default()
+                },
+            )]),
+        };
+        let saved = [
+            job("deploy", "fleet upgrade", "Completed", None),
+            job("new", "run", "Failed", None),
+            job("old", "run", "Completed", Some("fixture-archive")),
+        ];
+        let jobs = JobIndex::new(&saved);
+        assert_eq!(jobs.latest["fixture"].outcome(), "failed");
+        let capture = jobs.captures["fixture-archive"];
+        assert_eq!(capture.summary.id, "old");
+        assert_eq!(capture.outcome(), "completed");
+        assert_eq!(capture.elapsed(), "4.5s");
+        assert!(!jobs.captures.contains_key("another-archive"));
+    }
+
     #[test]
     fn freshness_respects_grace_manual_and_clock() {
         assert_eq!(freshness(1, Some(10), 14, 5), "due");

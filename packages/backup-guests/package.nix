@@ -22,7 +22,8 @@
 let
   manager = callPackage ../service-manager/package.nix { };
   manifestModule = writeTextDir "borg_manifest.py" (builtins.readFile ./src/borg_manifest.py);
-  borgPath = lib.escapeShellArg "${manifestModule}:${borgbackup}/${python3.sitePackages}:${python3.pkgs.makePythonPath borgbackup.propagatedBuildInputs}";
+  progressModule = writeTextDir "borg_progress.py" (builtins.readFile ./src/borg_progress.py);
+  borgPath = lib.escapeShellArg "${progressModule}:${manifestModule}:${borgbackup}/${python3.sitePackages}:${python3.pkgs.makePythonPath borgbackup.propagatedBuildInputs}";
   adapter =
     name: script:
     writeShellScript "backup-guests-borg-${name}" ''
@@ -68,6 +69,9 @@ serviceRustPlatform.buildRustPackage {
   BORG_REMOVE_HELPER = adapter "remove" ./src/borg_remove.py;
   BORG_RECOVERY_HELPER = adapter "recovery" ./src/borg_recovery.py;
   BORG_READ_HELPER = adapter "read" ./src/borg_read.py;
+  postCheck = ''
+    ${python3.interpreter} -B ${./tests/test_progress.py} ${progressModule}
+  '';
   postInstall = ''
     # systemd services and deploy-guest start with a minimal environment.
     wrapProgram $out/bin/backup-guests --set TZDIR ${tzdata}/share/zoneinfo --prefix PATH : ${

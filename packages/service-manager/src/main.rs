@@ -19,6 +19,12 @@ fn main() {
         _ => host::main,
     };
     if let Err(e) = entry(&args) {
+        if tool == "backup-gateway"
+            && e.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+        {
+            return;
+        }
         eprintln!("{tool}: {e}");
         std::process::exit(1)
     }

@@ -39,9 +39,9 @@ fn fleet(args: &[&str]) -> Result<Operation> {
     }
     match (action, tail) {
         ("status" | "images" | "sync", []) | ("upgrade", ["--all"]) => {}
-        ("jobs", []) => return Ok(Operation::Jobs(true)),
-        ("follow", [id]) => {
-            hexid(id, 16)?;
+        ("jobs", [] | ["--json"]) => return Ok(Operation::Jobs(true)),
+        ("follow", [id] | [id, "--log" | "--json"]) => {
+            valid("[0-9a-f]{6,16}", id)?;
             return Ok(Operation::Follow(true));
         }
         ("import", [id] | [id, _]) => {
@@ -122,9 +122,9 @@ pub fn validate(args: &[&str]) -> Result<Operation> {
                 },
             )
         }
-        ("jobs", []) => Ok(Jobs(false)),
-        ("follow" | "cancel", [id]) => {
-            hexid(id, 16)?;
+        ("jobs", [] | ["--json"]) => Ok(Jobs(false)),
+        ("follow" | "cancel", [id]) | ("follow", [id, "--log" | "--json"]) => {
+            valid("[0-9a-f]{6,16}", id)?;
             Ok(if action == "follow" {
                 Follow(false)
             } else {

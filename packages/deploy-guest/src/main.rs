@@ -1,3 +1,4 @@
+mod download;
 mod releases;
 mod remove;
 use serde::Serialize;
@@ -9,7 +10,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use backup_guests::{lifecycle::*, local::BackupSource};
+use backup_guests::{
+    lifecycle::*,
+    local::BackupSource,
+    progress::{emit, Event},
+};
 fn image_alias(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 255
@@ -41,16 +46,6 @@ fn resolve_image(project: &str, reference: &str) -> Result<String> {
         "resolved image {reference} to {fingerprint}; this operation is pinned to that fingerprint"
     ));
     Ok(fingerprint.into())
-}
-fn gh(config: &Config, endpoint: &str) -> Result<Command> {
-    let mut c = as_user(config, "gh")?;
-    c.args([
-        "api",
-        "--hostname",
-        "github.com",
-        &format!("repos/{}/{endpoint}", config.repository),
-    ]);
-    Ok(c)
 }
 fn sha256(path: &Path) -> Result<String> {
     let bytes = output(cmd("sha256sum").arg(path))?;
@@ -151,13 +146,13 @@ fn prepare_import(
         "invalid GitHub Actions run ID",
     )?;
     progress(&format!("checking GitHub Actions run {run}"));
-    let info = json_output(&mut gh(config, &format!("actions/runs/{run}"))?)?;
+    let info = download::metadata(config, &format!("actions/runs/{run}"))?;
     let revision = run_revision(&info)?;
     progress("locating the run's unexpired service artifact");
-    let artifacts = json_output(&mut gh(
+    let artifacts = download::metadata(
         config,
         &format!("actions/runs/{run}/artifacts?per_page=100"),
-    )?)?;
+    )?;
     let items = artifacts["artifacts"]
         .as_array()
         .ok_or("missing artifacts")?;
@@ -212,19 +207,16 @@ fn prepare_import(
         .as_str()
         .and_then(|s| s.strip_prefix("sha256:"))
         .ok_or("GitHub artifact digest is missing")?;
-    require(hex(digest, &[64]), "invalid GitHub artifact digest")?;
-    let zip = temp.0.join("artifact.zip");
-    timed(&format!("downloading artifact {id}"), || {
-        execute(gh(config, &format!("actions/artifacts/{id}/zip"))?.stdout(File::create(&zip)?))
-    })?;
-    let verification = Instant::now();
-    progress(&format!("verifying artifact digest sha256:{digest}"));
-    require(
-        sha256(&zip)? == digest,
-        "download differs from GitHub artifact digest",
+    let zip = download::artifact(
+        config,
+        id,
+        digest,
+        artifact["size_in_bytes"].as_u64(),
+        &temp.0,
     )?;
+    let verification = Instant::now();
     let files = archive_files(&String::from_utf8(output(
-        cmd("unzip").arg("-Z1").arg(&zip),
+        cmd("unzip").arg("-Z1").arg(&zip.path),
     )?)?)?;
     progress("checking release file checksums and source provenance");
     for file in &files {
@@ -232,7 +224,7 @@ fn prepare_import(
         execute(
             cmd("unzip")
                 .arg("-p")
-                .arg(&zip)
+                .arg(&zip.path)
                 .arg(file)
                 .stdout(File::create(temp.0.join(file))?),
         )?;
@@ -269,7 +261,7 @@ fn prepare_import(
         String::from_utf8(embedded)?.trim() == revision,
         "image metadata lacks the matching source pin",
     )?;
-    fs::remove_file(zip)?;
+    drop(zip);
     progress(&format!(
         "verified artifact in {:.1}s",
         verification.elapsed().as_secs_f64()
@@ -463,12 +455,19 @@ fn finish(name: &str, upgraded: bool) -> Result<()> {
     );
     let mut command = cmd("backup-guests");
     if upgraded {
+        emit(name, Event::Phase("Post-upgrade backup".into()));
+        if let Some(dir) = std::env::var_os("BACKUP_PROGRESS_DIR") {
+            command.env("BACKUP_PROGRESS_DIR", dir);
+        }
         command.args(["post-rotation-capture", name]);
     } else {
         command.args(["run", name, "--yes", "--wait"]);
     }
     execute(&mut command)
         .map_err(|e|format!("Deployment exists but its new recovery point is unconfirmed. Inspect backup-guests status {name}, then deploy-guest resume prod {name}. {e}"))?;
+    if upgraded {
+        emit(name, Event::Phase("Health checks".into()));
+    }
     let current = query("prod", &format!("instances/{name}"))?;
     if current["status"] == "Running" {
         let source = BackupSource::read(&current)?;
@@ -530,6 +529,10 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
     if args == ["--apply-upgrade"] {
         let review: upgrade::Review = serde_json::from_reader(std::io::stdin().lock())?;
         return review.execute(&config()?, |step, token| {
+            emit(
+                &review.service,
+                Event::Phase(format!("Review {}", step.version)),
+            );
             run_with_review(
                 vec![
                     "upgrade".into(),
@@ -753,6 +756,7 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
             }
         }
         if action == "upgrade" {
+            emit(name, Event::Phase("Safety backup".into()));
             let (source, token) = prepare_root_change(
                 &config,
                 project,
@@ -776,6 +780,9 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
         }
         if let Some(token) = approved {
             lock.arg("--approval").arg(token);
+        }
+        if action == "upgrade" {
+            emit(name, Event::Phase("Replacing root".into()));
         }
         execute(lock.args(&args))?;
         if scoped && matches!(action.as_str(), "create" | "upgrade") {

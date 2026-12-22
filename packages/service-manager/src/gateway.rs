@@ -1,8 +1,10 @@
+mod dashboard;
 use crate::{
     cli::{validate, Operation, BIN, DEPLOY, HELP},
     deployment,
     protocol::*,
 };
+use std::os::unix::fs::DirBuilderExt;
 use std::{io::IsTerminal, os::unix::process::CommandExt};
 pub(crate) const DEPLOY_BIN: &str = "/run/current-system/sw/bin/deploy-guest";
 pub(crate) fn runner() -> Command {
@@ -11,7 +13,7 @@ pub(crate) fn runner() -> Command {
             .unwrap_or_else(|| "/run/current-system/sw/bin/backup-guests".into()),
     )
 }
-const JOBS: &str = "/run/backup-jobs";
+const JOBS: &str = operation_progress::LIVE;
 // Only the operator-facing run opts into reuse. Deployment, adoption and
 // lifecycle callers of the low-level runner keep its full-read default.
 fn runner_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
@@ -49,6 +51,19 @@ impl Job<'_> {
         format!("backup-console-{}.service", self.0)
     }
     fn state(&self) -> Result<String> {
+        if self.path().join("schedule").exists() {
+            let lease = fs::File::open(self.path().join("schedule"))?;
+            return Ok(match lease.try_lock() {
+                Err(fs::TryLockError::WouldBlock) => "active",
+                Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+                Ok(()) => match fs::read_to_string(self.path().join("exit")).as_deref() {
+                    Ok("0") => "completed",
+                    Ok(_) => "failed",
+                    Err(_) => "interrupted",
+                },
+            }
+            .into());
+        }
         let state = text(run(
             Command::new("systemctl").args(["show", &self.unit(), "-p", "ActiveState", "--value"]),
             &[],
@@ -63,7 +78,7 @@ impl Job<'_> {
         }
         .to_owned())
     }
-    fn follow(&self) -> Result<()> {
+    fn log(&self) -> Result<()> {
         let cursor = self.path().join(format!("cursor-{}", random(8)?));
         let result = (|| loop {
             let status = self.state()?;
@@ -100,6 +115,9 @@ impl Job<'_> {
     fn worker(&self) -> Result<()> {
         let path = self.path();
         let cmd = fs::read_to_string(path.join("command"))?;
+        // The worker has no other threads yet. Children inherit only a host-chosen directory.
+        std::env::set_var("BACKUP_PROGRESS_DIR", &path);
+        let _ = self.persist("interrupted");
         let args: Vec<_> = cmd.split_whitespace().collect();
         let code = match validate(&args)? {
             Operation::Deployment if args[1] == "upgrade" => deployment::batch(&path)?,
@@ -118,18 +136,23 @@ impl Job<'_> {
             _ => return Err("Invalid job".into()),
         };
         fs::write(path.join("exit"), code.to_string())?;
+        if let Err(err) = self.persist(if code == 0 { "completed" } else { "failed" }) {
+            eprintln!("Job summary unavailable: {err}");
+        }
         require(code == 0, "Job failed")
     }
-    fn control(&self, fleet: bool, cancel: bool) -> Result<()> {
+    fn cancel(&self) -> Result<()> {
+        require(
+            !self.path().join("schedule").exists(),
+            "Scheduled captures cannot be cancelled from the console.",
+        )?;
         let cmd =
             fs::read_to_string(self.path().join("command")).map_err(|_| "Unknown job this boot")?;
         require(
-            cmd.starts_with("fleet ") == fleet,
+            !cmd.starts_with("fleet "),
             "Use deploy follow for deployments and backup follow for backups.",
         )?;
-        if !cancel {
-            return self.follow();
-        }
+
         require(
             matches!(self.state()?.as_str(), "active" | "activating"),
             "Job is no longer running",
@@ -163,8 +186,11 @@ pub(crate) fn launch(args: &[&str], review: Option<Value>) -> Result<()> {
     let id = random(8)?;
     let job = Job(&id);
     let dir = job.path();
-    fs::create_dir_all(JOBS)?;
-    fs::create_dir(&dir)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(JOBS)?;
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
     fs::write(dir.join("command"), cmd.join(" "))?;
     if let Some(plan) = review {
         save(&dir.join("review"), &plan)?
@@ -193,42 +219,7 @@ pub(crate) fn launch(args: &[&str], review: Option<Value>) -> Result<()> {
     println!("Job {id}   {tool} follow {id}");
     io::stdout().flush()?;
     if !args.contains(&"--detach") {
-        job.follow()?
-    }
-    Ok(())
-}
-fn jobs(fleet: bool) -> Result<()> {
-    println!("JOB               STATE          COMMAND   (this boot)");
-    if !Path::new(JOBS).exists() {
-        return Ok(());
-    }
-    let mut rows = Vec::new();
-    for entry in fs::read_dir(JOBS)? {
-        let p = entry?.path().join("command");
-        if p.is_file() {
-            rows.push((p.metadata()?.modified()?, p))
-        }
-    }
-    rows.sort_unstable();
-    for (_, p) in rows.into_iter().rev() {
-        let cmd = fs::read_to_string(&p)?;
-        if cmd.starts_with("fleet ") != fleet {
-            continue;
-        }
-        let id = hexid(
-            p.parent()
-                .unwrap()
-                .file_name()
-                .unwrap()
-                .to_str()
-                .ok_or("Invalid job")?,
-            16,
-        )?;
-        println!(
-            "{id}  {:13}  {}",
-            Job(id).state()?,
-            cmd.strip_prefix("fleet ").unwrap_or(&cmd)
-        );
+        job.follow(None)?
     }
     Ok(())
 }
@@ -250,7 +241,13 @@ pub fn main(argv: &[String]) -> Result<()> {
             return deployment::configure(name(n)?, uid, hexid(fp, 64)?, a.get(4).copied())
         }
         ["_worker", id] if root => return self::Job(hexid(id, 16)?).worker(),
-        ["_remote", host, tail @ ..] => {
+        [mode @ ("_remote" | "_plain" | "_mono"), host, tail @ ..] => {
+            if *mode == "_plain" {
+                std::env::set_var("BACKUP_PLAIN", "1");
+            }
+            if *mode == "_mono" {
+                std::env::set_var("NO_COLOR", "1");
+            }
             require(
                 fs::read_to_string("/proc/sys/kernel/hostname")?
                     .trim()
@@ -274,9 +271,12 @@ pub fn main(argv: &[String]) -> Result<()> {
     let mut c = runner();
     let tail = &args[1..];
     match op {
-        Jobs(fleet) => return jobs(fleet),
-        Follow(fleet) => return self::Job(args.last().unwrap()).control(fleet, false),
-        Cancel => return self::Job(tail[0]).control(false, true),
+        Jobs(fleet) => return dashboard::jobs(fleet, args.last() == Some(&"--json")),
+        Follow(fleet) => {
+            let parts = &tail[usize::from(fleet)..];
+            return self::Job(&dashboard::resolve(parts[0], fleet)?).follow(parts.get(1).copied());
+        }
+        Cancel => return self::Job(&dashboard::resolve(tail[0], false)?).cancel(),
         Deployment => return deployment::host(tail, remote),
         Job => return launch(args, None),
         Approval => {

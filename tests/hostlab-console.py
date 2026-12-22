@@ -109,12 +109,37 @@ def jobs(service):
     t.finish()
     job = re.search(rb"Job ([a-f0-9]{16})",t.buffer)[1].decode()
     assert job in run("backup","jobs")
-    log = run("backup","follow",job)
+    snapshots = [json.loads(line) for line in run("backup","follow",job[:8],"--json").splitlines()]
+    assert all(item["schema"] == 1 and item["job"]["id"] == job for item in snapshots)
+    finished = snapshots[-1]["job"]
+    assert finished["state"] == "completed"
+    row = finished["services"][service]
+    assert row["image_cached"] and row["archive"] and row["remote_reused"] > 0, row
+    assert row["uploaded"] > 0 and row["downloaded"] > 0 and row["processed"] > 0, row
+    assert {"shutdown","snapshot","restart"} <= row["timings_ms"].keys()
+    assert row["active"] is None
+    assert finished in json.loads(run("backup","jobs","--json"))["jobs"]
+    assert json.loads(Path("/var/lib/incus-backup/job-history",job).read_text()) == finished
+    view = Terminal("env","TERM=xterm","backup","follow",job[:8])
+    view.finish()
+    assert b"Completed" in view.buffer and b"image cached" in view.buffer, view.buffer
+    log = run("backup","follow",job,"--log")
     assert "incremental candidate" in log, log[-500:]
     reused = re.search(r"Volume verification read [0-9,]+ bytes, reused ([0-9,]+)",log)
     assert reused and int(reused[1].replace(",","")) > 0,log[-900:]
     assert "full verification" in run("backup","run",service,"--full","--plan")
     assert "completed" in run("backup","jobs")
+    assert "checking retained root image metadata" in log and "verifying planned root image" not in log
+    assert job in run("backup","history",service,"--details")
+    full = Terminal("backup","run",service,"--full","--detach")
+    yes(full)
+    full.finish()
+    ident = re.search(rb"Job ([a-f0-9]{16})",full.buffer)[1].decode()
+    result = json.loads(run("backup","follow",ident,"--json").splitlines()[-1])["job"]
+    forced = result["services"][service]
+    assert not forced["image_cached"] and forced["downloaded"] > row["downloaded"]
+    assert "verifying planned root image" in run("backup","follow",ident,"--log")
+    print(service, "received bytes, incremental", row["downloaded"], "full", forced["downloaded"], flush=True)
     t = client("verify",service,"--compare")
     sudo(t)
     t.finish(300)
@@ -230,8 +255,7 @@ def restore(service,t=None,primary="old",secondary="kept"):
     print("Both volumes and the exact root recovered",service)
 
 
-def deploy():
-    service = "hostlab-restore-sibling"
+def deploy(service="hostlab-restore-sibling"):
     image = fixture["build_image"]("container","one")
     t = client("deploy","create",service,image,"--plan")
     sudo(t)
@@ -251,6 +275,44 @@ def deploy():
     fixture["finish_create"](service,t,defer)
     run("backup-guests","doctor",service)
     print("New deployment received an independent repository")
+
+
+def benchmark():
+    """Compare equal-size fresh writes on four independent loopback SSH repositories."""
+    deploy("hostlab-restore-parallel")
+    services = ["hostlab-restore-"+suffix for suffix in ("container","virtual-machine","sibling","parallel")]
+    config = Path("/etc/backup-guests-instances.json")
+    original = config.read_bytes()
+    try:
+        # Keep the repository contents fixed across the two full-check runs.
+        for action, count in (("run",2),("run",4),("verify",2),("verify",4)):
+            config.write_text(json.dumps(dict(json.loads(original), workers=count, verificationWorkers=count)))
+            if action=="run":
+                for name in services:
+                    incus("exec",name,"--","dd","if=/dev/urandom","of=/persist-data/benchmark","bs=1M","count=16","status=none")
+            t = Terminal("backup",action,"--detach")
+            if action=="run":
+                yes(t)
+            t.finish()
+            job = re.search(rb"Job ([a-f0-9]{16})",t.buffer)[1].decode()
+            # A disconnected display cannot own the worker.
+            view = Terminal("env","TERM=xterm","backup","follow",job[:8])
+            view.read(b"Ctrl+C detaches")
+            view.proc.terminate()
+            view.proc.wait(timeout=5)
+            os.close(view.fd)
+            snapshots = [json.loads(line)["job"] for line in run("backup","follow",job,"--json").splitlines()]
+            last = snapshots[-1]
+            rows = last["services"]
+            assert set(rows)==set(services) and last["state"]=="completed"
+            assert all(row["phase"]=="Completed" for row in rows.values())
+            peak=max(sum(row["active"] is not None for row in snap["services"].values()) for snap in snapshots)
+            assert peak<=count
+            print(action, count, "workers", (last["finished_ms"]-last["started_ms"])/1000, "s",
+                  sum(row["uploaded"] for row in rows.values()), "sent",
+                  sum(row["downloaded"] for row in rows.values()), "received",peak,"peak sampled streams",flush=True)
+    finally:
+        config.write_bytes(original)
 
 
 def cancellation():
@@ -325,6 +387,8 @@ if __name__!="__main__":
     pass
 elif sys.argv[1:]==["bbr"]:
     bbr()
+elif sys.argv[1:]==["benchmark"]:
+    benchmark()
 elif sys.argv[1:]==["cancel"]:
     cancellation()
 elif sys.argv[1:]==["drift"]:

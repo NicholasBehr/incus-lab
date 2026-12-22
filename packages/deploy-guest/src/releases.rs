@@ -239,10 +239,10 @@ pub(super) fn sync(config: &Config) -> Result<()> {
     let images = inventory("prod")?;
     let mut page = 1;
     loop {
-        let response = json_output(&mut gh(
+        let response = download::metadata(
             config,
             &format!("actions/artifacts?per_page=100&page={page}"),
-        )?)?;
+        )?;
         let artifacts = response["artifacts"]
             .as_array()
             .ok_or("missing artifacts")?;
@@ -273,7 +273,7 @@ pub(super) fn sync(config: &Config) -> Result<()> {
                 continue;
             }
             let run_id = run["id"].as_u64().ok_or("invalid run ID")?.to_string();
-            let info = json_output(&mut gh(config, &format!("actions/runs/{run_id}"))?)?;
+            let info = download::metadata(config, &format!("actions/runs/{run_id}"))?;
             // A manual build on a later commit can still carry the same VERSION.
             // Only CI push releases are eligible for unattended publication.
             if info["event"] != "push" || run_revision(&info).ok() != Some(revision) {

@@ -115,8 +115,19 @@ impl<'a> CaptureBatch<'a> {
         store.advance(&journal)?;
 
         if intent.original_status == "Running" {
+            let started = std::time::Instant::now();
+            crate::progress::emit(
+                &intent.instance,
+                crate::progress::Event::Phase("Stopping".into()),
+            );
             backend.stop_gracefully(&intent.project, &intent.instance)?;
+            timing(&intent.instance, "shutdown", started);
         }
+        let started = std::time::Instant::now();
+        crate::progress::emit(
+            &intent.instance,
+            crate::progress::Event::Phase("Snapshots".into()),
+        );
         expect_instance(backend, intent, "Stopped")?;
 
         for volume in &intent.snapshots {
@@ -139,8 +150,15 @@ impl<'a> CaptureBatch<'a> {
         journal.phase = Phase::Snapshotted;
         store.advance(&journal)?;
 
+        timing(&intent.instance, "snapshot", started);
         resume_if_needed(store, backend, &journal)
     }
+}
+
+fn timing(name: &str, label: &str, start: std::time::Instant) {
+    let ms = start.elapsed().as_millis() as u64;
+    crate::progress::emit(name, crate::progress::Event::Timing(label.into(), ms));
+    eprintln!("{name}  {label} {}", crate::progress::duration(ms));
 }
 
 /// Retry the restart after a complete snapshot set. A partial set remains in
@@ -173,8 +191,14 @@ pub fn resume_if_needed<B: SnapshotBackend>(
         }
     }
     if state.status == "Stopped" {
+        let started = std::time::Instant::now();
+        crate::progress::emit(
+            &journal.instance,
+            crate::progress::Event::Phase("Restarting".into()),
+        );
         backend.start(&journal.project, &journal.instance)?;
         expect_instance(backend, journal, "Running")?;
+        timing(&journal.instance, "restart", started);
     }
     let mut resumed = journal.clone();
     resumed.phase = Phase::Resumed;
