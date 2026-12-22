@@ -988,3 +988,36 @@ These small fixtures measure procedure timing. They do not predict multi-TB
 transfer rates. This run did not exercise external alert delivery, a real
 provider compact, a real month of aging or another complete blank-host restore.
 See the [operator rollout gates](backup-rollout.md).
+
+## Rolling recovery rehearsal
+
+Use a fresh disposable host lab with the loopback SSH fixture from the
+cutover rehearsal. Run setup, prepare and the two signed enrollments. Keep
+the packaged tools on PATH in both the shell and the systemd backup units.
+Copy [hostlab-rolling.py](../tests/hostlab-rolling.py) alongside the cutover
+and bootstrap scripts. Run the stages in order with Python assertions enabled.
+
+```sh
+for stage in hold publication retry restore remote incremental
+do
+  python3 tests/hostlab-rolling.py "$stage" || exit 1
+done
+```
+
+- `hold` protects one member and checks that both members survive, then
+  releases the hold and checks that the next success removes the older sets.
+- `publication` temporarily makes the local record directory read-only.
+  Replay must verify the committed archive without uploading it again.
+- `retry` interrupts loopback storage after capture, writes newer data in
+  the live guest and checks that replay preserves B and removes A.
+- `restore` tests local selection, hides the record to exercise the matching
+  Borg fallback plan, then restores the original point with native ZFS clones.
+- `remote` explicitly selects the same encrypted archive. Check both volumes,
+  a 48 MiB random file digest, hard links, a symlink and mount cleanup.
+- `incremental` changes one file, schedules the next window and checks both
+  local hashing and remote chunk reuse. It finishes with a full local
+  comparison, full repository verification and a pruning preview.
+
+These fixtures exercise correctness on a container and a VirtioFS VM.
+Loopback timing does not predict provider throughput. Dispose of the whole
+test VM after inspecting results, including retained roots and clone sources.

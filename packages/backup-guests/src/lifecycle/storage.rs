@@ -382,7 +382,7 @@ impl StoragePlan {
                     display_bytes(bytes(&to.size)?)
                 ));
                 if self.operation == "rollback" || from.pool != to.pool {
-                    summary.push_str(&format!("    Keep current volume as {}-{role}-retained-OPERATION_ID until verification and explicit cleanup.\n", self.instance));
+                    summary.push_str(&format!("    Keep current volume as {}-{role}-retained-OPERATION_ID until verification and explicit cleanup.\n", crate::local::retention_prefix(&self.instance)));
                 } else {
                     summary.push_str("    Resize quota in place; no duplicate volume.\n");
                 }
@@ -496,7 +496,10 @@ impl StoragePlan {
                     "rename",
                     &from.pool,
                     &name,
-                    &format!("{name}-retained-{retention}"),
+                    &format!(
+                        "{}-{role}-retained-{retention}",
+                        crate::local::retention_prefix(&self.instance)
+                    ),
                 ]))?;
             }
             if from.size != to.size {
@@ -600,6 +603,15 @@ pub fn recovery(
     point: &str,
     volumes: &BTreeMap<String, Volume>,
 ) -> Result<Recovery> {
+    if project == "prod" && crate::local::rolling_point(point) {
+        let record = crate::rolling::read(name, point)?;
+        record.check()?;
+        require(
+            record.recovery.volumes == *volumes,
+            "retained snapshot layout changed",
+        )?;
+        return Ok(record.recovery);
+    }
     require(
         point.starts_with("pre-upgrade-") || point.starts_with("pre-rollback-"),
         "invalid recovery point",
@@ -643,13 +655,16 @@ pub fn recovery(
     recovery.ok_or_else(|| "missing recovery volumes".into())
 }
 
-pub fn restore(plan: &StoragePlan, point: &str, retention: &str) -> Result<()> {
+pub fn restore(plan: &StoragePlan, point: &str, retention: &str, virtiofs: bool) -> Result<()> {
     // Prepare every recovered volume before switching any device. Snapshot copy
     // avoids destructive ZFS rollback and retains all subsequent writes.
     for (role, to) in &plan.to {
         let from = &plan.from[role];
         let name = format!("{}-{role}", plan.instance);
-        let temporary = format!("{name}-restore-{retention}");
+        let temporary = format!(
+            "{}-{role}-restore-{retention}",
+            crate::local::retention_prefix(&plan.instance)
+        );
         absent(&plan.project, &to.pool, &temporary)?;
         execute(incus(&plan.project).args([
             "storage",
@@ -688,17 +703,24 @@ pub fn restore(plan: &StoragePlan, point: &str, retention: &str) -> Result<()> {
             "rename",
             &from.pool,
             &name,
-            &format!("{name}-retained-{retention}"),
+            &format!(
+                "{}-{role}-retained-{retention}",
+                crate::local::retention_prefix(&plan.instance)
+            ),
         ]))?;
         execute(incus(&plan.project).args([
             "storage",
             "volume",
             "rename",
             &to.pool,
-            &format!("{name}-restore-{retention}"),
+            &format!(
+                "{}-{role}-restore-{retention}",
+                crate::local::retention_prefix(&plan.instance)
+            ),
             &name,
         ]))?;
-        execute(incus(&plan.project).args([
+        let mut attach = incus(&plan.project);
+        attach.args([
             "config",
             "device",
             "add",
@@ -708,7 +730,11 @@ pub fn restore(plan: &StoragePlan, point: &str, retention: &str) -> Result<()> {
             &format!("pool={}", to.pool),
             &format!("source={name}"),
             &format!("path=/{role}"),
-        ]))?;
+        ]);
+        if virtiofs {
+            attach.arg("io.bus=virtiofs");
+        }
+        execute(&mut attach)?;
     }
     Ok(())
 }

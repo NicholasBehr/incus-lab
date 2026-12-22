@@ -155,16 +155,16 @@ mappings, volume properties and excluded dependency references. Retain declarati
 source revisions independently. Restore selectively applies reviewed
 declarative settings and volume ownership metadata; it never blindly replays volatile instance identity.
 
-The runner verifies committed archive paths and manifest. Before deleting capture
-snapshots it performs Borg data verification, confirms the live instance and
-exclusive attachments still match, and checks snapshot dataset identity and
-GUID. Only its exact snapshots are deleted. A successfully cleaned journal is
-retained as an audit record. There is at most one active capture per service;
-upload failures preserve the complete set and retry that point before creating
-another. Capture snapshots are therefore bounded by upload/verification completion,
-not an arbitrary expiry that could destroy the only pending copy. The separate
-`pre-upgrade-*` / `pre-rollback-*` lifecycle snapshots remain available for local
-recovery and follow Borg retention as described below.
+The runner checks the committed paths and manifest, live identity, volume
+attachments, ZFS datasets and snapshot GUIDs. An upload failure leaves the
+complete capture in the journal. The next run retries that point and skips a
+fresh capture for that service, including when Borg already committed it.
+
+In [per-instance mode](backup-instances.md#rolling-local-recovery) the latest
+completed capture stays on ZFS. The shared repository workflow deletes its
+temporary snapshots after verification. Both keep completed journals for
+audit. Separate `pre-upgrade-*` and `pre-rollback-*` lifecycle snapshots follow
+the retention rules below.
 
 ## Retained root images
 
@@ -281,8 +281,8 @@ services from fresh capture for the rest of the run.
 | `prepared`, `quiescing` | Ambiguous or partial capture; automatic replay refuses this service. Inspect state and snapshots. |
 | `snapshotted` | Complete set; revalidate identity and resume only if originally running. |
 | `resumed` | Retry upload of the same set; an already committed matching archive is verified and reused. |
-| `archived` | Verify off-host data and retry exact snapshot cleanup. |
-| `cleaned` | Complete; no further action. |
+| `archived` | Recheck the upload and finish local retention or shared-mode cleanup. |
+| `cleaned` | Complete. Per-instance snapshots may still be retained. |
 | `abandoning` | Retry the explicitly requested abandonment after checking identity. |
 | `abandoned` | Rejected capture; snapshots remain for operator inspection. |
 

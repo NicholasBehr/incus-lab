@@ -133,6 +133,11 @@ impl Journal {
         Ok(())
     }
 
+    pub(crate) fn committed(&self) -> Result<bool, String> {
+        let path = Path::new("/var/lib/incus-backup/journals").join(self.directory_name());
+        Ok(self.phase == Phase::Cleaned && read_journal(&path)? == *self)
+    }
+
     fn directory_name(&self) -> String {
         format!("{}-{}-{}", self.project, self.instance, self.recovery_point)
     }

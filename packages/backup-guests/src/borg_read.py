@@ -1,5 +1,7 @@
 """Read-only Borg 1 adapter. One authenticated manifest and lock per read phase."""
+import hashlib
 import io
+import os
 import json
 import stat
 import sys
@@ -8,18 +10,108 @@ from contextlib import redirect_stdout
 from itertools import islice
 
 from borg import __version__
+from borg.archive import MetadataCollector
 from borg.archiver import Archive, Archiver, CommandError, Manifest, main, with_repository
 from borg.helpers import remove_surrogates
 from borg_manifest import lookup
 
 
+class Source:
+    """Compare an authenticated archive to a private immutable capture, without extraction."""
+    def __init__(self, root, key, reuse):
+        self.root = root
+        self.key = key
+        self.prior = {} if reuse else None
+        self.expected = {"volumes/" + name for name in os.listdir(os.path.join(root, "volumes"))}
+        if self.expected not in ({"volumes/persist"}, {"volumes/persist", "volumes/persist-data"}):
+            raise CommandError("Unexpected capture layout")
+        self.links = {}
+        self.read = self.reused = 0
+        self.collector = MetadataCollector(noatime=True, noctime=False, nobirthtime=True,
+                                           numeric_ids=True, noflags=False, noacls=False, noxattrs=False)
+
+    @staticmethod
+    def signature(item):
+        # Keep one fixed-size fingerprint even for multi-gigabyte files.
+        chunks = hashlib.sha256()
+        for chunk in item.chunks:
+            chunks.update(chunk.id)
+            chunks.update(chunk.size.to_bytes(8, "big"))
+        return item.get("ctime"), item.mtime, item.get("size"), chunks.digest()
+
+    def remember(self, item):
+        if (self.prior is not None and len(self.prior) < 200000 and
+                "chunks" in item and "ctime" in item and "chunks_healthy" not in item):
+            self.prior[item.path] = self.signature(item)
+
+    def check(self, item):
+        # Only descend through directories already matched by lstat. Never
+        # resolve archive-supplied links or open a special file for reading.
+        name = item.path
+        if name not in self.expected or "chunks_healthy" in item:
+            raise CommandError("Unexpected, duplicate or damaged volume item")
+        self.expected.remove(name)
+        path = os.path.join(self.root, name)
+        st = os.lstat(path)
+        attrs = self.collector.stat_attrs(st, path)
+        for k in ("mode", "uid", "gid", "mtime", "ctime", "xattrs", "acl_access",
+                  "acl_default", "acl_extended", "acl_nfs4", "bsdflags"):
+            if item.get(k) != attrs.get(k):
+                raise CommandError(f"Snapshot {k} differs for {name!r}")
+        if stat.S_ISDIR(st.st_mode):
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    if not stat.S_ISSOCK(entry.stat(follow_symlinks=False).st_mode):
+                        self.expected.add(name + "/" + entry.name)
+            return
+        if stat.S_ISLNK(st.st_mode):
+            if os.readlink(path) != item.source:
+                raise CommandError("Snapshot symlink differs")
+            return
+        if st.st_nlink > 1:
+            first = self.links.setdefault((st.st_dev, st.st_ino), name)
+            if first != name:
+                if item.get("source") != first:
+                    raise CommandError("Snapshot hardlink differs")
+                return
+        if item.get("source"):
+            raise CommandError("Unexpected archive hardlink")
+        if not stat.S_ISREG(st.st_mode):
+            if stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode):
+                if item.rdev != st.st_rdev:
+                    raise CommandError("Snapshot device differs")
+            return
+        if "chunks" not in item or sum(c.size for c in item.chunks) != st.st_size:
+            raise CommandError("Snapshot file size differs")
+        if self.prior and name in self.prior and self.prior[name] == self.signature(item):
+            self.reused += st.st_size
+            return
+        with open(path, "rb") as stream:
+            for chunk in item.chunks:
+                if not 0 < chunk.size <= 16 * 1024 * 1024:
+                    raise CommandError("Invalid Borg chunk length")
+                data = stream.read(chunk.size)
+                if len(data) != chunk.size or self.key.id_hash(data) != chunk.id:
+                    raise CommandError(f"Snapshot contents differ for {name!r}")
+                self.read += len(data)
+            if stream.read(1):
+                raise CommandError("Snapshot file has trailing data")
+
+    def finish(self):
+        if self.expected:
+            raise CommandError(f"Snapshot has {len(self.expected)} missing archive entries")
+        print(f"Snapshot comparison hashed {self.read:,} bytes, reused {self.reused:,} bytes", file=sys.stderr)
+
+
 class Incremental:
     """Reuse authenticated chunk sizes only while the previous point still exists."""
-    def __init__(self, repository, key, manifest, baseline):
+    def __init__(self, repository, key, manifest, baseline, source):
         previous = Archive(repository, key, manifest, baseline)
         self.reusable = {}
         for item in previous.iter_items():
             if item.path.startswith("volumes/"):
+                if source:
+                    source.remember(item)
                 for chunk in item.get("chunks", ()):
                     # Bound extra memory. Overflow chunks take the full read path.
                     if len(self.reusable) < 2_000_000:
@@ -64,7 +156,7 @@ class Incremental:
                 self.read += len(data)
 
 
-def inspect_archive(archive, filename, layout, verify, incremental=None):
+def inspect_archive(archive, filename, layout, verify, incremental=None, source=None):
     if filename not in ("manifest.json", "image.json", "restore"):
         raise CommandError("Invalid metadata request")
     wanted = ("manifest.json", "config/instance.json") if filename == "restore" else (filename,)
@@ -74,6 +166,8 @@ def inspect_archive(archive, filename, layout, verify, incremental=None):
         return layout or verify or item.path in wanted
 
     for item in archive.iter_items(selected, preload=verify and incremental is None):
+        if source and item.path.startswith("volumes/"):
+            source.check(item)
         if layout:
             # Stream the layout instead of buffering an entire filesystem in Python.
             print(json.dumps(dict(path=remove_surrogates(item.path),
@@ -101,6 +195,8 @@ def inspect_archive(archive, filename, layout, verify, incremental=None):
     if incremental is not None:
         incremental.flush(archive)
         print(f"Volume verification read {incremental.read:,} bytes, reused {incremental.reused:,} bytes from prior verification", file=sys.stderr)
+    if source:
+        source.finish()
     if len(metadata) != len(wanted):
         raise CommandError("Missing archive metadata file")
     return json.dumps([metadata[path] for path in wanted]) if filename == "restore" else metadata[filename]
@@ -220,11 +316,12 @@ def read(self, args, repository, manifest, key):
         try:
             archive = Archive(batch if batch.data else repository, key, manifest, name)
             incremental = None
+            source = Source(base[1], key, base[2]) if len(base) == 3 and base[1] else None
             if base and base[0] is not None:
                 if not verify or not layout or filename != "manifest.json":
                     raise CommandError("Invalid incremental verification request")
-                incremental = Incremental(repository, key, manifest, base[0])
-            metadata = inspect_archive(archive, filename, layout, verify, incremental)
+                incremental = Incremental(repository, key, manifest, base[0], source)
+            metadata = inspect_archive(archive, filename, layout, verify, incremental, source)
         except Exception as error:
             # A failed read may leave prefetched chunks outstanding. Abort the
             # session and identify the archive without printing the SSH URL.
@@ -265,6 +362,20 @@ def preview(self, args, repository, manifest, key):
 # Borg prompts must not consume the request stream or block awaiting a request
 # while the parent waits for the inventory. Credentials come from Borg's env.
 requests, sys.stdin = sys.stdin, io.StringIO()
+if sys.argv[1:3] == ["extract", "--expect-restore"]:
+    expected_repo, expected_archive = sys.argv[3:5]
+    del sys.argv[2:5]
+    native_extract = Archiver.do_extract.__wrapped__
+
+    @with_repository(compatibility=(Manifest.Operation.READ,))
+    def extract(self, args, repository, manifest, key):
+        if (repository.id.hex() != expected_repo or
+                manifest.archives[args.location.archive].id.hex() != expected_archive):
+            raise CommandError("Repository or archive changed after restore approval")
+        return native_extract(self, args, repository=repository, manifest=manifest, key=key)
+
+    Archiver.do_extract = extract
+
 Archiver.do_check = check
 Archiver.do_prune = preview
 Archiver.do_list = read

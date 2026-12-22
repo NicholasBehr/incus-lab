@@ -211,7 +211,7 @@ impl Reader<'_> {
         layout: bool,
         verify: bool,
     ) -> Result<Inspection, String> {
-        self.inspect_against(name, file, layout, verify, None)
+        self.inspect_against(name, file, layout, verify, None, None)
     }
     pub(crate) fn inspect_against(
         &mut self,
@@ -220,13 +220,25 @@ impl Reader<'_> {
         layout: bool,
         verify: bool,
         baseline: Option<&str>,
+        source: Option<(&std::path::Path, bool)>,
     ) -> Result<Inspection, String> {
         if !self.archives.contains_key(name) {
             return Err(format!("missing Borg archive {name}"));
         }
         if let Some(session) = &mut self.session {
-            serde_json::to_writer(&mut session.input, &(name, file, layout, verify, baseline))
-                .map_err(|e| e.to_string())?;
+            serde_json::to_writer(
+                &mut session.input,
+                &(
+                    name,
+                    file,
+                    layout,
+                    verify,
+                    baseline,
+                    source.map(|s| s.0),
+                    source.is_some_and(|s| s.1),
+                ),
+            )
+            .map_err(|e| e.to_string())?;
             session.input.write_all(b"\n").map_err(|e| e.to_string())?;
             let mut items = Vec::new();
             loop {
@@ -235,6 +247,9 @@ impl Reader<'_> {
                     Response::Metadata(metadata) => return Ok(Inspection { metadata, items }),
                 }
             }
+        }
+        if source.is_some() {
+            return Err("Snapshot comparison requires packaged Borg reader".into());
         }
         let target = format!("{}::{name}", self.client.repository);
         let metadata = String::from_utf8(

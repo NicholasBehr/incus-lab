@@ -585,6 +585,42 @@ impl BorgClient {
         self.verify_recovery_image(&point.manifest)?;
         self.extract_recovery_data(point, directory)
     }
+    /// Authenticate the selection under Borg's extraction lock on both passes.
+    pub(crate) fn extract_pinned(
+        &self,
+        point: &RecoveryPoint,
+        repository_id: &str,
+        archive_id: &str,
+        directory: &Path,
+        markers_only: bool,
+    ) -> Result<(), String> {
+        validate_manifest(&point.manifest, &point.archive)?;
+        let target = self.target(&point.archive)?;
+        let mut args = vec![
+            "extract",
+            "--expect-restore",
+            repository_id,
+            archive_id,
+            "--numeric-ids",
+            "--sparse",
+            &target,
+        ];
+        let markers: Vec<_> = point
+            .manifest
+            .volumes
+            .iter()
+            .map(|v| format!("{}/.incus-service-volume", v.archive_path))
+            .collect();
+        if markers_only {
+            empty_private_directory(directory)?;
+            self.verify_archive(&point.archive, &point.manifest)?;
+            self.run(&["check", "--verify-data", &target], None)?;
+            args.extend(markers.iter().map(String::as_str));
+        }
+        self.run(&args, Some(directory))?;
+        Ok(())
+    }
+
     /// Verify/extract persistence when the caller independently validates a local
     /// exact image or an explicitly approved same-source replacement.
     pub fn extract_recovery_data(

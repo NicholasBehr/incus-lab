@@ -439,6 +439,7 @@ impl BorgClient {
             if arguments.first() == Some(&"create") && arguments.contains(&"manifest.json") {
                 option_env!("BORG_CREATE_HELPER").unwrap_or("borg")
             } else if matches!(arguments, ["check", "--verify-data", _])
+                || arguments.starts_with(&["extract", "--expect-restore"])
                 || (arguments.first() == Some(&"prune") && arguments.contains(&"--dry-run"))
             {
                 option_env!("BORG_READ_HELPER").unwrap_or("borg")
@@ -801,7 +802,12 @@ impl BorgClient {
         Ok(())
     }
 
-    pub fn committed_manifest(&self, journal: &Journal, host: &str) -> Result<Manifest, String> {
+    pub fn committed_manifest(
+        &self,
+        journal: &Journal,
+        host: &str,
+        stage: Option<&Path>,
+    ) -> Result<Manifest, String> {
         journal.validate()?;
         if journal.phase != Phase::Archived || !safe_name(host) {
             return Err("cleanup requires an archived recovery point".into());
@@ -810,9 +816,9 @@ impl BorgClient {
             "{host}--{}--{}--{}",
             journal.project, journal.instance, journal.recovery_point
         );
-        self.with_reader(false, |reader| {
+        let (manifest, receipt) = self.with_reader(false, |reader| {
             let inspection = crate::timed("verifying committed persistence archive", || {
-                reader.inspect(&name, "manifest.json", false, true)
+                reader.inspect(&name, "manifest.json", false, stage.is_none())
             })?;
             let manifest: Manifest = serde_json::from_str(&inspection.metadata)
                 .map_err(|e| format!("read committed manifest: {e}"))?;
@@ -820,8 +826,56 @@ impl BorgClient {
             crate::timed("verifying root image archive", || {
                 reader.image(&manifest.recovery_metadata.root_image, true)
             })?;
-            Ok(manifest)
-        })
+            let receipt = stage
+                .map(|path| reader.verify_capture(&name, &manifest, &Verification::Full, path))
+                .transpose()?;
+            Ok((manifest, receipt))
+        })?;
+        if let Some(receipt) = receipt {
+            receipt.save()?;
+        }
+        Ok(manifest)
+    }
+
+    pub fn compare_snapshot(
+        &self,
+        record: &crate::rolling::Record,
+        stage: &Path,
+    ) -> Result<(), String> {
+        let m = &record.manifest;
+        let archive = format!("{}--prod--{}--{}", m.host, m.instance, m.recovery_point);
+        let repo = &m
+            .binding
+            .as_ref()
+            .ok_or("missing capture binding")?
+            .repository_id;
+        // A mismatch must not authorize further reuse. A successful comparison
+        // refreshes only the local timestamp, never remote readback evidence.
+        let prior = Receipt::take(repo)?;
+        self.with_reader(false, |reader| {
+            if reader.id != *repo || reader.archives.get(&archive) != Some(&record.archive_id) {
+                return Err("retained archive missing or replaced".into());
+            }
+            let inspection = reader.inspect_against(
+                &archive,
+                "manifest.json",
+                true,
+                false,
+                None,
+                Some((stage, false)),
+            )?;
+            crate::reader::Reader::validate_inspection(inspection, m)
+        })?;
+        if let Some(mut r) = prior
+            .filter(|r| r.repository == *repo && r.archive == archive && r.id == record.archive_id)
+        {
+            r.full_source = std::time::UNIX_EPOCH
+                .elapsed()
+                .map_err(|e| e.to_string())?
+                .as_secs();
+            r.save()?;
+        }
+        Ok(())
     }
 
     pub(crate) fn verify_archive(&self, archive: &str, manifest: &Manifest) -> Result<(), String> {
@@ -840,6 +894,8 @@ struct Receipt {
     archive: String,
     id: String,
     full_read: u64,
+    #[serde(default)]
+    full_source: u64,
 }
 /// Local evidence for the last full baseline. Never a live repository check.
 pub fn verification_baseline(repo: &str, archive: &str) -> Option<(u64, String)> {
@@ -895,6 +951,7 @@ impl crate::reader::Reader<'_> {
         archive: &str,
         manifest: &Manifest,
         verification: &Verification,
+        stage: &Path,
     ) -> Result<Receipt, String> {
         let now = std::time::UNIX_EPOCH
             .elapsed()
@@ -908,18 +965,40 @@ impl crate::reader::Reader<'_> {
         if !matches!(verification, Verification::Full) && previous.is_none() {
             eprintln!("No recent verified baseline. Reading the full archive.");
         }
+        let reusable_source = previous.as_ref().filter(|r| {
+            r.full_source > 0
+                && r.archive
+                    .strip_prefix(&format!("{}--prod--{}--", manifest.host, manifest.instance))
+                    .and_then(|point| crate::rolling::read(&manifest.instance, point).ok())
+                    .is_some_and(|prior| {
+                        prior.archive_id == r.id
+                            && prior.manifest.binding == manifest.binding
+                            && prior.manifest.volumes.len() == manifest.volumes.len()
+                            && prior.manifest.volumes.iter().all(|v| {
+                                manifest.volumes.iter().any(|m| {
+                                    m.dataset == v.dataset && m.archive_path == v.archive_path
+                                })
+                            })
+                            && prior.check().is_ok()
+                    })
+                && now
+                    .checked_sub(r.full_source)
+                    .is_some_and(|age| age < 7 * 86400)
+        });
         let inspection = self.inspect_against(
             archive,
             "manifest.json",
             true,
             true,
             previous.as_ref().map(|r| r.archive.as_str()),
+            Some((stage, reusable_source.is_some())),
         )?;
         Self::validate_inspection(inspection, manifest)?;
         Ok(Receipt {
             repository: self.id.clone(),
             archive: archive.into(),
             id: self.archives[archive].clone(),
+            full_source: reusable_source.map_or(now, |r| r.full_source),
             full_read: previous.map_or(now, |r| r.full_read),
         })
     }
@@ -1161,6 +1240,7 @@ impl BorgClient {
                             } else {
                                 &self.verification
                             },
+                            stage,
                         )
                         .map(Some)
                 } else {
@@ -1198,6 +1278,7 @@ mod retention_tests {
             archive: "a".into(),
             id: "id".into(),
             full_read: 100,
+            full_source: 100,
         };
         let inventory = BTreeMap::from([("a".into(), "id".into())]);
         assert!(r.usable("repo", &inventory, 101));

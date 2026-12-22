@@ -1732,6 +1732,41 @@ pub fn recover(args: &[String]) -> Result<()> {
 // the old root. Refresh the local Incus UUID only after it returns success,
 // still under the supervising lifecycle lock.
 pub fn restore(args: &[String]) -> Result<()> {
+    if args.starts_with(&["restore".into(), "prod".into()])
+        && args.get(3).is_some_and(|s| s == "--latest")
+    {
+        if !matches!(&args[4..], [] | [_]) || args.get(4).is_some_and(|s| s != "--plan") {
+            return Err("expected restore prod NAME --latest [--plan]".into());
+        }
+        let name = &args[2];
+        let records = all()?;
+        let binding = &records[active(&records, name)?];
+        let plan = selected_plan(Some(name))?;
+        let instance = plan.instances.first().ok_or("service missing")?;
+        let journals = JournalStore::inspect(Path::new("/var/lib/incus-backup/journals"))?;
+        let j = latest_matching_point(&journals, instance, &binding.identity(instance)?)
+            .ok_or("no completed point for this deployment")?;
+        let mut resolved = args[..3].to_vec();
+        if backup_guests::rolling::read(name, &j.recovery_point)
+            .is_ok_and(|r| r.journal == *j && r.check().is_ok())
+            && lifecycle::restore::can_clone(name, &j.recovery_point)
+        {
+            println!("Using local ZFS snapshots for {}", j.recovery_point);
+            resolved.push(j.recovery_point.clone());
+        } else {
+            println!(
+                "Local clone unavailable. Using the matching Borg archive for {}",
+                j.recovery_point
+            );
+            resolved.extend([
+                format!("{}--prod--{name}--{}", host_name()?, j.recovery_point),
+                "--service-id".into(),
+                binding.id.clone(),
+            ]);
+        }
+        resolved.extend_from_slice(&args[4..]);
+        return restore(&resolved);
+    }
     if args.first().is_some_and(|v| v == "restore") && args.iter().any(|v| v == "--service-id") {
         if !(args.len() == 6 || (args.len() == 7 && args[6] == "--plan"))
             || args[1] != "prod"

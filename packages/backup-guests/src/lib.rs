@@ -7,6 +7,7 @@ pub mod local;
 mod reader;
 pub mod recovery;
 pub mod removal;
+pub mod rolling;
 pub mod snapshot;
 pub mod staging;
 

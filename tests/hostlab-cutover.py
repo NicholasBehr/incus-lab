@@ -39,7 +39,8 @@ def provision(service):
     def locked(*args):
         run("backup-guests", "with-lock", "--", "incus", "--project", "prod", *args)
     locked("init", image, service, "-c", "user.service.kind="+kind, "-c", "user.service.project=prod",
-           "-c", "user.service.revision="+rev, "-d", "root,size=4GiB", "-c", "limits.memory=768MiB", "-c", "limits.cpu=1")
+           "-c", "user.service.revision="+rev, "-c", "security.guestapi=true",
+           *(["-c", "security.privileged=false"] if kind=="container" else []), "-d", "root,size=4GiB", "-c", "limits.memory=768MiB", "-c", "limits.cpu=1")
     for device, pool in (("persist", "fast"), ("persist-data", "bulk")):
         volume = service+"-"+device
         locked("storage","volume","create",pool,volume,"size=256MiB")

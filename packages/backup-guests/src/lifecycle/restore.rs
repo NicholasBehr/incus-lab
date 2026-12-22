@@ -492,6 +492,9 @@ fn show(plan: &Plan) -> Result<()> {
     if m.root_image != plan.target_image {
         println!("REPLACEMENT IMAGE: fingerprint differs from the original; exact source provenance matches.");
     }
+    println!(
+        "Borg extracts directly into fresh volumes. The service stays offline during extraction."
+    );
     for v in &plan.point.manifest.volumes {
         println!("Restore {} into fresh {}/{}", v.mount, v.pool, v.source);
     }
@@ -676,7 +679,7 @@ fn dataset(pool: &Value, project: &str, source: &str) -> Result<String> {
     )?;
     Ok(format!("{base}/custom/{project}_{source}"))
 }
-fn copy_volume(plan: &Plan, stage: &Path, v: &crate::archive::ManifestVolume) -> Result<()> {
+fn mount_volume(plan: &Plan, stage: &Path, v: &crate::archive::ManifestVolume) -> Result<PathBuf> {
     let name = &plan.point.manifest.instance;
     require(
         query("prod", &format!("instances/{name}"))?["status"] == "Stopped",
@@ -732,12 +735,51 @@ fn copy_volume(plan: &Plan, stage: &Path, v: &crate::archive::ManifestVolume) ->
         fs::read_dir(&target)?.next().is_none(),
         "destination volume is not empty",
     )?;
-    execute(
-        cmd("cp")
-            .args(["-a", "--sparse=always"])
-            .arg(stage.join(&v.archive_path).join("."))
-            .arg(&target),
+    let bind = stage.join(&v.archive_path);
+    fs::create_dir(&bind)?;
+    execute(cmd("mount").arg("--bind").arg(&target).arg(&bind))?;
+    require(
+        String::from_utf8(output(
+            cmd("findmnt")
+                .args(["-n", "-o", "SOURCE", "--mountpoint"])
+                .arg(&bind),
+        )?)?
+        .trim()
+            == dataset,
+        "unexpected restore bind source",
     )?;
+    Ok(target)
+}
+
+fn validate_markers(plan: &Plan, stage: &Path) -> Result<()> {
+    for v in &plan.point.manifest.volumes {
+        let marker = stage.join(&v.archive_path).join(".incus-service-volume");
+        require(
+            fs::symlink_metadata(&marker)
+                .map_err(|e| {
+                    format!(
+                        "cannot inspect {}/.incus-service-volume in recovery point {}: {e}",
+                        v.mount, plan.point.archive
+                    )
+                })?
+                .is_file(),
+            "recovery volume marker is missing or not a regular file",
+        )?;
+        require(
+            fs::read_to_string(&marker)?.trim_end_matches('\n')
+                == format!(
+                    "prod:{}:{}:{}",
+                    plan.point.manifest.instance,
+                    v.mount.trim_start_matches('/'),
+                    v.source
+                ),
+            "recovery volume marker does not match the planned service",
+        )?;
+    }
+    Ok(())
+}
+
+fn finish_volume(plan: &Plan, v: &crate::archive::ManifestVolume, target: PathBuf) -> Result<()> {
     execute(cmd("sync").arg("-f").arg(&target))?;
     execute(cmd("umount").arg(&target))?;
     if plan.spec.instance_type == "container" {
@@ -784,7 +826,7 @@ fn restore_config(archived: &Value) -> Result<BTreeMap<String, String>> {
     }
     Ok(result)
 }
-fn provision(plan: &Plan, stage: &Path) -> Result<()> {
+fn provision(plan: &Plan, client: &BorgClient) -> Result<()> {
     let name = &plan.point.manifest.instance;
     let m = &plan.point.manifest.recovery_metadata;
     for v in &plan.point.manifest.volumes {
@@ -858,8 +900,28 @@ fn provision(plan: &Plan, stage: &Path) -> Result<()> {
             c.arg("io.bus=virtiofs");
         }
         execute(&mut c)?;
-        copy_volume(plan, stage, v)?;
     }
+    // Never recursively remove a staging tree containing mounted service data.
+    // On failure the lifecycle marker and mounts stay available for inspection.
+    let stage = std::mem::ManuallyDrop::new(PrivateDirectory::new("service-restore-data")?);
+    fs::create_dir(stage.0.join("volumes"))?;
+    let mut mounted = Vec::new();
+    for v in &plan.point.manifest.volumes {
+        mounted.push((v, mount_volume(plan, &stage.0, v)?));
+    }
+    client.extract_pinned(
+        &plan.point,
+        &plan.repository_id,
+        &plan.archive_id,
+        &stage.0,
+        false,
+    )?;
+    validate_markers(plan, &stage.0)?;
+    for (v, target) in mounted {
+        execute(cmd("umount").arg(stage.0.join(&v.archive_path)))?;
+        finish_volume(plan, v, target)?;
+    }
+    drop(std::mem::ManuallyDrop::into_inner(stage));
     let restored = query("prod", &format!("instances/{name}"))?;
     ensure_safe_instance(
         &restored,
@@ -930,37 +992,16 @@ fn worker(path: &Path) -> Result<()> {
         )
         .into());
     }
-    let directory = PrivateDirectory::new("service-restore-data")?;
-    client.extract_recovery_data(&plan.point, &directory.0)?;
-    for v in &plan.point.manifest.volumes {
-        let marker = directory
-            .0
-            .join(&v.archive_path)
-            .join(".incus-service-volume");
-        require(
-            fs::symlink_metadata(&marker)
-                .map_err(|e| {
-                    format!(
-                        "cannot inspect {}/.incus-service-volume in recovery point {}: {e}",
-                        v.mount, plan.point.archive
-                    )
-                })?
-                .is_file(),
-            "recovery volume marker is missing or not a regular file",
-        )?;
-        require(
-            fs::read_to_string(&marker)?.trim_end_matches('\n')
-                == format!(
-                    "prod:{}:{}:{}",
-                    plan.point.manifest.instance,
-                    v.mount.trim_start_matches('/'),
-                    v.source
-                ),
-            "recovery volume marker does not match the planned service",
-        )?;
-    }
+    let directory = PrivateDirectory::new("service-restore-markers")?;
+    client.extract_pinned(
+        &plan.point,
+        &plan.repository_id,
+        &plan.archive_id,
+        &directory.0,
+        true,
+    )?;
+    validate_markers(&plan, &directory.0)?;
     import_image(&plan, &client)?;
-    drop(client);
     // Record durable, credential-free recovery instructions before mutation.
     let records = Path::new("/var/lib/incus-backup/restores");
     fs::DirBuilder::new()
@@ -986,7 +1027,7 @@ fn worker(path: &Path) -> Result<()> {
     file.sync_all()?;
     File::open(evidence.parent().unwrap())?.sync_all()?;
     retain_current(&plan)?;
-    provision(&plan, &directory.0)?;
+    provision(&plan, &client)?;
     println!(
         "Restored {} from {}. Retained resources: {}. Obtain a verified post-restore backup.",
         plan.point.manifest.instance, plan.point.archive, plan.retained_name
@@ -1018,6 +1059,12 @@ impl Point {
     }
     fn timestamp(&self) -> u128 {
         match self {
+            Self::Local { record, .. } if crate::local::rolling_point(&record.point) => record
+                .point
+                .split('-')
+                .nth(2)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
             Self::Local { record, .. } => record
                 .point
                 .rsplit('-')
@@ -1072,7 +1119,7 @@ impl Point {
     }
 }
 fn local_point(value: &str) -> bool {
-    crate::local::lifecycle_point(value)
+    crate::local::lifecycle_point(value) || crate::local::rolling_point(value)
 }
 fn local_points(project: &str, selected: Option<&str>) -> Result<Vec<Point>> {
     // This read-only maintenance inventory includes detached/retained copies;
@@ -1113,7 +1160,7 @@ fn local_points(project: &str, selected: Option<&str>) -> Result<Vec<Point>> {
             .iter()
             .find(|i| i["name"] == name)
             .filter(|i| {
-                i["type"] == "container"
+                matches!(i["type"].as_str(), Some("container" | "virtual-machine"))
                     && i["config"]["user.service.project"] == project
                     && i["config"]["volatile.uuid"] == record.source.uuid
                     && !i["config"]["user.service.restore-retained"].is_string()
@@ -1131,6 +1178,13 @@ fn local_points(project: &str, selected: Option<&str>) -> Result<Vec<Point>> {
     }
     Ok(points)
 }
+pub fn can_clone(name: &str, point: &str) -> bool {
+    config()
+        .and_then(|c| operation(&c, "prod", name, "rollback", point))
+        .and_then(|op| op.plan.check())
+        .is_ok()
+}
+
 fn recover_local(
     project: &str,
     name: &str,
@@ -1140,6 +1194,12 @@ fn recover_local(
     replacement: Option<&str>,
 ) -> Result<()> {
     require(replacement.is_none(), "this recovery point requires its exact retained image; replacement images apply to archived recovery points")?;
+    let _pin = if crate::local::rolling_point(point) {
+        require(project == "prod", "rolling snapshots require prod")?;
+        Some(crate::rolling::pin(name, point)?)
+    } else {
+        None
+    };
     if inspect {
         let op = operation(&config()?, project, name, "rollback", point)?;
         op.plan.check()?;
@@ -1172,11 +1232,13 @@ fn supervisor() -> Result<Command> {
     Ok(lock)
 }
 
-pub const HELP: &str = "backup-guests restore prod NAME ARCHIVE --service-id SERVICE_ID [--plan]\nbackup-guests restore PROJECT [NAME [POINT]] [--list | --plan] [--yes-data-loss] [--replacement-image FINGERPRINT]
+pub const HELP: &str = "backup-guests restore prod NAME --latest [--plan]\nbackup-guests restore prod NAME ARCHIVE --service-id SERVICE_ID [--plan]\nbackup-guests restore PROJECT [NAME [POINT]] [--list | --plan] [--yes-data-loss] [--replacement-image FINGERPRINT]
 
 Use --list to show recovery points or --plan to inspect the selected restore.
 POINT is a local recovery snapshot or an exact Borg archive name.
-Borg restore requires prod and separate recovery credentials. Test is local only.
+--latest prefers local ZFS for the current deployment and falls back to its matching Borg archive.
+--service-id selects the enrolled writer. Other Borg restores require separate credentials.
+Test supports local lifecycle points only.
 Restore requires confirmation unless --yes-data-loss is supplied.";
 
 pub fn run(args: &[String]) -> Result<()> {
