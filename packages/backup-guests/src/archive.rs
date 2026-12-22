@@ -447,6 +447,11 @@ impl BorgClient {
                 "borg"
             };
         let mut command = self.command(program);
+        if matches!(arguments, ["check", "--verify-data", _]) {
+            // The check adapter reports live progress on stderr. Never buffer
+            // hours of output or mix progress into machine-readable stdout.
+            command.stderr(std::process::Stdio::inherit());
+        }
         command.args(arguments);
         if let Some(directory) = directory {
             command.current_dir(directory);
@@ -455,6 +460,12 @@ impl BorgClient {
             .output()
             .map_err(|e| format!("cannot execute Borg: {e}"))?;
         if !result.status.success() {
+            if arguments.first() == Some(&"check") {
+                return Err(format!(
+                    "Borg check failed ({}). See the verification diagnostics above.",
+                    result.status
+                ));
+            }
             return Err(format!(
                 "Borg {} failed: {}",
                 arguments.first().copied().unwrap_or(""),

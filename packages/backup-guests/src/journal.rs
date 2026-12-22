@@ -156,9 +156,18 @@ impl Journal {
     }
 }
 
+// Borg jobs can start on different fleet threads. Only the single, locked
+// production journal is shared. A weak reference cannot extend its lifetime.
+static FLEET_LOCK: std::sync::Mutex<std::sync::Weak<File>> =
+    std::sync::Mutex::new(std::sync::Weak::new());
+
+pub(crate) fn fleet_lock() -> Option<std::sync::Arc<File>> {
+    FLEET_LOCK.lock().unwrap().upgrade()
+}
+
 pub struct JournalStore {
     root: PathBuf,
-    _lock: File,
+    _lock: std::sync::Arc<File>,
     acquired: std::time::Instant,
     permitted_lifecycle: Option<String>,
 }
@@ -372,6 +381,10 @@ Inspect the marker and reconcile the service before clearing it:\n"
                 "backup-guests: acquired lock after {:.1}s",
                 start.elapsed().as_secs_f64()
             );
+        }
+        let lock = std::sync::Arc::new(lock);
+        if root == Path::new("/var/lib/incus-backup/journals") {
+            *FLEET_LOCK.lock().unwrap() = std::sync::Arc::downgrade(&lock);
         }
         Ok(Self {
             root: root.to_path_buf(),

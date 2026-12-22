@@ -910,9 +910,7 @@ fn verify_backup(wait: bool, only: Option<&str>, compare: bool) -> Result<(), St
                     client.compare_snapshot(&record, stage.path())?;
                     return stage.close();
                 }
-                timed(&format!("full data check for {}", i.name), || {
-                    client.verify_data()
-                })
+                client.verify_data()
             })();
             if let Err(e) = result {
                 failures.push(format!("{}: {e}", i.name));
@@ -936,6 +934,7 @@ fn verify_backup(wait: bool, only: Option<&str>, compare: bool) -> Result<(), St
         if only.is_some() {
             return Err("verify NAME requires per-instance repositories. Use verify for the shared repository".into());
         }
+        eprintln!("Checking shared Borg repository");
         BorgClient::new(&borg_repository()?)?.verify_data()?;
     }
     if compare {
@@ -2121,7 +2120,7 @@ fn main() {
         return;
     }
     if args[1..] == ["verify", "--help"] {
-        println!("backup-guests verify [NAME] [--compare] [--wait]\n\nBy default read all encrypted data, including retained points. --compare instead hashes the latest local snapshots against authenticated archive metadata without remote volume readback. This can take hours.\nNAME limits the check to one live per-instance repository. Omit for the fleet.\nEach repository holds the lifecycle lock during its check. --wait queues for the lock.");
+        println!("backup-guests verify [NAME] [--compare] [--wait]\n\nBy default read all encrypted data, including retained points. --compare instead hashes the latest local snapshots against authenticated archive metadata without remote volume readback. Full checks report chunk counts and remote Borg traffic. This can take hours.\nNAME limits the check to one live per-instance repository. Omit for the fleet.\nEach repository holds the lifecycle lock during its check. --wait queues for the lock.");
         return;
     }
     if args.get(1).is_some_and(|cmd| cmd == "verify") || args[1..] == ["compact"] {

@@ -254,6 +254,36 @@ SSH connection use before increasing it. BBR applies only to the SSH socket.
 Missing BBR fails the connection before capture. The Borg cache is rebuildable
 and separate from the verification evidence.
 
+## Watching and interrupting verification
+
+Run `sudo backup-guests verify NAME` to check one active repository. The
+packaged CLI writes progress to stderr every 15 seconds on a terminal and
+every minute in a service log. Full checks start with repository and index
+checks, then report chunks and archives as Borg walks each phase. Counts
+describe work within the current phase. Different chunk sizes and server-side
+work make them unsuitable for estimating remaining time.
+
+MB received measures remote Borg protocol traffic during the phase, before
+SSH transport overhead. MB/s uses the latest interval and the final average
+covers the whole check. Long archive comparisons also report local bytes
+hashed and reused. Only the final successful command establishes verification.
+Stalled or disconnected transfers can show zero throughput.
+
+Ctrl+C cancels a foreground check. A dedicated Linux supervisor watches the
+runner through a process descriptor. If the runner exits, the supervisor
+terminates the Borg job and reaps its descendants, including SSH. It keeps
+the host lifecycle lock, when held, through cleanup. After five seconds it
+escalates termination for processes that have not exited. Remote lock release
+depends on the server detecting the disconnect. A killed supervisor or host
+loss still requires inspection. A cancelled full check leaves the incremental
+baseline invalid until fresh evidence is available.
+
+`--wait` queues for the host lifecycle lock. Borg catalog reads have a separate
+ten-second repository lock wait. For a repository lock timeout, inspect other
+clients and provider maintenance before retrying. Keep the lock in place
+while another operation may still be active. An interrupted lifecycle change
+can also leave a durable marker requiring manual reconciliation.
+
 ## What verification covers
 
 Borg deduplicates each capture within its own repository using zstd level 3.

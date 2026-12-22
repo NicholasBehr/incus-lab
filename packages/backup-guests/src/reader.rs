@@ -26,9 +26,14 @@ struct Session {
 impl Session {
     fn receive<T: serde::de::DeserializeOwned>(&mut self) -> Result<T, String> {
         let mut line = String::new();
-        self.output
+        if self
+            .output
             .read_line(&mut line)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            == 0
+        {
+            return Err("Borg reader stopped before completing its response. See the Borg error above. For a lock timeout, check for active clients and retry after they finish.".into());
+        }
         serde_json::from_str(&line).map_err(|e| format!("Borg reader response: {e}"))
     }
 }
@@ -69,7 +74,7 @@ impl BorgClient {
             });
         };
         let mut command = self.command(helper);
-        command.arg("list");
+        command.args(["list", "--lock-wait", "10"]);
         if checkpoints {
             command.arg("--consider-checkpoints");
         }
