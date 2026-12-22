@@ -1057,3 +1057,48 @@ single-worker queueing and unattended prune with no eligible removals.
 The Rust Borg integration tests separately exercise actual deletion and
 refusal after catalog drift. These checks do not exercise a guest shutdown,
 a live ZFS restore, hosted storage or a real password vault.
+
+## Single-terminal production lifecycle rehearsal
+
+On a fresh nested backup lab, import the two Debian fixtures described above.
+Use the new lab system's host commands. Append the absolute Nix store
+`bin` directory of the matching workstation package to PATH so that
+`backup-admin` resolves there and `backup` still selects the host gateway.
+Keep the checkout and tests in their normal relative locations. The fixture
+configures temporary users, a loopback SSH server and synthetic credentials.
+Destroy the disposable outer VM at the end. Never run this on a service host.
+
+```sh
+set -eu
+python3 tests/hostlab-bootstrap.py setup
+python3 tests/hostlab-console.py setup
+python3 tests/hostlab-cutover.py prepare
+for kind in container virtual-machine; do
+  python3 tests/hostlab-console.py enroll "$kind"
+  python3 tests/hostlab-console.py jobs "$kind"
+done
+python3 tests/hostlab-console.py rotate container
+python3 tests/hostlab-console.py audit container
+python3 tests/hostlab-cutover.py retention
+python3 tests/hostlab-console.py compact
+python3 tests/hostlab-console.py deploy
+python3 tests/hostlab-console.py cancel
+python3 tests/hostlab-console.py drift
+for kind in sibling container virtual-machine; do
+  deploy-guest remove prod "hostlab-restore-$kind" --yes-data-loss
+  python3 tests/hostlab-console.py revoked "$kind"
+done
+python3 tests/hostlab-bootstrap.py loss
+for kind in container virtual-machine; do
+  python3 tests/hostlab-console.py restore "$kind"
+done
+```
+
+The test substitutes loopback OpenSSH for Tailscale and a temporary vault for
+1Password. It exercises sudo, the unprivileged relay, a real SSH agent, SFTP
+replacement, restricted Borg writers, Incus and ZFS. The compaction fixture
+rejects a premature reclaim, then advances the decision clock only. The
+drift fixture adds a snapshot after the removal preview and requires refusal.
+The loss fixture quarantines old client and host state on the same VM.
+Live provider behavior, real tailnet approval, workstation desktop integration
+and recovery on separate physical hardware require independent validation.

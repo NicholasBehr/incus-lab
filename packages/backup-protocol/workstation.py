@@ -192,6 +192,9 @@ def session(reader, writer, cfg, service, work):
     req = receive(reader)
     validate_request(req, trust, service)
     fresh(req)
+    console = getattr(cfg, "console", None)
+    if console:
+        console.challenge(req)
     repo = basename(req)
     path = "borg/" + repo
     storage = trust["storage"]
@@ -208,11 +211,16 @@ def session(reader, writer, cfg, service, work):
         return run(transport + [storage, command], limit=4194304)
     print(f"Host          {trust['host']}\nService       {service}\nService ID    {req['id']}\n"
           f"Storage       {storage}\nRepository    /home/{path}\nVault         {trust['vault']}")
-    writer_instructions(remote, req)
+    if not console:
+        writer_instructions(remote, req)
     if req["existing"]:
         print("Adopting existing history with a fresh, full service backup.")
     approve(f"Enroll {service} from {cfg['hostAddress']} and escrow its recovery material in 1Password?")
-    check_access(remote, req, work)
+    if not console:
+        check_access(remote, req, work)
+    if console:
+        require(remote("pwd").strip() == b"/home", "unexpected storage login root")
+        remote("mkdir -p borg")
     present = repo.encode() in remote("ls borg").split()
     observed = storage_config(remote, path) if present else None
     if req["existing"]:
@@ -224,6 +232,10 @@ def session(reader, writer, cfg, service, work):
     else:
         require(req["existing"] or observed is None, "unexpected pre-existing repository")
         save(intent, binding)
+    if console:
+        import authorization
+        authorization.update(cfg, req, work, approve, new=req["writer"])
+        check_access(remote, req, work)
     fresh(req)
     send(writer, signed("authorize", dict(request=req, observed=observed), signing))
     ready = fields(receive(reader), "repository pending")
@@ -279,7 +291,7 @@ def session(reader, writer, cfg, service, work):
     save(state / "receipt.json", envelope)
     send(writer, envelope)
     require(receive(reader) == dict(verified=repository), "host confirmation missing")
-    print("Escrow readback and recovery verified. Check activation on the host.")
+    print("Escrow readback and recovery verified." if console else "Escrow readback and recovery verified. Check activation on the host.")
 
 
 def vault_records(cfg, selected):
@@ -384,6 +396,7 @@ def original_size(call, req, archive, ident):
 
 
 def recover(cfg, work, selected, archive, *, interactive=False, rotating=False):
+    console = getattr(cfg, "console", None)
     records = vault_records(cfg, selected)
     trust = cfg["trust"]
     pins = work / "storage"
@@ -469,13 +482,15 @@ def recover(cfg, work, selected, archive, *, interactive=False, rotating=False):
             print(f'{row["name"]:<{width}}  {row["date"]}  {size:>13}   {image[:12]}')
     if rotating:
         print("Check the active host and repository. This replaces only the restricted writer.")
-        approve("Previous writer removed and new restricted entry installed?")
+        approve("Start writer rotation and exclude other host writes?" if console else "Previous writer removed and new restricted entry installed?")
     else:
-        print("This imports credentials only. Restoring volumes requires a separate host action.")
+        print("After import, review the restore plan and confirm each restore separately." if console else
+              "This imports credentials only. Restoring volumes requires a separate host action.")
         print("Verify the replacement independently, fence the lost host and revoke its writers.")
-        print("If the host wizards are not already waiting, start them in separate host terminals:")
-        for row in rows:
-            print(f'  sudo backup-guests recover-host {row["name"]} {row["req"]["id"]} {row["data"]["repository"]}')
+        if not console:
+            print("If the host wizards are not already waiting, start them in separate host terminals:")
+            for row in rows:
+                print(f'  sudo backup-guests recover-host {row["name"]} {row["req"]["id"]} {row["data"]["repository"]}')
         approve(f"Old host fenced and writers revoked? Authorize credential import on {cfg['hostAddress']}?")
     for row in rows:
         req, data, catalog, archive = row["req"], row["data"], row["catalog"], row["archive"]
@@ -488,6 +503,8 @@ def recover(cfg, work, selected, archive, *, interactive=False, rotating=False):
 
         def attach(reader, writer):
             hello = receive(reader)
+            if console:
+                console.challenge(hello)
             code = hashlib.sha256(encode(hello)).hexdigest()[:16]
             require(hello.pop("rotation", False) is rotating, "wrong writer operation")
             fields(hello, "id name trust existing writer operation challenge expires recipient source")
@@ -509,9 +526,14 @@ def recover(cfg, work, selected, archive, *, interactive=False, rotating=False):
                 print("Previous writer absent from the Storage Box authorization file.")
             else:
                 print("No local receipt. Verify old writer revocation independently before continuing.")
-            writer_instructions(remote, request)
-            require(input("Enter the one-time recovery code shown on the host > ").strip() == code,
-                    "host verification failed")
+            if console:
+                if not rotating:
+                    import authorization
+                    authorization.update(cfg, request, work, approve, new=request["writer"])
+            else:
+                writer_instructions(remote, request)
+                require(input("Enter the one-time recovery code shown on the host > ").strip() == code,
+                        "host verification failed")
             check_access(remote, request, work)
             require(storage_config(remote, path) == repo, "Repository changed during approval.")
             _, current = inventory(call, url(req), repo)
@@ -546,8 +568,21 @@ def recover(cfg, work, selected, archive, *, interactive=False, rotating=False):
         if rotating:
             with (state / "lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                relay(cfg, req["name"], attach)
+                if console:
+                    console.run(req["name"], attach, ["rotate-writer", req["name"]], selected)
+                else:
+                    relay(cfg, req["name"], attach)
             print("Writer tested. Check host activation and sign a fresh audit before pruning.")
+            continue
+        if console:
+            import console as ui
+            console.run(req["name"], attach, ["recover-host", req["name"], selected, repo], selected)
+            args = ["restore", req["name"], archive, selected]
+            ui.remote(cfg, [*args, "--plan"])
+            if input(f"Proceed to interactive restore of {req['name']}? [y/N] > ").strip().lower() in ("y","yes"):
+                ui.remote(cfg, args)
+            else:
+                print("Credentials imported. Resume with backup", *args)
             continue
         relay(cfg, req["name"], attach)
         print(f"Check host import, then run sudo backup-guests restore prod {req['name']} {archive} --service-id {selected} --plan")
@@ -556,7 +591,13 @@ def recover(cfg, work, selected, archive, *, interactive=False, rotating=False):
 
 
 def relay(cfg, service, exchange):
-    cmd = ["tailscale", "ssh", "admin@" + cfg["hostAddress"],
+    if hasattr(cfg, "console"):
+        return cfg.console.run(service, exchange)
+    return connect(cfg, service, exchange)
+
+
+def connect(cfg, service, exchange):
+    cmd = ["tailscale", "ssh", "admin@" + cfg["hostAddress"], "-T", "-a", "-oClearAllForwardings=yes", "-oControlPath=none",
            "/run/current-system/sw/bin/backup-enroll-relay", service]
     env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "TERM", "USER")}
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as proc:

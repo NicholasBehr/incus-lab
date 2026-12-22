@@ -1,5 +1,8 @@
 # Signed enrollment pilot
 
+Use the [single-terminal backup CLI](backup-console.md) for the workstation-led flow.
+The separate commands below also support manual operation and diagnosis.
+
 The [host configuration](../hosts/incus-lab/default.nix) selects signed
 enrollment with automatic scheduling paused. Use Borg 1.4.5 and a
 dedicated Storage Box account with the tested /home layout. Complete the

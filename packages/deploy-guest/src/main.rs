@@ -662,7 +662,11 @@ fn run(mut args: Vec<String>) -> Result<()> {
                 );
                 println!("Repository  borg/{name}-<12 hex> (assigned on reservation)\nRequires workstation escrow before provisioning. Guest setup starts after bootstrap. The first backup briefly stops the guest.");
                 if !preview {
-                    let status = cmd("backup-guests")
+                    let mut reserve = cmd("backup-guests");
+                    if std::env::var_os("BACKUP_CONSOLE").is_some() {
+                        reserve.env("BACKUP_CONSOLE", "1");
+                    }
+                    let status = reserve
                         .args(["reserve", name, &args[3]])
                         .stdin(Stdio::inherit())
                         .status()?;

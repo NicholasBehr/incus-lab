@@ -1,5 +1,8 @@
 # Independent maintenance pilot
 
+Use the [single-terminal backup CLI](backup-console.md) for the workstation-led flow.
+The separate commands below also support manual operation and diagnosis.
+
 Use a trusted workstation with the [enrollment profile](backup-signed-enrollment.md),
 both approved agent identities, the signed enrollment receipt and interactive
 access to the administrator vault. Run the host commands in a separate checked

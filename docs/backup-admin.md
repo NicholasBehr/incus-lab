@@ -1,5 +1,8 @@
 # Backup administration
 
+Use the [single-terminal backup CLI](backup-console.md) for the workstation-led flow.
+The separate commands below also support manual operation and diagnosis.
+
 A trusted workstation needs Nix with flakes, a reviewed checkout and the
 credentials for the task. No workstation registration is required. The CLI
 does not track the workstation identity. Keep administrative keys away from

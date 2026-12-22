@@ -323,15 +323,36 @@ def operate(api, cfg, work, action, sid, review_file):
                     _, problems = inspect()
                     return output.getvalue(), bool(problems)
 
+                def confirm(current):
+                    from evidence import check as check_evidence
+                    require(review_file.resolve() != root.resolve()
+                            and check_evidence(cfg, sid, review_file) == parent
+                            and history(root, trust, sid)[1] == parent,
+                            "Export and verify the latest audit independently before reclaim.")
+                    reclaim_ready(prior, current, int(time.time()))
+
+                if action == "compact" and hasattr(cfg, "console"):
+                    # Catch missing evidence and known holds before acquiring a
+                    # durable host exclusion. Recheck under the exclusion too.
+                    require(review_file.is_dir() and prior, "Export the signed audit before compacting.")
+                    confirm(prior)
+
                 def exchange(reader, writer):
                     hello = receive(reader)
                     expected = dict(mode=action, service=sid, repository=data["repository"],
                                     writer=proof["request"]["writer"], nonce=hexid(hello["nonce"]), trust=trust)
                     if "previous" in hello or action == "compact":
                         expected["previous"] = parent
+                    console = getattr(cfg, "console", None)
+                    if console:
+                        console.challenge(hello)
+                        expected["expires"] = hello["expires"]
+                        require(type(hello["expires"]) is int and 0 < hello["expires"] - time.time() <= 86460,
+                                "Expired maintenance challenge")
                     require(hello == expected, "Host and workstation evidence differ. Reconcile before release.")
-                    require(input("Type the code displayed on the host > ").strip() == digest(hello)[:16],
-                            "host challenge declined")
+                    if not console:
+                        require(input("Type the code displayed on the host > ").strip() == digest(hello)[:16],
+                                "host challenge declined")
                     row, problems = inspect()
                     if action == "audit" and problems == ["writer changed"]:
                         old = receipt(decode((root / ("prior-" + prior["writer"] + ".json")).read_bytes()),
@@ -344,14 +365,6 @@ def operate(api, cfg, work, action, sid, review_file):
                         problems = []
                     require(not problems or prior is None, "inventory drift. Preserve evidence and investigate")
                     if action == "compact":
-                        from evidence import check as check_evidence
-                        def confirm(current):
-                            require(review_file.resolve() != root.resolve()
-                                    and check_evidence(cfg, sid, review_file) == parent
-                                    and history(root, trust, sid)[1] == parent,
-                                    "Export and verify the latest audit independently before reclaim.")
-                            reclaim_ready(prior, current, int(time.time()))
-
                         confirm(row)
                         print("A full check runs before compaction and another after it. Deleted data may become unrecoverable.")
                         api.approve(f"Confirm provider acceptance, independent rollback copy, capacity and exclusive access. Irreversibly compact {basename(req)}?")
@@ -384,7 +397,10 @@ def operate(api, cfg, work, action, sid, review_file):
                     print("Preserve inventory and this digest independently:", evidence)
                     acknowledge(reader, writer, hello, evidence, signing, row)
 
-                api.relay(cfg, req["name"], exchange)
+                if hasattr(cfg, "console"):
+                    cfg.console.run(req["name"], exchange, ["maintenance", action, sid], sid)
+                else:
+                    api.relay(cfg, req["name"], exchange)
         except Exception:
             if output is None:
                 raise

@@ -323,6 +323,10 @@ Inspect the marker and reconcile the service before clearing it:\n"
         message
     }
 
+    pub fn is_final_backup(&self) -> bool {
+        self.permitted_lifecycle.is_some()
+    }
+
     /// In-memory permission for the lock supervisor's own final stopped backup.
     /// Other processes still see the durable marker and remain blocked.
     pub fn permit_lifecycle(&mut self, id: &str) -> Result<(), String> {
@@ -629,7 +633,9 @@ mod tests {
                 .unwrap();
             assert!(store.require_no_lifecycle().is_err());
             assert!(store.permit_lifecycle("wrong").is_err());
+            assert!(!store.is_final_backup());
             store.permit_lifecycle("removal-test").unwrap();
+            assert!(store.is_final_backup());
             store.require_no_lifecycle().unwrap();
         }
         let store = reopen(&path);

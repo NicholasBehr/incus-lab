@@ -32,6 +32,19 @@ rustPlatform.buildRustPackage {
   ADMIN_DRILL = ./drill.py;
   nativeBuildInputs = [ makeWrapper ];
   postInstall = ''
+    makeWrapper ${python3.interpreter} $out/bin/backup \
+      --add-flags "-IS ${../backup-protocol}/console.py" \
+      --set BACKUP_ADMIN_BINARY "$out/bin/backup-admin" \
+      --set BACKUP_ADMIN_COMPACT ${compact} \
+      --prefix PATH : ${
+        lib.makeBinPath [
+          age
+          openssh
+          borgbackup
+          coreutils
+          python3
+        ]
+      }
     wrapProgram $out/bin/backup-admin --set BACKUP_ADMIN_COMPACT ${compact} --prefix PATH : ${
       lib.makeBinPath [
         age
@@ -44,6 +57,7 @@ rustPlatform.buildRustPackage {
   '';
   doInstallCheck = true;
   installCheckPhase = ''
+    $out/bin/backup --help
     $out/bin/backup-admin doctor
     $out/bin/backup-admin self-test
     export PATH="${
@@ -57,6 +71,7 @@ rustPlatform.buildRustPackage {
     }:$PATH"
     export BACKUP_ADMIN_COMPACT=${compact}
     python3 -ISB ${../../tests/backup-protocol.py} ${../backup-protocol}
+    BACKUP_ADMIN_BINARY="$out/bin/backup-admin" python3 -ISB ${../../tests/backup-console.py} ${../backup-protocol}
     admin=$out/bin/backup-admin
     admin="$admin" bash ${./check.sh}
   '';

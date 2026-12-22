@@ -3,7 +3,7 @@
 use super::*;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Plan {
     pub source: BackupSource,
     project: String,
@@ -13,7 +13,7 @@ pub struct Plan {
     root_snapshots: BTreeMap<String, Value>,
     evidence: Vec<PathBuf>,
 }
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 struct OwnedVolume {
     pool: String,
     name: String,
@@ -95,6 +95,37 @@ impl Plan {
         require(hex(&digest, &[64]), "invalid removal approval checksum")?;
         Ok(digest)
     }
+    fn approved_token(&self) -> Result<String> {
+        if self.project != "prod" || !Path::new("/etc/backup-guests-instances.json").try_exists()? {
+            return self.token();
+        }
+        let point = std::env::var("INCUS_BACKUP_RECOVERY_POINT")?;
+        let record = backup_guests::rolling::read(&self.name, &point)?;
+        require(
+            record.recovery.source == self.source && record.journal.original_status == "Stopped",
+            "final snapshot belongs to another deployment",
+        )?;
+        record.check()?;
+        // Reconstruct exactly the approved inventory. Only the supervisor's
+        // fresh, committed snapshot GUIDs can be absent from that preview.
+        // The full plan still guards every deletion, including these snapshots.
+        let mut approved = self.clone();
+        for item in &record.manifest.volumes {
+            let owned = approved
+                .volumes
+                .get_mut(&item.dataset)
+                .ok_or("final dataset changed")?;
+            let key = format!("{}@snapshot-{point}", item.dataset);
+            require(
+                owned.name == item.source
+                    && owned.pool == item.pool
+                    && owned.snapshots.remove(&key).as_ref() == Some(&item.snapshot_guid),
+                "final snapshot identity changed",
+            )?;
+        }
+        approved.token()
+    }
+
     pub fn summary(&self) -> String {
         let mut text = format!(
             "Remove {}/{} and its service-owned local recovery history:\n",
@@ -359,7 +390,7 @@ pub fn apply(
 ) -> Result<()> {
     let plan = plan(config, project, name)?;
     require(
-        approval.is_some_and(|token| plan.token().is_ok_and(|expected| expected == token)),
+        approval == Some(plan.approved_token()?.as_str()),
         "removal inventory changed after approval; inspect and retry",
     )?;
     if project == "prod" {

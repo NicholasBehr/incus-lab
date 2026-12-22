@@ -67,6 +67,11 @@
     etc."incus-backup-synthetic-host-lab".text = "Disposable nested host; no real production data.\n";
     persistence."/persist".enable = lib.mkForce false;
     systemPackages = with pkgs; [
+      (pkgs.callPackage ../packages/backup-guests/package.nix { })
+      (pkgs.callPackage ../packages/deploy-guest/package.nix { })
+      (pkgs.writeShellScriptBin "backup-enroll-relay" ''
+        exec ${pkgs.python3.interpreter} -IS ${../packages/backup-protocol}/relay.py "$@"
+      '')
       borgbackup
       cargo
       findutils

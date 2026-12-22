@@ -1,5 +1,8 @@
 # Per-instance Borg backups
 
+Use the [single-terminal backup CLI](backup-console.md) for the workstation-led flow.
+The separate commands below also support manual operation and diagnosis.
+
 The bare-metal configuration stages the signed Borg 1.4.5 pilot with timers
 off. Follow the [cutover checklist](backup-rollout.md) before activation.
 Enabling this mode starts independent histories. Keep
@@ -173,6 +176,12 @@ or deleted data. Monitor both pools, particularly during outages.
    snapshots. Inspect warnings and dependencies. A later success retries
    cleanup on canonical volumes. A retained source volume after rollback
    needs separate operator review. Remote pruning does not expire the rolling set.
+
+During service removal, the final stopped capture preserves the snapshot set
+you reviewed. The removal worker checks the original inventory again and
+accounts separately for the exact new snapshot GUIDs in the committed final
+backup. Other changes invalidate the approval. Inspect the lifecycle marker
+and remaining snapshots before retrying an interrupted removal.
 
 For each enrolled capture the client checks paths, file types, ownership,
 permissions, timestamps, ACLs, extended attributes and links against the
