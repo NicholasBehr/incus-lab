@@ -158,16 +158,59 @@ impl Journal {
 
 // Borg jobs can start on different fleet threads. Only the single, locked
 // production journal is shared. A weak reference cannot extend its lifetime.
-static FLEET_LOCK: std::sync::Mutex<std::sync::Weak<File>> =
-    std::sync::Mutex::new(std::sync::Weak::new());
+static FLEET_LOCK: std::sync::Mutex<Vec<std::sync::Weak<File>>> = std::sync::Mutex::new(Vec::new());
 
-pub(crate) fn fleet_lock() -> Option<std::sync::Arc<File>> {
-    FLEET_LOCK.lock().unwrap().upgrade()
+pub(crate) fn fleet_locks() -> Vec<std::sync::Arc<File>> {
+    FLEET_LOCK
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(std::sync::Weak::upgrade)
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Exclusive,
+    Capture,
+    Inspect,
+}
+
+fn acquire(lock: &File, shared: bool, wait: bool) -> Result<(), String> {
+    let attempt = if shared {
+        FileExt::try_lock_shared(lock)
+    } else {
+        lock.try_lock_exclusive()
+    };
+    if let Err(error) = attempt {
+        if error.raw_os_error() != fs2::lock_contended_error().raw_os_error() {
+            return Err(format!("cannot acquire backup operation lock: {error}"));
+        }
+        if !wait {
+            return Err(format!("backup operation already locked: {error}"));
+        }
+        eprintln!("backup-guests: waiting for the backup and lifecycle lock");
+        let start = Instant::now();
+        if shared {
+            FileExt::lock_shared(lock)
+        } else {
+            lock.lock_exclusive()
+        }
+        .map_err(|e| format!("wait for backup operation lock: {e}"))?;
+        eprintln!(
+            "backup-guests: acquired lock after {:.1}s",
+            start.elapsed().as_secs_f64()
+        );
+    }
+    Ok(())
 }
 
 pub struct JournalStore {
     root: PathBuf,
     _lock: std::sync::Arc<File>,
+    _writer: Option<std::sync::Arc<File>>,
+    wait: bool,
+    access: Access,
     acquired: std::time::Instant,
     permitted_lifecycle: Option<String>,
 }
@@ -185,6 +228,15 @@ impl Drop for JournalStore {
 }
 
 impl JournalStore {
+    fn require_exclusive(&self) -> Result<(), String> {
+        if self.access != Access::Exclusive {
+            return Err("exclusive lifecycle lock required".into());
+        }
+        Ok(())
+    }
+    pub fn waits(&self) -> bool {
+        self.wait
+    }
     pub fn require_no_lifecycle(&self) -> Result<(), String> {
         let marker = self.root.join(".lifecycle");
         match fs::symlink_metadata(&marker) {
@@ -274,6 +326,7 @@ Inspect the marker and reconcile the service before clearing it:\n"
     /// In-memory permission for the lock supervisor's own final stopped backup.
     /// Other processes still see the durable marker and remain blocked.
     pub fn permit_lifecycle(&mut self, id: &str) -> Result<(), String> {
+        self.require_exclusive()?;
         let record: serde_json::Value = serde_json::from_slice(
             &fs::read(self.root.join(".lifecycle")).map_err(|e| e.to_string())?,
         )
@@ -295,6 +348,7 @@ Inspect the marker and reconcile the service before clearing it:\n"
         command: &[String],
         details: serde_json::Value,
     ) -> Result<(), String> {
+        self.require_exclusive()?;
         self.require_no_lifecycle()?;
         let mut file = OpenOptions::new()
             .write(true)
@@ -312,6 +366,7 @@ Inspect the marker and reconcile the service before clearing it:\n"
     }
 
     pub fn resolve_lifecycle(&self, id: &str) -> Result<(), String> {
+        self.require_exclusive()?;
         let path = self.root.join(".lifecycle");
         if !fs::symlink_metadata(&path)
             .map_err(|e| e.to_string())?
@@ -331,6 +386,7 @@ Inspect the marker and reconcile the service before clearing it:\n"
 
     /// Keep the lock in the lifecycle child if its supervising process dies.
     pub fn inherit_lock(&self) -> Result<(), String> {
+        self.require_exclusive()?;
         use std::os::fd::AsRawFd;
         let fd = self._lock.as_raw_fd();
         // SAFETY: fd is owned by this store and remains open for both calls.
@@ -348,6 +404,20 @@ Inspect the marker and reconcile the service before clearing it:\n"
     }
 
     pub fn open_with_wait(root: &Path, wait: bool) -> Result<Self, String> {
+        Self::open_mode(root, wait, Access::Exclusive)
+    }
+
+    // Only per-repository backups and remote reads may share the lifecycle
+    // barrier. The directory flock still admits exactly one capture runner.
+    pub fn capture(root: &Path, wait: bool) -> Result<Self, String> {
+        Self::open_mode(root, wait, Access::Capture)
+    }
+
+    pub fn inspection(root: &Path, wait: bool) -> Result<Self, String> {
+        Self::open_mode(root, wait, Access::Inspect)
+    }
+
+    fn open_mode(root: &Path, wait: bool, access: Access) -> Result<Self, String> {
         let mut builder = DirBuilder::new();
         builder.recursive(true).mode(0o700);
         builder
@@ -366,29 +436,27 @@ Inspect the marker and reconcile the service before clearing it:\n"
             .mode(0o600)
             .open(root.join(".lock"))
             .map_err(|e| format!("open journal lock: {e}"))?;
-        if let Err(error) = lock.try_lock_exclusive() {
-            if error.raw_os_error() != fs2::lock_contended_error().raw_os_error() {
-                return Err(format!("cannot acquire backup operation lock: {error}"));
-            }
-            if !wait {
-                return Err(format!("backup operation already locked: {error}"));
-            }
-            eprintln!("backup-guests: waiting for the backup and lifecycle lock");
-            let start = Instant::now();
-            lock.lock_exclusive()
-                .map_err(|e| format!("wait for backup operation lock: {e}"))?;
-            eprintln!(
-                "backup-guests: acquired lock after {:.1}s",
-                start.elapsed().as_secs_f64()
-            );
-        }
+        let writer = if access == Access::Capture {
+            let file = File::open(root).map_err(|e| e.to_string())?;
+            acquire(&file, false, wait)?;
+            Some(std::sync::Arc::new(file))
+        } else {
+            None
+        };
+        acquire(&lock, access != Access::Exclusive, wait)?;
         let lock = std::sync::Arc::new(lock);
         if root == Path::new("/var/lib/incus-backup/journals") {
-            *FLEET_LOCK.lock().unwrap() = std::sync::Arc::downgrade(&lock);
+            *FLEET_LOCK.lock().unwrap() = std::iter::once(&lock)
+                .chain(writer.iter())
+                .map(std::sync::Arc::downgrade)
+                .collect();
         }
         Ok(Self {
             root: root.to_path_buf(),
             _lock: lock,
+            _writer: writer,
+            wait,
+            access,
             acquired: std::time::Instant::now(),
             permitted_lifecycle: None,
         })
@@ -399,6 +467,9 @@ Inspect the marker and reconcile the service before clearing it:\n"
     }
 
     pub fn create(&self, journal: &Journal) -> Result<(), String> {
+        if self.access == Access::Inspect {
+            return Err("read-only journal lock".into());
+        }
         journal.validate()?;
         if journal.phase != Phase::Prepared {
             return Err("new journal must begin prepared".into());
@@ -413,6 +484,9 @@ Inspect the marker and reconcile the service before clearing it:\n"
     }
 
     pub fn advance(&self, next: &Journal) -> Result<(), String> {
+        if self.access == Access::Inspect {
+            return Err("read-only journal lock".into());
+        }
         next.validate()?;
         let directory = self.directory(next);
         let current = read_journal(&directory)?;
@@ -580,6 +654,27 @@ mod tests {
         assert!(store.resolve_lifecycle("wrong").is_err());
         store.resolve_lifecycle("lifecycle-test").unwrap();
         store.require_no_lifecycle().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn inspections_allow_one_capture_and_exclude_lifecycle_changes() {
+        let root = temporary_root();
+        let reader = JournalStore::inspection(&root, false).unwrap();
+        let writer = JournalStore::capture(&root, false).unwrap();
+        assert!(JournalStore::inspection(&root, false).is_ok());
+        assert!(reader.create(&fixture()).is_err());
+        assert!(writer.begin_lifecycle("test", &[]).is_err());
+        assert!(reader.begin_lifecycle("test", &[]).is_err());
+        assert!(JournalStore::open(&root).is_err());
+        assert!(JournalStore::capture(&root, false).is_err());
+        drop(writer);
+        assert!(JournalStore::open(&root).is_err());
+        drop(reader);
+        let exclusive = reopen(&root);
+        assert!(JournalStore::inspection(&root, false).is_err());
+        assert!(JournalStore::capture(&root, false).is_err());
+        drop(exclusive);
         fs::remove_dir_all(root).unwrap();
     }
 

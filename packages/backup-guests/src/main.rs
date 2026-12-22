@@ -1,5 +1,6 @@
 mod cli;
 mod credential_recovery;
+mod fleet;
 mod registry;
 use backup_guests::archive::{BorgClient, Manifest};
 use backup_guests::incus_api::query;
@@ -309,25 +310,6 @@ fn reference_is_owner(reference: &str, instance: &str) -> bool {
         && (query.is_empty() || query.split('&').any(|part| part == "project=prod"))
 }
 
-fn validate_volume(
-    volume: &PlannedVolume,
-    instance: &str,
-    pools: &mut BTreeMap<String, Pool>,
-) -> Result<(), String> {
-    let volume_path = format!(
-        "/1.0/storage-pools/{}/volumes/custom/{}?project=prod",
-        volume.pool, volume.source
-    );
-    let details: Volume = query(&volume_path)?;
-    let pool = match pools.entry(volume.pool.clone()) {
-        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-        std::collections::btree_map::Entry::Vacant(entry) => {
-            entry.insert(query(&format!("/1.0/storage-pools/{}", volume.pool))?)
-        }
-    };
-    validate_volume_metadata(volume, instance, &details, pool)
-}
-
 fn validate_volume_metadata(
     volume: &PlannedVolume,
     instance: &str,
@@ -401,29 +383,53 @@ fn retained_restore(instance: &Instance) -> Result<bool, String> {
     Ok(true)
 }
 fn run_plan(only: Option<&str>) -> Result<Plan, String> {
-    let mut pools = BTreeMap::new();
     let instances: Vec<Instance> = query("/1.0/instances?recursion=1&project=prod")?;
-    let mut plans = Vec::new();
     let mut retained_instances = Vec::new();
+    let mut selected = Vec::new();
+    let mut names = BTreeSet::new();
     for instance in &instances {
-        if retained_restore(instance)? {
-            retained_instances.push(instance.name.clone());
-            continue;
+        if !names.insert(&instance.name) {
+            return Err("duplicate production instance in discovery".into());
         }
         // Check every retained fence even during scoped discovery.
-        if only.is_some_and(|name| instance.name != name) {
-            continue;
+        if retained_restore(instance)? {
+            retained_instances.push(instance.name.clone());
+        } else if only.is_none_or(|name| instance.name == name) {
+            selected.push(instance);
         }
+    }
+    // Each request owns its Unix connection. Share one pool lookup across
+    // all volumes while preserving Incus discovery and violation order.
+    let pools = BTreeMap::from([
+        ("fast", std::sync::OnceLock::new()),
+        ("bulk", std::sync::OnceLock::new()),
+    ]);
+    let plans = fleet::map(&selected, 4, |instance| {
         let mut plan = plan_instance(instance);
         if plan.violations.is_empty() {
             for volume in &plan.volumes {
-                if let Err(error) = validate_volume(volume, &instance.name, &mut pools) {
+                let result = (|| -> Result<(), String> {
+                    let details: Volume = query(&format!(
+                        "/1.0/storage-pools/{}/volumes/custom/{}?project=prod",
+                        volume.pool, volume.source
+                    ))?;
+                    let pool = pools
+                        .get(volume.pool.as_str())
+                        .ok_or("unknown production pool")?
+                        .get_or_init(|| {
+                            query::<Pool>(&format!("/1.0/storage-pools/{}", volume.pool))
+                        })
+                        .as_ref()
+                        .map_err(Clone::clone)?;
+                    validate_volume_metadata(volume, &instance.name, &details, pool)
+                })();
+                if let Err(error) = result {
                     plan.violations.push(error);
                 }
             }
         }
-        plans.push(plan);
-    }
+        plan
+    });
     Ok(Plan {
         schema_version: 1,
         project: PROJECT,
@@ -762,8 +768,10 @@ fn run_backup_locked(
             }
         }
     }
-    for instance in &plan.instances {
-        let decision = (|| -> Result<_, String> {
+    let decisions = fleet::map(
+        &plan.instances,
+        settings.workers,
+        |instance| -> Result<_, String> {
             let b = &records[registry::active(&records, &instance.name)?];
             let policy = b.policy(instance)?;
             let identity = b.identity(instance)?;
@@ -774,7 +782,9 @@ fn run_backup_locked(
                 && window.is_none_or(|w| policy.windows.iter().any(|v| v == w)))
                 || pending.iter().any(|j| j.instance == instance.name);
             Ok(due.then_some((instance, b)))
-        })();
+        },
+    );
+    for (instance, decision) in plan.instances.iter().zip(decisions) {
         match decision {
             Ok(Some(job)) => jobs.push(job),
             Ok(None) => (),
@@ -786,15 +796,12 @@ fn run_backup_locked(
             failures.push(format!("{} has an unresolved pending capture", j.instance));
         }
     }
-    let queue = std::sync::Mutex::new(jobs.into_iter());
-    let worker = || {
-        let mut errors = Vec::new();
-        loop {
-            let Some((instance, b)) = queue.lock().unwrap().next() else {
-                break;
-            };
-            let result = backup_guests::with_service(&instance.name, || -> Result<(), String> {
-                let mut client = b.client(&settings)?;
+    let outcomes = fleet::map_ready(&jobs, settings.workers, |&(instance, b), retry| {
+        let client = b.try_client(&settings, store.waits(), retry).transpose()?;
+        Some(backup_guests::with_service(
+            &instance.name,
+            || -> Result<(), String> {
+                let mut client = client?;
                 let identity = b.identity(instance)?;
                 if matches!(mode, CaptureMode::Rotation | CaptureMode::AfterRotation) {
                     let baseline = if !settings.incremental_rotation
@@ -827,19 +834,14 @@ fn run_backup_locked(
                     client.reuse_ssh()?,
                     Some(&identity),
                 )
-            });
-            if let Err(e) = result {
-                errors.push(format!("{}: {e}", instance.name));
-            }
-        }
-        errors
-    };
-    std::thread::scope(|s| {
-        let handles: Vec<_> = (0..settings.workers).map(|_| s.spawn(worker)).collect();
-        for handle in handles {
-            failures.extend(handle.join().expect("backup worker panicked"));
-        }
+            },
+        ))
     });
+    for ((instance, _), result) in jobs.iter().zip(outcomes) {
+        if let Err(e) = result {
+            failures.push(format!("{}: {e}", instance.name));
+        }
+    }
     if failures.is_empty() {
         Ok(())
     } else {
@@ -847,51 +849,74 @@ fn run_backup_locked(
     }
 }
 
-// Yield only at a completed repository boundary. Never carry an approval,
+// Yield only after all work in a maintenance batch finishes. Never carry an approval,
 // writer, inventory, or pending-operation decision across the unlock.
-fn next_repository(
+fn next_batch(
     store: JournalStore,
     wait: bool,
     settings: &registry::Settings,
     records: &[registry::Binding],
-    instance: &PlannedInstance,
+    batch: &[PlannedInstance],
 ) -> Result<JournalStore, String> {
     drop(store);
     let guard = JournalStore::open_with_wait(Path::new("/var/lib/incus-backup/journals"), wait)?;
     guard.require_no_lifecycle()?;
-    if registry::settings()?.as_ref() != Some(settings)
-        || registry::all()? != records
-        || selected_plan(Some(&instance.name))?.instances.as_slice()
+    if registry::settings()?.as_ref() != Some(settings) || registry::all()? != records {
+        return Err("backup registry changed. Retry maintenance".into());
+    }
+    for instance in batch {
+        if selected_plan(Some(&instance.name))?.instances.as_slice()
             != std::slice::from_ref(instance)
-    {
-        return Err(format!(
-            "deployment or registry changed before checking {}. Retry maintenance",
-            instance.name
-        ));
+        {
+            return Err(format!(
+                "deployment changed before checking {}. Retry maintenance",
+                instance.name
+            ));
+        }
     }
     Ok(guard)
 }
 
 fn verify_backup(wait: bool, only: Option<&str>, compare: bool) -> Result<(), String> {
-    let mut store =
-        JournalStore::open_with_wait(Path::new("/var/lib/incus-backup/journals"), wait)?;
+    let root = Path::new("/var/lib/incus-backup/journals");
+    let configured = registry::settings()?;
+    let store = if !compare && configured.is_some() {
+        JournalStore::inspection(root, wait)?
+    } else {
+        JournalStore::open_with_wait(root, wait)?
+    };
     store.require_no_lifecycle()?;
-    if let Some(settings) = registry::settings()? {
+    if configured != registry::settings()? {
+        return Err("backup settings changed. Retry verification".into());
+    }
+    if let Some(settings) = configured {
         let mut failures = Vec::new();
         let records = registry::all()?;
         let plan = selected_plan(only)?;
-        for (index, i) in plan.instances.iter().enumerate() {
-            if index > 0 {
-                store = next_repository(store, wait, &settings, &records, i)?;
-            }
-            println!("Checking {}", i.name);
-            let result = (|| {
+        let total = plan.instances.len();
+        let progress = fleet::Progress::new(total);
+        let journals = if compare {
+            prepare_runtime()?;
+            store.pending()?
+        } else {
+            vec![]
+        };
+        let results = fleet::map_ready(&plan.instances, settings.read_workers, |i, retry| {
+            let ready = (|| -> Result<_, String> {
                 let b = &records[registry::active(&records, &i.name)?];
                 b.policy(i)?;
-                let client = b.client(&settings)?;
+                Ok(b.try_client(&settings, wait, retry)?
+                    .map(|client| (b, client)))
+            })()
+            .transpose()?;
+            eprintln!("Checking {}", i.name);
+            let result = backup_guests::with_service(&i.name, || {
+                let (b, client) = ready?;
+                if registry::settings()?.as_ref() != Some(&settings) || registry::all()? != records
+                {
+                    return Err("backup configuration changed. Retry verification".into());
+                }
                 if compare {
-                    prepare_runtime()?;
-                    let journals = store.pending()?;
                     let j = latest_matching_point(&journals, i, &b.identity(i)?)
                         .ok_or("No completed capture for this deployment")?;
                     let record = backup_guests::rolling::read(&i.name, &j.recovery_point)
@@ -910,8 +935,12 @@ fn verify_backup(wait: bool, only: Option<&str>, compare: bool) -> Result<(), St
                     client.compare_snapshot(&record, stage.path())?;
                     return stage.close();
                 }
-                client.verify_data()
-            })();
+                client.verify_with_progress(|bytes| progress.report(&i.name, bytes))
+            });
+            progress.finish(&i.name, result.is_ok());
+            Some(result)
+        });
+        for (i, result) in plan.instances.iter().zip(results) {
             if let Err(e) = result {
                 failures.push(format!("{}: {e}", i.name));
             }
@@ -953,36 +982,110 @@ fn maintenance(scope: &cli::Scope) -> Result<(), String> {
     if let Some(settings) = registry::settings()? {
         let plan = selected_plan(scope.name.as_deref())?;
         let records = registry::all()?;
-        let mut tasks = Vec::new();
-        for i in &plan.instances {
+        let tasks = fleet::map(&plan.instances, settings.read_workers, |i| {
             let b = &records[registry::active(&records, &i.name)?];
-            let policy = b.policy(i)?;
-            tasks.push((
+            Ok::<_, String>((
                 b,
-                policy.retention,
+                b.policy(i)?.retention,
                 i.identity.get("user.service.backup-point").cloned(),
-            ));
-        }
-        for (index, (b, retention, protected)) in tasks.into_iter().enumerate() {
+            ))
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+        // Interactive approval stays one service at a time. For unattended
+        // prune, parallelize the expensive reads and serialize all mutations.
+        let width = if scope.yes || scope.plan {
+            settings.read_workers
+        } else {
+            1
+        };
+        let mut failures = Vec::new();
+        let progress = fleet::Progress::new(tasks.len());
+        for (index, batch) in tasks.chunks(width).enumerate() {
             if index > 0 {
-                store = next_repository(
+                store = next_batch(
                     store,
                     scope.wait,
                     &settings,
                     &records,
-                    &plan.instances[index],
+                    &plan.instances[index * width..index * width + batch.len()],
                 )?;
             }
-            println!("{}  {}", b.name, retention.flags()?.join(" "));
-            maintain_one(
-                scope,
-                &store,
+            let client = |(b, retention, protected): &(
+                &registry::Binding,
+                backup_guests::policy::Retention,
+                Option<String>,
+            )| {
                 b.client(&settings)?
-                    .with_retention(retention)
-                    .protect(protected)
-                    .reuse_ssh()?,
-                Some(&b.name),
-            )?;
+                    .with_retention(retention.clone())
+                    .protect(protected.clone())
+                    .reuse_ssh()
+            };
+            if width == 1 {
+                let task = &batch[0];
+                println!("{}  {}", task.0.name, task.1.flags()?.join(" "));
+                maintain_one(scope, &store, client(task)?, Some(&task.0.name), None)?;
+                continue;
+            }
+            let host = host_name()?;
+            let snapshots = maintenance_snapshots(&store)?;
+            let previews = fleet::map(batch, width, |task| {
+                client(task)?.prune(&host, Some(&task.0.name), true)
+            });
+            for ((b, retention, _), preview) in batch.iter().zip(&previews) {
+                println!("{}  {}", b.name, retention.flags()?.join(" "));
+                if let Ok(preview) = preview {
+                    let local = snapshots
+                        .iter()
+                        .filter(|s| s.instance == b.name)
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    show_retention(&host, &local, preview, true)?;
+                }
+            }
+            if scope.plan {
+                for ((b, _, _), preview) in batch.iter().zip(previews) {
+                    if let Err(e) = preview {
+                        failures.push(format!("{}: {e}", b.name));
+                    }
+                }
+                continue;
+            }
+            let jobs = batch.iter().zip(previews).collect::<Vec<_>>();
+            let checks = fleet::map(&jobs, width, |(task, preview)| {
+                let b = task.0;
+                let result = (|| {
+                    let preview = preview.as_ref().map_err(Clone::clone)?;
+                    b.authorize_prune(&settings, &preview.removals())?;
+                    client(task)?
+                        .check_retention(preview.clone(), |bytes| progress.report(&b.name, bytes))
+                })();
+                progress.finish(&b.name, result.is_ok());
+                result
+            });
+            for (task, checked) in batch.iter().zip(checks) {
+                let name = &task.0.name;
+                match checked {
+                    Err(e) => failures.push(format!("{name}: {e}")),
+                    Ok(proof) => {
+                        let local = snapshots
+                            .iter()
+                            .filter(|s| s.instance == *name)
+                            .cloned()
+                            .collect();
+                        maintain_one(
+                            scope,
+                            &store,
+                            client(task)?,
+                            Some(name),
+                            Some((proof, local)),
+                        )?
+                    }
+                }
+            }
+        }
+        if !failures.is_empty() {
+            return Err(failures.join("\n"));
         }
         return Ok(());
     }
@@ -991,14 +1094,12 @@ fn maintenance(scope: &cli::Scope) -> Result<(), String> {
         &store,
         BorgClient::new(&borg_repository()?)?.reuse_ssh()?,
         scope.name.as_deref(),
+        None,
     )
 }
-fn maintain_one(
-    scope: &cli::Scope,
+fn maintenance_snapshots(
     store: &JournalStore,
-    borg: BorgClient,
-    only: Option<&str>,
-) -> Result<(), String> {
+) -> Result<Vec<backup_guests::local::LocalSnapshot>, String> {
     let journals = store.pending()?;
     if journals
         .iter()
@@ -1006,11 +1107,16 @@ fn maintain_one(
     {
         return Err("maintenance refused while recovery points are pending".into());
     }
-    let host = host_name()?;
-    let mut snapshots = backup_guests::local::snapshots(PROJECT, Some(&journals))?;
-    snapshots.retain(|s| only.is_none_or(|name| s.instance == name));
-    let preview = borg.prune(&host, only, true)?;
-    if registry::settings()?.is_some() {
+    backup_guests::local::snapshots(PROJECT, Some(&journals))
+}
+
+fn show_retention(
+    host: &str,
+    snapshots: &[backup_guests::local::LocalSnapshot],
+    preview: &backup_guests::archive::Retention,
+    dedicated: bool,
+) -> Result<(), String> {
+    if dedicated {
         println!(
             "Proposed removal IDs  {}",
             serde_json::to_string(&preview.removals()).map_err(|e| e.to_string())?
@@ -1019,7 +1125,29 @@ fn maintain_one(
     for report in &preview.reports {
         println!("{report}");
     }
-    backup_guests::local::prune(&host, &snapshots, &preview.retained, true)?;
+    backup_guests::local::prune(host, snapshots, &preview.retained, true)
+}
+
+fn maintain_one(
+    scope: &cli::Scope,
+    store: &JournalStore,
+    borg: BorgClient,
+    only: Option<&str>,
+    checked: Option<(
+        backup_guests::archive::CheckedRetention,
+        Vec<backup_guests::local::LocalSnapshot>,
+    )>,
+) -> Result<(), String> {
+    let host = host_name()?;
+    let (preview, snapshots, checked) = if let Some((proof, local)) = checked {
+        (proof.plan().clone(), local, Some(proof))
+    } else {
+        let mut snapshots = maintenance_snapshots(store)?;
+        snapshots.retain(|s| only.is_none_or(|name| s.instance == name));
+        let preview = borg.prune(&host, only, true)?;
+        show_retention(&host, &snapshots, &preview, registry::settings()?.is_some())?;
+        (preview, snapshots, None)
+    };
     if scope.plan {
         return Ok(());
     }
@@ -1040,7 +1168,7 @@ fn maintain_one(
             return Err("deployment or retention changed after approval".into());
         }
     }
-    let mut current = backup_guests::local::snapshots(PROJECT, Some(&store.pending()?))?;
+    let mut current = maintenance_snapshots(store)?;
     current.retain(|s| only.is_none_or(|name| s.instance == name));
     if snapshots != current || borg.prune(&host, only, true)? != preview {
         return Err("retention or snapshot inventory changed after approval; retry".into());
@@ -1059,7 +1187,11 @@ fn maintain_one(
     }
     store.begin_lifecycle(&id, &command)?;
     let result = (|| {
-        let retained = borg.apply_retention(&host, only, &preview)?;
+        let retained = if let Some(proof) = checked {
+            borg.apply_checked(&host, only.ok_or("missing service")?, &preview, proof)?
+        } else {
+            borg.apply_retention(&host, only, &preview)?
+        };
         for report in retained.reports {
             println!("{report}");
         }
@@ -1102,10 +1234,21 @@ fn selected_plan(only: Option<&str>) -> Result<Plan, String> {
     Ok(plan)
 }
 
+fn capture_store(root: &Path, wait: bool) -> Result<JournalStore, String> {
+    if registry::settings()?.is_none() {
+        return JournalStore::open_with_wait(root, wait);
+    }
+    let store = JournalStore::capture(root, wait)?;
+    if registry::settings()?.is_none() {
+        return Err("repository mode changed. Retry backup".into());
+    }
+    Ok(store)
+}
+
 fn run_command(scope: &cli::Scope) -> Result<(), String> {
     let root = Path::new("/var/lib/incus-backup/journals");
     let store = if !scope.plan || root.exists() {
-        Some(JournalStore::open_with_wait(root, scope.wait)?)
+        Some(capture_store(root, scope.wait)?)
     } else {
         None
     };
@@ -1158,13 +1301,17 @@ fn run_command(scope: &cli::Scope) -> Result<(), String> {
         }
     }
     let mut invalid_binding = false;
-    if registry::settings()?.is_some() {
+    if let Some(settings) = registry::settings()? {
         let all = registry::all()?;
-        for (index, i) in plan.instances.iter().enumerate() {
-            let binding = (|| -> Result<_, String> {
+        let bindings = fleet::map(
+            &plan.instances,
+            settings.read_workers,
+            |i| -> Result<_, String> {
                 let b = &all[registry::active(&all, &i.name)?];
                 Ok((b.path(), b.policy(i)?, b.identity(i)?))
-            })();
+            },
+        );
+        for (index, (i, binding)) in plan.instances.iter().zip(bindings).enumerate() {
             match binding {
                 Ok((path, policy, identity)) => {
                     preview["instances"][index]["backup"] =
@@ -1243,14 +1390,17 @@ fn history(scope: &cli::Scope) -> Result<(), String> {
     let mut points = Vec::new();
     let mut failures = Vec::new();
     if let Some(settings) = registry::settings()? {
-        for b in registry::selected(scope.name.as_deref())? {
+        let _guard = JournalStore::inspection(Path::new("/var/lib/incus-backup/journals"), false)?;
+        let bindings = registry::selected(scope.name.as_deref())?;
+        let results = fleet::map(&bindings, settings.read_workers, |b| {
+            b.available_client(&settings)?
+                .history(Some(&b.name), scope.verify)
+        });
+        for (b, result) in bindings.iter().zip(results) {
             if b.retired() && !scope.json {
                 eprintln!("{} retired or awaiting restore. Use backup-admin recover-host --plan for independently accessible history.", b.path());
             }
-            match b
-                .client(&settings)
-                .and_then(|c| c.history(Some(&b.name), scope.verify))
-            {
+            match result {
                 Ok(entries) => points.extend(entries),
                 Err(e) => failures.push(format!("{}: {e}", b.name)),
             }
@@ -1665,7 +1815,7 @@ fn configured_repository(name: &str) -> Result<(), String> {
         let records = registry::all()?;
         let b = &records[registry::active(&records, name)?];
         b.policy(&selected_plan(Some(name))?.instances[0])?;
-        return b.client(&settings)?.preflight();
+        return b.available_client(&settings)?.preflight();
     }
     BorgClient::new(&borg_repository()?)?.preflight()
 }
@@ -1812,8 +1962,7 @@ fn main() {
             if args.len() != 3 || !backup_guests::policy::WINDOWS.contains(&args[2].as_str()) {
                 return Err("expected dispatch night|morning|afternoon|evening".into());
             }
-            let store =
-                JournalStore::open_with_wait(Path::new("/var/lib/incus-backup/journals"), true)?;
+            let store = capture_store(Path::new("/var/lib/incus-backup/journals"), true)?;
             run_backup_locked(&store, None, None, CaptureMode::Scheduled(&args[2]))
         });
         if let Err(error) = result {
@@ -1860,7 +2009,7 @@ fn main() {
         return;
     }
     if args[1..] == ["history", "--help"] {
-        println!("backup-guests history [NAME] [--latest | --verify] [--details | --json]\n\nShow production captures newest first in UTC. CT means container, VM means virtual machine.\n  --latest   Show the newest point per host and service\n  --details  Include full archive names, revisions and image fingerprints\n  --verify   Read and verify all selected data and images (can take hours)\n  --json     Emit recovery points for scripts. Check the exit status for failures.");
+        println!("backup-guests history [NAME] [--latest | --verify] [--details | --json]\n\nShow production captures newest first in UTC. CT means container, VM means virtual machine.\nIndependent repositories are read concurrently.\n  --latest   Show the newest point per host and service\n  --details  Include full archive names, revisions and image fingerprints\n  --verify   Read and verify all selected data and images (can take hours)\n  --json     Emit recovery points for scripts. Check the exit status for failures.");
         return;
     }
     if args[1..] == ["restore", "--help"] {
@@ -2120,7 +2269,7 @@ fn main() {
         return;
     }
     if args[1..] == ["verify", "--help"] {
-        println!("backup-guests verify [NAME] [--compare] [--wait]\n\nBy default read all encrypted data, including retained points. --compare instead hashes the latest local snapshots against authenticated archive metadata without remote volume readback. Full checks report chunk counts and remote Borg traffic. This can take hours.\nNAME limits the check to one live per-instance repository. Omit for the fleet.\nEach repository holds the lifecycle lock during its check. --wait queues for the lock.");
+        println!("backup-guests verify [NAME] [--compare] [--wait]\n\nBy default read all encrypted data, including retained points. --compare instead hashes the latest local snapshots against authenticated archive metadata without remote volume readback. Full checks report chunk counts and remote Borg traffic. This can take hours.\nNAME limits the check to one live per-instance repository. Omit for the fleet.\nFleet checks use up to verificationWorkers concurrent repositories (default 4).\nFull checks allow unrelated backups. Snapshot comparison excludes captures.\n--wait queues for the lifecycle and repository locks.");
         return;
     }
     if args.get(1).is_some_and(|cmd| cmd == "verify") || args[1..] == ["compact"] {

@@ -300,6 +300,88 @@ fn unencrypted_repository_is_rejected_before_archive_creation() {
 }
 
 #[test]
+fn checked_prune_refuses_inventory_drift_and_deletes_only_the_approved_point() {
+    if option_env!("BORG_REMOVE_HELPER").is_none() {
+        return;
+    }
+    let root = root();
+    fs::create_dir(&root).unwrap();
+    let directory = root.join("repo");
+    let repo = directory.to_str().unwrap();
+    assert!(borg(&["init", "--encryption=repokey", repo], &root, None)
+        .status
+        .success());
+    let client = BorgClient::new(repo)
+        .unwrap()
+        .with_environment("BORG_PASSPHRASE", PASSPHRASE)
+        .with_environment("BORG_BASE_DIR", root.join("borg-state").to_str().unwrap());
+    let id = client.repository_inventory(true).unwrap().0;
+    let mut point = journal();
+    point.project = "prod".into();
+    for n in 1..=2 {
+        point.recovery_point = format!("backup-guests-123-{n}");
+        for volume in &mut point.snapshots {
+            volume.snapshot = point.recovery_point.clone();
+        }
+        let stage = stage(&root, &point);
+        let file = stage.join("manifest.json");
+        let mut manifest: Manifest = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        manifest.recovery_metadata.configuration_revision = Some("d".repeat(40));
+        manifest.binding = Some(Box::new(backup_guests::journal::BackupIdentity {
+            service_id: "a".repeat(32),
+            repository_id: id.clone(),
+            revision: "d".repeat(40),
+            image: manifest.recovery_metadata.root_image.clone(),
+        }));
+        fs::write(file, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let target = format!("{repo}::testhost--prod--fixture--{}", point.recovery_point);
+        assert!(borg(
+            &[
+                "create",
+                "--timestamp",
+                &format!("2025-01-0{n}T12:00:00"),
+                &target,
+                "manifest.json"
+            ],
+            &root,
+            Some(&stage)
+        )
+        .status
+        .success());
+    }
+    let client = client
+        .pinned(&id)
+        .with_retention(backup_guests::policy::Retention {
+            last: 1,
+            ..Default::default()
+        });
+    let preview = client.prune("testhost", Some("fixture"), true).unwrap();
+    assert_eq!(preview.removals().len(), 1);
+    let proof = client.check_retention(preview.clone(), |_| {}).unwrap();
+    assert!(borg(
+        &["create", &format!("{repo}::unrelated"), "manifest.json"],
+        &root,
+        Some(&root.join("stage"))
+    )
+    .status
+    .success());
+    assert!(client
+        .apply_checked("testhost", "fixture", &preview, proof)
+        .is_err());
+    assert_eq!(client.repository_inventory(true).unwrap().1.len(), 3);
+    let current = client.prune("testhost", Some("fixture"), true).unwrap();
+    let proof = client.check_retention(current.clone(), |_| {}).unwrap();
+    client
+        .apply_checked("testhost", "fixture", &current, proof)
+        .unwrap();
+    let inventory = client.repository_inventory(true).unwrap().1;
+    assert_eq!(inventory.len(), 2);
+    assert!(inventory.contains_key("unrelated"));
+    assert!(inventory.contains_key("testhost--prod--fixture--backup-guests-123-2"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
     let root = root();
     fs::create_dir(&root).unwrap();
@@ -383,6 +465,19 @@ fn retention_discovers_deleted_services_and_preserves_other_namespaces() {
         .retained
         .iter()
         .all(|m| m.instance == "deleted-service"));
+    // A successful fleet check can authorize only that exact plan. Exercise
+    // the same mismatch path used if retention changes while another job runs.
+    let pinned = BorgClient::new(repo)
+        .unwrap()
+        .with_environment("BORG_PASSPHRASE", PASSPHRASE)
+        .with_environment("BORG_BASE_DIR", root.join("borg-state").to_str().unwrap())
+        .pinned(&client.repository_inventory(true).unwrap().0);
+    let proof = pinned.check_retention(scoped.clone(), |_| {}).unwrap();
+    let mut changed = scoped.clone();
+    changed.retained.clear();
+    assert!(pinned
+        .apply_checked("testhost", "deleted-service", &changed, proof)
+        .is_err_and(|e| e.contains("decisions changed")));
     assert!(client.apply_retention("testhost", None, &scoped).is_err());
     let committed = client
         .apply_retention("testhost", Some("deleted-service"), &scoped)

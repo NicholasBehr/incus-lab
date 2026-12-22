@@ -194,10 +194,11 @@ pub struct BorgClient {
     pub(crate) repository: String,
     pub(crate) environment: BTreeMap<String, String>,
     pub(crate) worker: Option<crate::worker::Worker>,
+    pub(crate) repository_lock: Option<std::sync::Arc<std::fs::File>>,
     pub(crate) ssh_directory: Option<crate::recovery::PrivateDirectory>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Retention {
     // Approval covers the entire authenticated inventory, including checkpoints.
     inventory: (String, BTreeMap<String, String>),
@@ -319,6 +320,16 @@ fn plain_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// Single-use proof. Only minted after a successful full data read of the
+// exact approved catalog. Never persisted or reconstructed from a receipt.
+pub struct CheckedRetention(Retention);
+
+impl CheckedRetention {
+    pub fn plan(&self) -> &Retention {
+        &self.0
+    }
+}
+
 impl BorgClient {
     pub fn new(repository: &str) -> Result<Self, String> {
         if repository.is_empty() || repository.contains("::") {
@@ -332,6 +343,7 @@ impl BorgClient {
             retention: crate::policy::Policy::legacy().retention,
             environment: BTreeMap::new(),
             worker: None,
+            repository_lock: None,
             ssh_directory: None,
         })
     }
@@ -345,6 +357,27 @@ impl BorgClient {
         self.expected_id.as_ref() == Some(&b.repository_id)
             && &self.retention == retention
             && self.protected.as_ref() == point.filter(|s| !s.is_empty())
+    }
+    pub fn lock_repository(mut self, directory: &Path, wait: bool) -> Result<Option<Self>, String> {
+        use fs2::FileExt;
+        let lock = std::fs::File::open(directory).map_err(|e| e.to_string())?;
+        if let Err(e) = lock.try_lock_exclusive() {
+            if e.kind() != std::io::ErrorKind::WouldBlock {
+                return Err(e.to_string());
+            }
+            if !wait {
+                return Ok(None);
+            }
+            eprintln!(
+                "backup-guests: {}  waiting for repository",
+                self.environment
+                    .get("INCUS_BACKUP_SERVICE")
+                    .map_or("Borg", String::as_str)
+            );
+            lock.lock_exclusive().map_err(|e| e.to_string())?;
+        }
+        self.repository_lock = Some(std::sync::Arc::new(lock));
+        Ok(Some(self))
     }
     pub fn protect(mut self, point: Option<String>) -> Self {
         self.protected = point.filter(|p| !p.is_empty());
@@ -438,8 +471,7 @@ impl BorgClient {
         let program =
             if arguments.first() == Some(&"create") && arguments.contains(&"manifest.json") {
                 option_env!("BORG_CREATE_HELPER").unwrap_or("borg")
-            } else if matches!(arguments, ["check", "--verify-data", _])
-                || arguments.starts_with(&["extract", "--expect-restore"])
+            } else if arguments.starts_with(&["extract", "--expect-restore"])
                 || (arguments.first() == Some(&"prune") && arguments.contains(&"--dry-run"))
             {
                 option_env!("BORG_READ_HELPER").unwrap_or("borg")
@@ -447,11 +479,6 @@ impl BorgClient {
                 "borg"
             };
         let mut command = self.command(program);
-        if matches!(arguments, ["check", "--verify-data", _]) {
-            // The check adapter reports live progress on stderr. Never buffer
-            // hours of output or mix progress into machine-readable stdout.
-            command.stderr(std::process::Stdio::inherit());
-        }
         command.args(arguments);
         if let Some(directory) = directory {
             command.current_dir(directory);
@@ -460,12 +487,6 @@ impl BorgClient {
             .output()
             .map_err(|e| format!("cannot execute Borg: {e}"))?;
         if !result.status.success() {
-            if arguments.first() == Some(&"check") {
-                return Err(format!(
-                    "Borg check failed ({}). See the verification diagnostics above.",
-                    result.status
-                ));
-            }
             return Err(format!(
                 "Borg {} failed: {}",
                 arguments.first().copied().unwrap_or(""),
@@ -544,6 +565,20 @@ impl BorgClient {
 
     /// Read every encrypted archive and data chunk without repairing or pruning.
     pub fn verify_data(&self) -> Result<(), String> {
+        self.verify_with_progress(|_| {})
+    }
+
+    pub fn verify_with_progress(&self, report: impl Fn(u64)) -> Result<(), String> {
+        self.verify_inventory(None, report)
+    }
+
+    fn verify_inventory(
+        &self,
+        approved: Option<&Retention>,
+        report: impl Fn(u64),
+    ) -> Result<(), String> {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
         if option_env!("BORG_READ_HELPER").is_none() {
             self.preflight()?;
         }
@@ -552,6 +587,9 @@ impl BorgClient {
         } else {
             None
         };
+        if approved.is_some_and(|plan| before.as_ref() != Some(&plan.inventory)) {
+            return Err("retention inventory changed before verification".into());
+        }
         // Invalidate the reuse hint before a scrub. A failure or interruption
         // must not let the next scheduled backup trust the affected chunks.
         let prior = if let Some((repo, _)) = &before {
@@ -559,7 +597,31 @@ impl BorgClient {
         } else {
             None
         };
-        self.run(&["check", "--verify-data", &self.repository], None)?;
+        // The separate check process streams counters to the parent while
+        // human-readable progress and Borg diagnostics go directly to stderr.
+        let mut child = self
+            .command(option_env!("BORG_READ_HELPER").unwrap_or("borg"))
+            .args(["check", "--verify-data", &self.repository])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot execute Borg: {e}"))?;
+        let stream = BufReader::new(child.stdout.take().unwrap());
+        let result = stream.lines().try_for_each(|line| {
+            if let Some(bytes) = line?.strip_prefix("rx ").and_then(|s| s.parse().ok()) {
+                report(bytes);
+            }
+            Ok::<_, std::io::Error>(())
+        });
+        let status = child
+            .wait()
+            .map_err(|e| format!("wait for Borg check: {e}"))?;
+        result.map_err(|e| format!("read Borg progress: {e}"))?;
+        if !status.success() {
+            return Err(format!(
+                "Borg check failed ({status}). See the verification diagnostics above."
+            ));
+        }
         if let Some((repo, inventory)) = before {
             if self.repository_inventory(true)? != (repo.clone(), inventory.clone()) {
                 return Err("inventory changed during full verification".into());
@@ -587,7 +649,7 @@ impl BorgClient {
         only: Option<&str>,
         dry_run: bool,
     ) -> Result<Retention, String> {
-        self.retention(host, only, dry_run, None)
+        self.retention(host, only, dry_run, None, None)
     }
 
     pub fn apply_retention(
@@ -596,7 +658,29 @@ impl BorgClient {
         only: Option<&str>,
         approved: &Retention,
     ) -> Result<Retention, String> {
-        self.retention(host, only, false, Some(approved))
+        self.retention(host, only, false, Some(approved), None)
+    }
+
+    pub fn check_retention(
+        &self,
+        plan: Retention,
+        report: impl Fn(u64),
+    ) -> Result<CheckedRetention, String> {
+        self.verify_inventory(Some(&plan), report)?;
+        Ok(CheckedRetention(plan))
+    }
+
+    pub fn apply_checked(
+        &self,
+        host: &str,
+        name: &str,
+        approved: &Retention,
+        checked: CheckedRetention,
+    ) -> Result<Retention, String> {
+        if self.expected_id.as_ref() != Some(&checked.0.inventory.0) || &checked.0 != approved {
+            return Err("retention decisions changed since verification".into());
+        }
+        self.retention(host, Some(name), false, Some(approved), Some(checked))
     }
 
     fn retention(
@@ -605,6 +689,7 @@ impl BorgClient {
         only: Option<&str>,
         dry_run: bool,
         approved: Option<&Retention>,
+        checked: Option<CheckedRetention>,
     ) -> Result<Retention, String> {
         if !safe_name(host) || only.is_some_and(|name| !safe_name(name)) {
             return Err("unsafe retention host/service".into());
@@ -676,7 +761,9 @@ impl BorgClient {
                 .filter(|(_, m)| !keep.contains(&m.recovery_point))
                 .map(|(name, _)| name.clone())
                 .collect::<Vec<_>>();
-            self.verify_data()?;
+            if checked.is_none() {
+                self.verify_data()?;
+            }
             if !to_delete.is_empty() {
                 let mut args = vec!["delete", &self.repository];
                 args.extend(to_delete.iter().map(String::as_str));

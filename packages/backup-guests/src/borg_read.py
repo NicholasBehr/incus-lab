@@ -18,13 +18,18 @@ from borg.helpers import remove_surrogates
 from borg_manifest import lookup
 
 
+SERVICE = os.environ.get("INCUS_BACKUP_SERVICE", "")
+PREFIX = SERVICE + "  " if SERVICE else ""
+
+
 class Progress:
     """Count Borg protocol traffic, never infer bytes from chunk percentages."""
-    def __init__(self, repository, phase, *, source=None, quiet=False):
+    def __init__(self, repository, phase, *, source=None, quiet=False, counters=False):
         self.repository = repository
         self.phase = phase
         self.source = source
         self.quiet = quiet
+        self.counters = counters
         self.started = self.last = time.monotonic()
         self.initial = self.previous = getattr(repository, "rx_bytes", 0)
         self.interval = 15 if sys.stderr.isatty() else 60
@@ -34,11 +39,13 @@ class Progress:
         now = time.monotonic()
         if self.quiet and now - self.started < self.interval:
             return
-        line = f"backup-guests: {self.phase}  {now - self.started:.0f}s elapsed"
+        line = f"backup-guests: {PREFIX}{self.phase}  {now - self.started:.0f}s elapsed"
         if self.source:
             line += f"  {self.source.read / 1e6:,.1f} MB hashed  {self.source.reused / 1e6:,.1f} MB reused"
         if hasattr(self.repository, "rx_bytes") and now - self.started >= 0.01:
             received = self.repository.rx_bytes
+            if self.counters:
+                print(f"rx {received - self.initial}", flush=True)
             start, baseline = (self.started, self.initial) if final else (self.last, self.previous)
             rate = (received - baseline) / max(now - start, 0.001)
             line += f"  {(received - self.initial) / 1e6:,.1f} MB received  {rate / 1e6:.1f} MB/s"
@@ -46,7 +53,8 @@ class Progress:
                 line += " average"
             self.previous = received
         self.last = now
-        print(line, file=sys.stderr, flush=True)
+        sys.stderr.write(line + "\n")
+        sys.stderr.flush()
 
     def heartbeat(self):
         while not self.done.wait(self.interval):
@@ -149,7 +157,7 @@ class Source:
     def finish(self):
         if self.expected:
             raise CommandError(f"Snapshot has {len(self.expected)} missing archive entries")
-        print(f"Snapshot comparison hashed {self.read:,} bytes, reused {self.reused:,} bytes", file=sys.stderr)
+        print(f"{PREFIX}Snapshot comparison hashed {self.read:,} bytes, reused {self.reused:,} bytes", file=sys.stderr)
 
 
 class Incremental:
@@ -243,7 +251,7 @@ def inspect_archive(archive, filename, layout, verify, incremental=None, source=
             archive.extract_item(item, dry_run=True)
     if incremental is not None:
         incremental.flush(archive)
-        print(f"Volume verification read {incremental.read:,} bytes, reused {incremental.reused:,} bytes from prior verification", file=sys.stderr)
+        print(f"{PREFIX}Volume verification read {incremental.read:,} bytes, reused {incremental.reused:,} bytes from prior verification", file=sys.stderr)
     if source:
         source.finish()
     if len(metadata) != len(wanted):
@@ -418,7 +426,7 @@ def check(self, args, repository, manifest, key):
                 progress.phase = f"Archive scan ended  {self.counter:,}/{self.total:,} archives"
             return super().finish()
 
-    with Progress(repository, "Checking repository and index") as progress:
+    with Progress(repository, "Checking repository and index", counters=True) as progress:
         archive_module.ProgressIndicatorPercent = Indicator
         try:
             native_check(self, args, repository)

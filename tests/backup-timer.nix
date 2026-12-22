@@ -97,6 +97,9 @@ assert
 assert
   (builtins.fromJSON verificationOnly.config.environment.etc."backup-guests-instances.json".text)
   .incremental_rotation;
+assert
+  (builtins.fromJSON pilot.config.environment.etc."backup-guests-instances.json".text)
+  .verificationWorkers == 4;
 assert !(configured.config.users.users ? backup-enroll);
 assert !(pilot.config.users.users ? backup-enroll);
 assert !pilot.config.services.openssh.enable;

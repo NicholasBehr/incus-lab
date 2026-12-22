@@ -1,5 +1,6 @@
 """Independent SSH, repository, recovery and 1Password verification."""
 import configparser
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -399,7 +400,8 @@ def recover(cfg, work, selected, archive, *, interactive=False, rotating=False):
 
     rows = []
     failed = False
-    for item, req, data in records:
+    def list_points(record):
+        item, req, data = record
         repo = data["repository"]
         path = "borg/" + basename(req)
         call = client(repo, data)
@@ -413,16 +415,24 @@ def recover(cfg, work, selected, archive, *, interactive=False, rotating=False):
             if archive is not None:
                 require(archive in points, "selected archive absent")
                 points = [archive]
-            if not points:
-                print(f"{basename(req)}  No completed points")
-            for point in points:
-                rows.append(dict(name=req["name"], item=item, req=req, data=data, catalog=catalog,
-                                 archive=point, date=point_time(point)))
+            return [dict(name=req["name"], item=item, req=req, data=data, catalog=catalog,
+                         archive=point, date=point_time(point)) for point in points]
         except Exception:
             if archive is not None:
                 raise
-            print(f"{basename(req)} unavailable or inconsistent. Check escrow and repository access.", file=sys.stderr)
-            failed = True
+            return None
+
+    # vault_records has rejected duplicate IDs, paths and repositories. Each
+    # Borg process has a distinct cache. Keep prompts and the relay serial.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for (_, req, _), points in zip(records, pool.map(list_points, records)):
+            if points is None:
+                print(f"{basename(req)} unavailable or inconsistent. Check escrow and repository access.", file=sys.stderr)
+                failed = True
+            elif not points:
+                print(f"{basename(req)}  No completed points")
+            else:
+                rows.extend(points)
 
     rows.sort(key=lambda r: (r["name"], r["req"]["id"], -int(r["archive"].rsplit("-", 2)[1])))
     if rotating:
@@ -447,13 +457,16 @@ def recover(cfg, work, selected, archive, *, interactive=False, rotating=False):
     print("Writer rotation" if rotating else "Replacement", cfg["hostAddress"], "Logical host", trust["host"])
     width = max(12, max(len(r["name"]) for r in rows))
     print(f'{"SERVICE":<{width}}  {"POINT (UTC)":19}  ORIGINAL SIZE   ROOT IMAGE')
-    for row in rows:
+    def inspect_selection(row):
         req, data, catalog, point = row["req"], row["data"], row["catalog"], row["archive"]
         call = client(data["repository"], data)
         revision, image = inspect_point(call, req, data, catalog, point)
-        row.update(revision=revision, image=image)
-        size = original_size(call, req, point, catalog[point])
-        print(f'{req["name"]:<{width}}  {row["date"]}  {size:>13}   {image[:12]}')
+        return revision, image, original_size(call, req, point, catalog[point])
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for row, (revision, image, size) in zip(rows, pool.map(inspect_selection, rows)):
+            row.update(revision=revision, image=image)
+            print(f'{row["name"]:<{width}}  {row["date"]}  {size:>13}   {image[:12]}')
     if rotating:
         print("Check the active host and repository. This replaces only the restricted writer.")
         approve("Previous writer removed and new restricted entry installed?")

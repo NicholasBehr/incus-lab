@@ -18,7 +18,7 @@ impl Drop for Worker {
     }
 }
 
-fn supervised(program: &str) -> Command {
+fn supervised(program: &str, repository_lock: Option<&std::sync::Arc<std::fs::File>>) -> Command {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
 
@@ -27,7 +27,8 @@ fn supervised(program: &str) -> Command {
     };
     let mut command = Command::new(supervisor);
     command.arg(std::process::id().to_string()).arg(program);
-    let lock = crate::journal::fleet_lock();
+    let mut locks = crate::journal::fleet_locks();
+    locks.extend(repository_lock.cloned());
     // Isolate the supervisor from terminal signals. It observes runner death
     // by pidfd even on SIGKILL and reaps orphaned Borg and SSH descendants.
     // SAFETY: only async-signal-safe syscalls in the forked child. The Arc
@@ -37,7 +38,7 @@ fn supervised(program: &str) -> Command {
             if libc::setsid() == -1 || libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == -1 {
                 return Err(std::io::Error::last_os_error());
             }
-            if let Some(file) = &lock {
+            for file in &locks {
                 if libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) == -1 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -55,7 +56,7 @@ impl BorgClient {
             return Ok(());
         };
         let socket = directory.0.join("worker");
-        let process = supervised(program)
+        let process = supervised(program, self.repository_lock.as_ref())
             .arg("serve")
             .arg(&socket)
             .envs(&self.environment)
@@ -98,7 +99,7 @@ impl BorgClient {
             c.arg(&worker.socket).arg(mode);
             c
         } else {
-            let mut c = supervised(program);
+            let mut c = supervised(program, self.repository_lock.as_ref());
             c.envs(&self.environment);
             c
         }
@@ -115,7 +116,7 @@ mod tests {
         if option_env!("BORG_SUPERVISOR").is_none() {
             return;
         }
-        let mut guard = supervised("sh")
+        let mut guard = supervised("sh", None)
             .args(["-c", "sleep 15 & echo $$ $!; wait"])
             .stdout(Stdio::piped())
             .spawn()

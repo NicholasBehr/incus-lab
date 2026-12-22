@@ -10,6 +10,7 @@ import time
 import unittest
 import hashlib
 import socket
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
@@ -149,6 +150,36 @@ class TestProtocol(unittest.TestCase):
                         job.result()
         attempt(None)
         attempt(decode((self.root / "last-maintenance.json").read_bytes()))
+
+    def test_parallel_workstation_reports_are_grouped_and_fail_closed(self):
+        import maintenance as m
+        from io import StringIO
+        records = []
+        for digit, name in (("1", "first"), ("2", "second")):
+            req = dict(self.req, id=digit*32, name=name)
+            state = self.root / ".local/state/backup-admin/lab" / req["id"]
+            state.mkdir(parents=True)
+            body = dict(self.body, request=req, item=digit*26, repository=digit*64)
+            (state / "receipt.json").write_bytes(encode(signed("receipt", body, self.signer)))
+            records.append((body["item"], req, dict(repository=body["repository"])))
+
+        gate = threading.Barrier(2, timeout=10)
+
+        def snapshot(api, cfg, work, item, req, data, proof, retired):
+            gate.wait()
+            return dict(time=5, transaction=5, pairs={}, archives={})
+
+        for action in ("status", "maintenance"):
+            with (patch.object(Path, "home", return_value=self.root),
+                  patch.object(workstation, "vault_records", return_value=records),
+                  patch.object(m, "snapshot", side_effect=snapshot),
+                  patch("sys.stdout", new_callable=StringIO) as output):
+                with self.assertRaisesRegex(Refused, "audit required"):
+                    m.operate(workstation, dict(trust=self.trust), self.root, action, None, None)
+                report = output.getvalue()
+                self.assertLess(report.index("first"), report.index("second"))
+                self.assertEqual(report.count("missing baseline"), 2)
+                self.assertFalse(list(self.root.rglob("audit-*.json")))
 
     def test_operator_audit(self):
         import maintenance as m
@@ -397,17 +428,29 @@ class TestProtocol(unittest.TestCase):
             records.append((digit*26, req, dict(repository=repo, key="key", password="test")))
             point = f"lab--prod--{name}--backup-guests-1700000000000000000-1"
             catalogs[repo] = {point: digit*64, point+".checkpoint": "f"*64}
+        gate = threading.Barrier(2, timeout=10)
+
+        def storage(remote, path):
+            gate.wait()
+            return ("2" if "/vm-" in path else "1")*64
+
+        def check(call, req, data, catalog, point):
+            gate.wait()
+            if req["name"] == "app":
+                raise Refused("bad image")
+            return "r", "e"*64
+
         with (patch.object(workstation, "vault_records", return_value=records),
-              patch.object(workstation, "storage_config", side_effect=list(catalogs)),
+              patch.object(workstation, "storage_config", side_effect=storage),
               patch.object(workstation, "inventory", side_effect=lambda call, url, repo: (repo, catalogs[repo])),
               patch.object(workstation, "borg", return_value=b"key"),
-              patch.object(workstation, "inspect_point", side_effect=[("r", "e"*64), Refused("bad image")]) as inspect,
+              patch.object(workstation, "inspect_point", side_effect=check) as inspect,
               patch.object(workstation, "original_size", return_value="1 MiB"),
               patch.object(workstation, "relay") as relay,
               patch("builtins.input", side_effect=["2,1"])):
             with self.assertRaisesRegex(Refused, "bad image"):
                 workstation.recover(cfg, self.root, None, None, interactive=True)
-            self.assertEqual([c.args[1]["name"] for c in inspect.call_args_list], ["vm", "app"])
+            self.assertCountEqual([c.args[1]["name"] for c in inspect.call_args_list], ["vm", "app"])
             relay.assert_not_called()
 
     def test_blank_host_bootstrap(self):

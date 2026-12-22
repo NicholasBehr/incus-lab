@@ -1040,3 +1040,20 @@ its pre-compaction check, holds a repository lock to exercise diagnostics,
 pauses SSH for a terminal progress update and runs a final full verification.
 Remove the test VM after checking for remaining processes. This exercise
 does not require production access or a hosted repository.
+
+## Concurrent repository checks
+
+In the same disposable VM, after the supervision test and before disposal,
+put Git and runuser on PATH. Copy [the synthetic deployment](../tests/deploy-guest-definition.nix)
+to `/root/deployment.nix` and run [the fleet test](../tests/hostlab-fleet.py)
+as root. It requires the marker above, no Incus daemon and no existing
+deployment or backup configuration. It installs a synthetic read-only Incus
+API fixture and three encrypted Borg repositories served on loopback port
+23. The test intentionally leaves its fixture in the disposable VM.
+
+Pause two full checks with a limit of two, exercise a conflicting check and
+an unrelated service, then verify ordered history, failure isolation,
+single-worker queueing and unattended prune with no eligible removals.
+The Rust Borg integration tests separately exercise actual deletion and
+refusal after catalog drift. These checks do not exercise a guest shutdown,
+a live ZFS restore, hosted storage or a real password vault.

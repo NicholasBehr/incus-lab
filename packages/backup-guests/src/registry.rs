@@ -11,6 +11,8 @@ type Result<T> = std::result::Result<T, String>;
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub workers: usize,
+    #[serde(default = "default_read_workers", rename = "verificationWorkers")]
+    pub read_workers: usize,
     pub bbr: bool,
     pub incremental: bool,
     #[serde(default)]
@@ -30,6 +32,9 @@ struct Enrollment {
     #[serde(rename = "adoptExisting")]
     adopt_existing: Vec<String>,
 }
+fn default_read_workers() -> usize {
+    4
+}
 fn default_grace() -> u64 {
     10800
 }
@@ -45,6 +50,9 @@ pub fn settings() -> Result<Option<Settings>> {
     let config: Settings = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
     if !(1..=4).contains(&config.workers) {
         return Err("expected one to four upload workers".into());
+    }
+    if !(1..=4).contains(&config.read_workers) {
+        return Err("expected one to four verification workers".into());
     }
     if config.windows.len() != 4
         || backup_guests::policy::WINDOWS
@@ -358,6 +366,24 @@ impl Binding {
     pub fn signed(&self) -> bool {
         self.attested
     }
+    pub fn try_client(
+        &self,
+        settings: &Settings,
+        wait: bool,
+        retry: bool,
+    ) -> Result<Option<BorgClient>> {
+        let client = self
+            .client(settings)?
+            .lock_repository(Path::new(&self.credentials()), wait && retry)?;
+        if client.is_none() && !wait {
+            return Err("repository busy with another operation. Retry when it finishes".into());
+        }
+        Ok(client)
+    }
+    pub fn available_client(&self, settings: &Settings) -> Result<BorgClient> {
+        self.try_client(settings, false, false)?
+            .ok_or("repository busy".into())
+    }
     pub fn client(&self, settings: &Settings) -> Result<BorgClient> {
         if let Some(cfg) = &settings.enrollment {
             if self.attested
@@ -401,6 +427,7 @@ impl Binding {
             ));
         }
         Ok(BorgClient::new(&url)?
+            .with_environment("INCUS_BACKUP_SERVICE", &self.name)
             .with_environment("BORG_RSH", &ssh)
             .with_environment("BORG_REMOTE_PATH", "borg-1.4")
             .with_environment("INCUS_BACKUP_BBR_HOST", host)
@@ -1325,9 +1352,10 @@ pub fn migration(args: &[String]) -> Result<()> {
         shared = Some(BorgClient::new(&borg_repository()?)?.repository_inventory(false)?);
         vec![]
     };
-    let mut failed = false;
-    for i in &plan.instances {
-        let result = (|| -> Result<()> {
+    let checks = fleet::map(
+        &plan.instances,
+        cfg.as_ref().map_or(1, |c| c.read_workers),
+        |i| -> Result<()> {
             if !i.violations.is_empty() {
                 return Err(i.violations.join(", "));
             }
@@ -1409,7 +1437,10 @@ pub fn migration(args: &[String]) -> Result<()> {
                 );
             }
             Ok(())
-        })();
+        },
+    );
+    let mut failed = false;
+    for (i, result) in plan.instances.iter().zip(checks) {
         if let Err(e) = result {
             failed = true;
             eprintln!("{}  {e}", i.name)
