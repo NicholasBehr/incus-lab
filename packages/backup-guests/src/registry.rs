@@ -1630,6 +1630,35 @@ pub fn independent_maintenance(args: &[String]) -> Result<()> {
             .clone();
         &selected
     };
+    // Allow review and cancellation before acquiring the lifecycle lock.
+    // The host hint is advisory. Recheck eligibility and identity below.
+    let last_check = |binding: &Binding| {
+        binding
+            .repo
+            .as_deref()
+            .and_then(backup_guests::archive::RepositoryCheck::load)
+    };
+    let reviewed = if mode == "audit" && std::env::var_os("BACKUP_CONSOLE").is_some() {
+        let b = all()?
+            .into_iter()
+            .find(|b| b.id == *id && eligible(b))
+            .ok_or("no active signed service for audit")?;
+        let check = last_check(&b);
+        let (time, digest) = check
+            .as_ref()
+            .map_or((0, "-"), |c| (c.time, c.catalog.as_str()));
+        eprintln!("BACKUP/1 review {id} {time} {digest}");
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .map_err(|e| e.to_string())?;
+        if answer != "proceed\n" {
+            return Err("audit cancelled before maintenance".into());
+        }
+        Some((b, check))
+    } else {
+        None
+    };
     let store = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))?;
     store.require_no_lifecycle()?;
     if store
@@ -1643,6 +1672,11 @@ pub fn independent_maintenance(args: &[String]) -> Result<()> {
         .into_iter()
         .find(|b| b.id == *id)
         .ok_or("unknown service ID")?;
+    if reviewed.is_some_and(|(b, check)| b != binding || check != last_check(&binding)) {
+        return Err(
+            "service or verification evidence changed during review. Retry the audit".into(),
+        );
+    }
     if !eligible(&binding) {
         return Err(
             "expected an active signed service for audit or retired service for revocation".into(),

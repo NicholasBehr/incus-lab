@@ -20,7 +20,7 @@ pub(crate) use storage::storage_command;
 pub use storage::{check_access, storage_config, transaction};
 use storage::{transport, writer_instructions};
 pub use vault::vault_records;
-use vault::{item_id, items};
+pub(crate) use vault::{item_id, items, vault_json};
 
 const RELAY: &str = "/run/current-system/sw/bin/backup-enroll-relay";
 fn home() -> Result<PathBuf> {
@@ -301,7 +301,7 @@ pub fn main(args: &[String]) -> Result<()> {
                 None => onboarding::pending(s(&cfg["hostAddress"])?)?,
             };
             connect(&cfg, &service, |reader, writer| {
-                session(reader, writer, &cfg, &service, work, None)
+                session(reader, writer, &cfg, &service, work, None).map(|_| ())
             })
         }
         _ => Err("invalid workstation command".into()),

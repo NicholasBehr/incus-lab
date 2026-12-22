@@ -41,7 +41,10 @@ elif args == ["vault", "list", "--format=json"]:
         sys.exit("private account details")
     print("[]")
 elif args == ["item", "create", "-", "--vault", vault, "--format=json"]:
-    data = json.load(sys.stdin)
+    body = sys.stdin.read()
+    assert body.startswith('{\n  "') and body.endswith('\n')
+    data = json.loads(body)
+    assert data["fields"][0]["value"].startswith('{\n  "')
     assert data["fields"][0]["type"] == "CONCEALED"
     data.update(id=item, vault={"id": vault})
     with path.open("x") as f:

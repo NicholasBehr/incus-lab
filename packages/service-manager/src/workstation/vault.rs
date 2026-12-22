@@ -1,12 +1,20 @@
 use super::*;
 use zeroize::Zeroizing;
 
-pub(super) fn item_id(v: &Value) -> Result<&str> {
+/// Use readable JSON for every vault write. Signatures and chain digests
+/// continue to use the canonical wire encoding.
+pub(crate) fn vault_json(value: &Value) -> Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+pub(crate) fn item_id(v: &Value) -> Result<&str> {
     let id = s(v)?;
     valid("[a-z0-9]{26}", id)?;
     Ok(id)
 }
-pub(super) fn items(vault: &str) -> Result<Value> {
+pub(crate) fn items(vault: &str) -> Result<Value> {
     decode(run(
         Command::new("op").args(["item", "list", "--vault", vault, "--format=json"]),
         b"",
@@ -71,11 +79,11 @@ pub(super) fn store_item(
                 "id":"recovery",
                 "label":"recovery",
                 "type":"CONCEALED",
-                "value":text(encode(material))?
+                "value":text(vault_json(material)?)?
             }]
         });
         save(&path, &json!({"vault":vault,"title":title,"item":null}))?;
-        let input = Zeroizing::new(encode(&template));
+        let input = Zeroizing::new(vault_json(&template)?);
         let output = Zeroizing::new(run(
             Command::new("op").args(["item", "create", "-", "--vault", vault, "--format=json"]),
             &input,

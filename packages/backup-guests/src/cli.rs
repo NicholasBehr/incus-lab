@@ -5,6 +5,7 @@ pub struct Scope {
     pub plan: bool,
     pub yes: bool,
     pub wait: bool,
+    pub incremental: bool,
     pub verify: bool,
     pub compare: bool,
     pub json: bool,
@@ -18,6 +19,7 @@ pub fn scope(action: &str, args: &[String]) -> Result<Scope, String> {
         plan: false,
         yes: false,
         wait: false,
+        incremental: false,
         verify: false,
         compare: false,
         json: false,
@@ -29,6 +31,7 @@ pub fn scope(action: &str, args: &[String]) -> Result<Scope, String> {
         let flag = match (action, arg.as_str()) {
             ("run" | "prune", "--plan") => Some(&mut result.plan),
             ("run" | "prune", "--yes") => Some(&mut result.yes),
+            ("run", "--incremental") => Some(&mut result.incremental),
             ("run" | "prune" | "verify", "--wait") => Some(&mut result.wait),
             ("verify", "--compare") => Some(&mut result.compare),
             ("history", "--verify") => Some(&mut result.verify),
@@ -87,6 +90,14 @@ mod tests {
     }
     #[test]
     fn full_check_can_be_scoped_without_mutation_flags() {
+        assert!(
+            !parse("run", &["app", "--yes", "--wait"])
+                .unwrap()
+                .incremental
+        );
+        assert!(parse("run", &["app", "--incremental"]).unwrap().incremental);
+        assert!(parse("verify", &["--incremental"]).is_err());
+        assert!(parse("run", &["--incremental", "--incremental"]).is_err());
         let scope = parse("verify", &["app", "--wait"]).unwrap();
         assert!(scope.wait);
         assert!(parse("verify", &["app", "--compare"]).unwrap().compare);

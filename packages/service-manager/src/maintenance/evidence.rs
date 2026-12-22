@@ -1,6 +1,37 @@
 //! Portable signed inventory copies. Never copy credentials from the state directory.
 use super::*;
 use std::os::unix::fs::DirBuilderExt;
+mod vault;
+
+pub(super) fn escrow(cfg: &Value, sid: &str) -> Result<()> {
+    let root = state(cfg)?.join(hexid(sid, 32)?);
+    vault::export(cfg, sid, &root, &vault::OnePassword)
+}
+
+fn prior_id(filename: &str) -> Result<&str> {
+    hexid(
+        filename
+            .strip_prefix("prior-")
+            .and_then(|s| s.strip_suffix(".json"))
+            .ok_or("invalid prior receipt filename")?,
+        64,
+    )
+}
+
+fn records(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = audits(root)?;
+    files.push(root.join("receipt.json"));
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let filename = entry.file_name();
+        let filename = filename.to_string_lossy();
+        if filename.starts_with("prior-") && filename.ends_with(".json") {
+            prior_id(&filename)?;
+            files.push(entry.path());
+        }
+    }
+    Ok(files)
+}
 
 pub(super) fn state(cfg: &Value) -> Result<PathBuf> {
     let home = std::env::var_os("HOME").ok_or("missing HOME")?;
@@ -80,6 +111,22 @@ pub(super) fn check(cfg: &Value, sid: &str, root: &Path) -> Result<String> {
     )?;
     let chain = history(root, trust, sid)?;
     let latest = chain.prior.ok_or("no signed audit")?.inventory;
+    for path in records(root)? {
+        let filename = path
+            .file_name()
+            .ok_or("missing filename")?
+            .to_string_lossy();
+        if filename.starts_with("prior-") {
+            let old = receipt(&read(&path)?, trust, s(&proof["request"]["name"])?)?;
+            require(
+                old["repository"] == proof["repository"]
+                    && old["item"] == proof["item"]
+                    && old["request"]["id"] == sid
+                    && digest(encode(&old["request"]["writer"])) == prior_id(&filename)?,
+                "incorrect prior writer receipt",
+            )?;
+        }
+    }
     require(
         latest.repository == proof["repository"]
             && latest.item == proof["item"]
@@ -99,6 +146,13 @@ pub fn copy(
     expected: Option<&str>,
 ) -> Result<()> {
     let local = state(cfg)?.join(hexid(sid, 32)?);
+    if folder == Path::new("--vault") {
+        return if importing {
+            vault::import(cfg, sid, &local, expected, &vault::OnePassword)
+        } else {
+            escrow(cfg, sid)
+        };
+    }
     let (source, target) = if importing {
         (folder, local.as_path())
     } else {
@@ -130,7 +184,7 @@ fn copy_records(
         .recursive(true)
         .create(parent)?;
     let stage = tempfile::tempdir_in(parent)?;
-    for path in std::iter::once(source.join("receipt.json")).chain(audits(source)?) {
+    for path in records(source)? {
         save(
             &stage
                 .path()
@@ -164,6 +218,59 @@ fn copy_records(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    struct Vault {
+        docs: RefCell<Vec<(String, Value)>>,
+        lost_reply: Cell<bool>,
+        hidden: Cell<bool>,
+    }
+    impl vault::Documents for Vault {
+        fn list(&self, vault: &str) -> Result<Value> {
+            if self.hidden.get() {
+                return Ok(json!([]));
+            }
+            Ok(Value::Array(self.docs.borrow().iter().enumerate().map(|(i,(title,_))|
+                json!({"id":format!("{i:026}"),"vault":{"id":vault},"title":title,"category":"DOCUMENT"})
+            ).collect()))
+        }
+        fn create(&self, _: &str, title: &str, bytes: &[u8]) -> Result<()> {
+            assert!(bytes.starts_with(b"{\n  \"") && bytes.ends_with(b"\n"));
+            self.docs.borrow_mut().push((title.into(), decode(bytes)?));
+            require(!self.lost_reply.replace(false), "lost reply")
+        }
+        fn get(&self, _: &str, id: &str) -> Result<Value> {
+            Ok(self.docs.borrow()[id.parse::<usize>()?].1.clone())
+        }
+    }
+
+    #[test]
+    fn ambiguous_or_unsafe_documents_are_rejected() -> Result<()> {
+        let client = Vault::default();
+        let vault = "v".repeat(26);
+        let sid = "a".repeat(32);
+        let title = format!("backup-evidence-{sid}-00000001.json");
+        client.docs.replace(vec![(title, Value::Null); 2]);
+        let tmp = tempfile::tempdir()?;
+        let target = tmp.path().join("import");
+        let cfg = json!({"trust":{"vault":vault}});
+        let attempt = || vault::import(&cfg, &sid, &target, Some(&"a".repeat(64)), &client);
+        assert!(attempt().unwrap_err().to_string().contains("Duplicate"));
+        client.docs.borrow_mut().pop();
+        for key in [
+            "../secret",
+            "prior-../../escape.json",
+            "audit-00000003.json",
+            "lock",
+        ] {
+            client.docs.borrow_mut()[0].1 =
+                json!({"version":1,"files":{"receipt.json":{},"audit-00000001.json":{},(key):{}}});
+            assert!(attempt().is_err());
+            assert!(!target.exists());
+        }
+        Ok(())
+    }
     #[test]
     fn missing_and_linked_records_are_rejected() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -188,7 +295,7 @@ mod tests {
             b"",
         )?;
         let signer = fs::read_to_string(key.with_extension("pub"))?;
-        let trust = json!({"signer":signer.trim()});
+        let trust = json!({"signer":signer.trim(),"vault":"v".repeat(26)});
         let cfg = json!({"trust":trust});
         let sid = "a".repeat(32);
         let writer =
@@ -219,15 +326,55 @@ mod tests {
         };
         let first = signed("inventory-v1", &json!(row), &key)?;
         save(&root.join("audit-00000001.json"), &first)?;
+        let client = Vault::default();
+        let upload = || vault::export(&cfg, &sid, root, &client);
+        client.lost_reply.set(true);
+        assert!(upload().unwrap_err().to_string().contains("lost reply"));
+        client.hidden.set(true);
+        assert!(upload().is_err());
+        client.hidden.set(false);
+        upload()?;
+        assert_eq!(client.docs.borrow().len(), 1);
+        let prior = format!("prior-{}.json", row.inventory.writer);
+        fs::rename(root.join("receipt.json"), root.join(&prior))?;
+        let mut rotated = proof.clone();
+        rotated["request"]["writer"] = json!(format!(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{}",
+            "B".repeat(43)
+        ));
+        rotated["request"]["existing"] = rotated["repository"].clone();
+        row.inventory.writer = digest(encode(&rotated["request"]["writer"]));
+        save(
+            &root.join("receipt.json"),
+            &signed("receipt", &rotated, &key)?,
+        )?;
         row.parent = Some(digest(encode(&first)));
         row.sequence = 2;
         let mut second = signed("inventory-v1", &json!(row), &key)?;
         let path = root.join("audit-00000002.json");
         save(&path, &second)?;
         let head = digest(encode(&second));
+        upload()?;
+        upload()?;
+        assert_eq!(client.docs.borrow().len(), 2);
+        let clean = root.join("clean");
+        let restore = |expected| vault::import(&cfg, &sid, &clean, expected, &client);
+        assert!(restore(None).is_err());
+        assert!(restore(row.parent.as_deref()).is_err());
+        assert!(!clean.exists());
+        restore(Some(&head))?;
+        assert!(restore(Some(&head)).is_err());
+        assert_eq!(check(&cfg, &sid, &clean)?, head);
+        assert!(clean.join(&prior).exists());
+        assert!(!clean.join("test-signer").exists());
+        assert!(!clean.join("lock").exists());
+        client.docs.borrow_mut()[1].1["files"]["receipt.json"] = Value::Null;
+        assert!(upload().is_err());
+        assert_eq!(client.docs.borrow().len(), 2);
         let export = root.join("export");
         copy_records(&cfg, &sid, root, &export, false, None)?;
         assert!(!export.join("test-signer").exists());
+        assert!(export.join(&prior).exists());
         let import = root.join("import");
         assert!(copy_records(&cfg, &sid, &export, &import, true, row.parent.as_deref()).is_err());
         assert!(!import.exists());

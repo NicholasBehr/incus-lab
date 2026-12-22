@@ -44,6 +44,9 @@ fn inspect(
     let (policy, version) = b.policy_and_version(i)?;
     info["version"] = json!(version);
     let id = b.identity(i)?;
+    info["repository_check"] = json!(backup_guests::archive::RepositoryCheck::load(
+        &id.repository_id
+    ));
     let mut due = None;
     let mut next = None;
     let mut overdue_cutoff = None;
@@ -427,7 +430,8 @@ fn status_attempt(
             println!(
                 "{:width$}  {:9}  {:9}  {:12}  {:19}  {:10}  {}",
                 text("name"),
-                text("version"),
+                r.get("version")
+                    .map_or("-", |v| backup_guests::archive::release_label(v.as_str())),
                 text("instance"),
                 text("protection"),
                 time("last_capture").trim_end_matches(" UTC"),
@@ -435,9 +439,14 @@ fn status_attempt(
                 windows
             );
             if details || remote || only.is_some() {
+                let scrub = r["repository_check"]["time"]
+                    .as_u64()
+                    .map(lifecycle::restore::capture_time)
+                    .unwrap_or_else(|| "unknown".into());
                 println!(
                     "  Repository {}   Catalog {}   Capacity {}
-  Full baseline {}   Next window {}   Retention {}",
+  Capture baseline {}   Last full repository check {scrub}
+  Next window {}   Retention {}",
                     text("repository"),
                     text("catalog"),
                     text("capacity"),

@@ -1109,6 +1109,7 @@ for kind in container virtual-machine; do
   python3 tests/hostlab-console.py enroll "$kind"
   python3 tests/hostlab-console.py jobs "$kind"
 done
+python3 tests/hostlab-console.py evidence container
 python3 tests/hostlab-console.py rotate container
 python3 tests/hostlab-console.py audit container
 python3 tests/hostlab-cutover.py retention
@@ -1125,6 +1126,13 @@ for kind in container virtual-machine; do
   python3 tests/hostlab-console.py restore "$kind"
 done
 ```
+
+The evidence step checks the audit lock boundary, the catalog-bound full
+check hint, a lost Document creation response, idempotent upload and restoring
+a clean local chain using an independently held digest. Before configuring
+the synthetic host, run `python3 tests/deploy-guest-live.py --catalog-only
+PACKAGE guests/t3code/deployment.nix` with the deploy-guest store path in a
+fresh nested lab for the separate alias publication and retry test.
 
 The test substitutes loopback OpenSSH for Tailscale and a temporary vault for
 1Password. It exercises sudo, the unprivileged relay, a real SSH agent, SFTP

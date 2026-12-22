@@ -12,6 +12,34 @@ pub(crate) fn runner() -> Command {
     )
 }
 const JOBS: &str = "/run/backup-jobs";
+// Only the operator-facing run opts into reuse. Deployment, adoption and
+// lifecycle callers of the low-level runner keep its full-read default.
+fn runner_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    if args[0] != "run" {
+        return args.to_vec();
+    }
+    if args.contains(&"--full") {
+        return args.iter().copied().filter(|&a| a != "--full").collect();
+    }
+    let mut out = args.to_vec();
+    out.push("--incremental");
+    out
+}
+
+#[cfg(test)]
+#[test]
+fn run_reuse_is_explicit_at_the_runner_boundary() {
+    assert_eq!(
+        runner_args(&["run", "app"]),
+        ["run", "app", "--incremental"]
+    );
+    assert_eq!(
+        runner_args(&["run", "--full", "app", "--plan"]),
+        ["run", "app", "--plan"]
+    );
+    assert_eq!(runner_args(&["verify", "app"]), ["verify", "app"]);
+}
+
 struct Job<'a>(&'a str);
 impl Job<'_> {
     fn path(&self) -> PathBuf {
@@ -77,7 +105,7 @@ impl Job<'_> {
             Operation::Deployment if args[1] == "upgrade" => deployment::batch(&path)?,
             Operation::Job => {
                 let mut c = runner();
-                c.args(&args);
+                c.args(runner_args(&args));
                 if args[0] == "run" {
                     c.arg("--yes");
                 }
@@ -120,8 +148,16 @@ pub(crate) fn launch(args: &[&str], review: Option<Value>) -> Result<()> {
     if cmd[0] == "run" {
         require(io::stdin().is_terminal(), "Interactive approval required")?;
         approve(&format!(
-            "Back up {}? Running guests briefly stop.",
-            cmd.get(1).unwrap_or(&"all production services")
+            "Back up {}{}? Running guests briefly stop.",
+            cmd[1..]
+                .iter()
+                .find(|v| !v.starts_with('-'))
+                .unwrap_or(&"all production services"),
+            if cmd.contains(&"--full") {
+                " with full readback"
+            } else {
+                ""
+            }
         ))?;
     }
     let id = random(8)?;
@@ -268,7 +304,7 @@ pub fn main(argv: &[String]) -> Result<()> {
             c.env("BACKUP_CONSOLE", "1");
         }
     } else {
-        c.args(args);
+        c.args(runner_args(args));
     }
     Err(c.exec().into())
 }

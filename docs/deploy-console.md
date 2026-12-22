@@ -26,6 +26,14 @@ releases marked verified by the importer for this repository. A missing version
 or conflicting release requires inspection. Explicit rotations can also use
 older pinned service images that pass host provenance and contract checks.
 
+Image sync checks for unresolved lifecycle operations and pending captures
+before downloads. Publication checks again under the shared lock. It adds
+retained images and updates catalog metadata without creating a guest
+lifecycle marker. An import failure stops the batch. Inspect the failed run
+before retrying `deploy sync`. An already imported image can be reused after
+provenance checks. Only a verified alias update marks the artifact complete.
+Existing lifecycle markers still require inspection and explicit resolution.
+
 Run `deploy create` on the workstation for guided selection. An instance can
 have a different name from its service kind. For example, to provision a
 second Paperless instance, review and apply the following commands.

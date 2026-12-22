@@ -35,12 +35,12 @@ fn escrow(vault: Option<&str>, payload: &Value) -> Result<Value> {
     valid("[a-z0-9]{26}", vault)?;
     let title = format!("backup-admin synthetic drill {}", random(10)?);
     println!("Creating {title} in test vault {vault}");
-    let template = json!({"title":title,"category":"SECURE_NOTE","fields":[{"id":"probe","label":"probe","type":"CONCEALED","value":payload.to_string()}]});
+    let template = json!({"title":title,"category":"SECURE_NOTE","fields":[{"id":"probe","label":"probe","type":"CONCEALED","value":text(workstation::vault_json(payload)?)?}]});
     let op = |args: &[&str], input: &[u8]| run(Command::new("op").arg("item").args(args), input);
     // On a lost reply never retry creation or choose an item by title.
     let created = decode(op(
         &["create", "-", "--vault", vault, "--format=json"],
-        &encode(&template),
+        &Zeroizing::new(workstation::vault_json(&template)?),
     )?)?;
     let item = s(&created["id"])?;
     require(

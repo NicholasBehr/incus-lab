@@ -187,10 +187,9 @@ For each enrolled capture the client checks paths, file types, ownership,
 permissions, timestamps, ACLs, extended attributes and links against the
 read-only snapshots. It reads local bytes at Borg's recorded chunk boundaries
 and compares keyed chunk IDs with authenticated archive metadata. Live Unix
-sockets are excluded. Scheduled incremental checks can reuse unchanged files
+sockets are excluded. Scheduled and eligible manual incremental checks can reuse unchanged files
 from the verified predecessor with matching metadata and chunk lists. The
-first eligible capture after seven days hashes all local files. Manual captures
-and retries use full comparison. Missing reuse evidence forces extra reading.
+first eligible capture after seven days hashes all local files. The low-level manual runner defaults to full comparison. Missing reuse evidence forces extra reading.
 
 ```sh
 sudo backup-guests verify NAME --compare
@@ -326,9 +325,12 @@ can also leave a durable marker requiring manual reconciliation.
 ## What verification covers
 
 Borg deduplicates each capture within its own repository using zstd level 3.
-Manual backups, enrollment, restore, removal and rollback read all volume
-data. Rotation does too by default. A scheduled backup without a baseline
-also reads all volume data. Scheduled increments authenticate the complete layout, manifest and configuration and
+Enrollment, restore, removal, explicit `backup run --full` and low-level
+`backup-guests run` read all volume data. Rotation does too by default.
+Scheduled and public manual runs can reuse a recent verified baseline.
+For manual reuse, the service must be signed with matching instance, binding,
+volumes and journal and no pending capture. Otherwise expect full readback.
+Incremental checks authenticate the complete layout, manifest and configuration and
 read the current repository index under the same lock. Only chunk IDs and
 sizes from the previous verified archive that still exist in that index are
 eligible for reuse. All other volume chunks are fetched and authenticated by

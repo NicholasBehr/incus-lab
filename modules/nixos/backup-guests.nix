@@ -188,7 +188,7 @@ in
       incremental = mkOption {
         type = types.bool;
         default = true;
-        description = "Reuse recently verified volume chunks during scheduled backups.";
+        description = "Reuse recently verified volume chunks during scheduled backups and ordinary manual backup runs.";
       };
       incrementalRotation = mkEnableOption ''
         authenticated reuse of recent volume chunks for signed captures before and after root rotation.

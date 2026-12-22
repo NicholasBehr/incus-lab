@@ -97,6 +97,7 @@ pub fn validate(args: &[&str]) -> Result<Operation> {
                         && matches!(
                             (action, arg),
                             ("run" | "prune", "--plan")
+                                | ("run", "--full")
                                 | ("run" | "verify", "--detach")
                                 | ("verify", "--compare")
                                 | ("history", "--latest" | "--verify")
@@ -215,6 +216,9 @@ mod tests {
             "run --detach --plan",
             "status --json --details",
             "run --detach --detach",
+            "run --full --full",
+            "run --incremental",
+            "verify --full",
             "run a;b",
             "fleet upgrade --all 1.0.0",
             "fleet remove a",
@@ -232,6 +236,8 @@ mod tests {
         }
         for line in [
             "verify a --compare --detach",
+            "run a --full --detach",
+            "run --full --plan",
             "fleet upgrade --all --plan",
             "deploy create n n-latest",
             "restore n --latest --plan",

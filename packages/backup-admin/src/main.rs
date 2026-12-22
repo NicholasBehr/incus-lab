@@ -18,7 +18,7 @@ const HELP: &str = "backup-admin — workstation backup administration
   audit [PROFILE.json [SERVICE_ID]] REVIEW.json|--interactive
   revoked [PROFILE.json [SERVICE_ID]] REVIEW.json|--interactive
   rotate-writer [PROFILE.json [SERVICE_ID]]
-  evidence export|import [PROFILE.json] SERVICE_ID DIRECTORY
+  evidence export|import [PROFILE.json] SERVICE_ID DIRECTORY|--vault
   compact [PROFILE.json] SERVICE_ID EVIDENCE_DIRECTORY
   compact --rehearse
   recover-host [PROFILE.json]

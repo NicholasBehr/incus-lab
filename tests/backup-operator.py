@@ -94,6 +94,7 @@ def suite(bins):
         escrow = [bins/"backup", "--profile", "profile", "profile", "escrow"]
         for _ in range(2):
             interact(escrow, [(b"[y/N]", b"y")])
+            assert Path("document").read_bytes().startswith(b'{\n  "')
             assert json.loads(Path("document").read_bytes()) == profile
         Path("document").write_text("{}")
         interact(escrow, [(b"[y/N]", b"y")], False)

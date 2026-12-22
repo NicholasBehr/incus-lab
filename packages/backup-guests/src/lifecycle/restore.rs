@@ -1247,10 +1247,7 @@ fn enrolled(
                     &m.recovery_point,
                     false,
                     true,
-                    m.recovery_metadata
-                        .image_properties
-                        .get("image.user.service.version")
-                        .map(String::as_str),
+                    crate::archive::archived_version(&m.recovery_metadata.image_properties),
                 )
             }
         };
@@ -1258,12 +1255,11 @@ fn enrolled(
             .as_array()
             .and_then(|items| items.iter().find(|i| i["fingerprint"] == *fp))
             .and_then(|i| i["properties"]["user.service.version"].as_str())
-            .or(archived)
-            .unwrap_or("-");
+            .or(archived);
         format!(
             "{:<23} {:<12} {:<5} {:<5} {:.12}  {}",
             capture_time((p.timestamp() / 1_000_000_000) as u64),
-            version,
+            crate::archive::release_label(version),
             if local { "yes" } else { "-" },
             if borg { "yes" } else { "-" },
             fp,

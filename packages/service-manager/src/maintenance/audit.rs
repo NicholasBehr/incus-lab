@@ -74,14 +74,23 @@ impl Audit {
     pub fn blockers(&self, time: i64) -> Vec<&'static str> {
         let checks = &self.review;
         let mut result = vec![];
-        if time.saturating_sub(checks.drill) > 90 * DAY {
+        if checks.drill == 0 {
+            result.push("drill unrecorded")
+        } else if time.saturating_sub(checks.drill) > 90 * DAY {
             result.push("restore drill overdue")
         }
-        if time.saturating_sub(checks.full_check) > 40 * DAY {
+        if checks.full_check == 0 {
+            result.push("full check unrecorded")
+        } else if time.saturating_sub(checks.full_check) > 40 * DAY {
             result.push("full verification overdue")
         }
-        if checks.reserve_bytes == 0 || checks.free_bytes <= checks.reserve_bytes {
-            result.push("insufficient or unknown capacity")
+        if checks.free_bytes == 0 {
+            result.push("capacity unknown")
+        } else if checks.free_bytes <= checks.reserve_bytes {
+            result.push("below reserve")
+        }
+        if checks.reserve_bytes == 0 {
+            result.push("reserve unset")
         }
         if self.last_loss != 0 && time.saturating_sub(self.last_loss) < 30 * DAY {
             result.push("30-day deletion grace")
@@ -204,7 +213,46 @@ fn date(value: &str) -> Result<i64> {
     Ok(time)
 }
 
-pub(super) fn interactive_review(row: &Inventory, previous: &Review) -> Result<Review> {
+// A filesystem can span multiple accounts. Offer a conservative hint only,
+// never substitute filesystem capacity for an operator-confirmed account quota.
+pub(super) fn available(data: &[u8]) -> Option<u64> {
+    let mut lines = std::str::from_utf8(data).ok()?.lines();
+    let header: Vec<_> = lines.next()?.split_whitespace().collect();
+    if !matches!(
+        &header[..],
+        [
+            "Filesystem",
+            "1K-blocks" | "1024-blocks",
+            "Used",
+            "Available",
+            "Use%" | "Capacity",
+            "Mounted",
+            "on"
+        ]
+    ) {
+        return None;
+    }
+    let fields: Vec<_> = lines.next()?.split_whitespace().collect();
+    let [_, total, used, free, percent, _] = &fields[..] else {
+        return None;
+    };
+    let free = free.parse::<u64>().ok()?;
+    let used = used.parse::<u64>().ok()?;
+    if lines.next().is_some()
+        || used.checked_add(free)? > total.parse().ok()?
+        || percent.strip_suffix('%')?.parse::<u8>().ok()? > 100
+    {
+        return None;
+    }
+    Some(free.checked_mul(1024)? >> 30)
+}
+
+pub(super) fn interactive_review(
+    row: &Inventory,
+    previous: &Review,
+    suggestion: Option<(i64, &str)>,
+    free: Option<u64>,
+) -> Result<Review> {
     let mut held: BTreeSet<_> = previous.hold.iter().cloned().collect();
     let mut ids = vec![];
     println!("  #  TYPE   CAPTURE (UTC)        ARCHIVE ID    ROOT IMAGE    PRIOR REVIEW");
@@ -255,44 +303,84 @@ pub(super) fn interactive_review(row: &Inventory, previous: &Review) -> Result<R
     }
     held.extend(pick("Add holds")?);
     let remove = pick("Approve removals from the host prune preview")?;
-    let ask_date = |label: &str, old: i64| -> Result<i64> {
+    let ask_date = |label: &str, old: i64, hint: Option<i64>| -> Result<i64> {
         let display = if old == 0 {
             "unknown".to_owned()
         } else {
             stamp(old)?[..10].to_owned()
         };
+        let option = if let Some(time) = hint {
+            format!(", 'host' confirms matching host check {}", stamp(time)?)
+        } else {
+            String::new()
+        };
         let raw = prompt(&format!(
-            "{label} UTC (YYYY-MM-DD, Enter keeps {display}) > "
+            "{label} UTC (YYYY-MM-DD{option}, Enter keeps {display}, 0 clears) > "
         ))?;
+        if raw == "host" {
+            return hint.ok_or_else(|| "No matching host check".into());
+        }
+        if raw == "0" {
+            return Ok(0);
+        }
         if raw.is_empty() {
             Ok(old)
         } else {
             date(&raw)
         }
     };
-    let capacity = |label: &str| -> Result<u64> {
-        let raw = prompt(&format!("{label} (whole GiB, Enter records unknown) > "))?;
+    let capacity = |label: &str, default: Option<u64>, measured: Option<u64>| -> Result<u64> {
+        let hint = default.map_or("records unknown".into(), |n| {
+            format!("confirms {n} GiB, 0 for unknown")
+        });
+        let option = measured.map_or(String::new(), |n| format!("'df' confirms {n} GiB, "));
+        let raw = prompt(&format!("{label} (whole GiB, {option}Enter {hint}) > "))?;
+        if raw == "df" {
+            return measured
+                .map(|n| n << 30)
+                .ok_or_else(|| "No measured capacity".into());
+        }
         if raw.is_empty() {
-            return Ok(0);
+            return Ok(default.unwrap_or_default() << 30);
         }
         raw.parse::<u64>()
             .ok()
             .and_then(|n| n.checked_mul(1 << 30))
             .ok_or_else(|| "Expected a whole number of GiB".into())
     };
+    let catalog = digest(serde_json::to_vec(&row.archives)?);
+    let checked = suggestion
+        .filter(|(time, hash)| *time > previous.full_check && *time <= row.time && catalog == *hash)
+        .map(|(time, _)| time);
+    let full_check = ask_date("Full data check", previous.full_check, checked)?;
+    let drill = ask_date("Restore drill", previous.drill, None)?;
+    if let Some(space) = free {
+        println!("Storage filesystem reports {space} GiB available. Confirm only if this reflects your account quota.");
+    }
+    let reserve = (previous.reserve_bytes > 0 && previous.reserve_bytes.is_multiple_of(1 << 30))
+        .then_some(previous.reserve_bytes >> 30);
     Ok(Review {
         hold: held.into_iter().collect(),
         remove: remove.into_iter().collect(),
-        full_check: ask_date("Full data check", previous.full_check)?,
-        drill: ask_date("Restore drill", previous.drill)?,
-        free_bytes: capacity("Free storage")?,
-        reserve_bytes: capacity("Required reserve")?,
+        full_check,
+        drill,
+        free_bytes: capacity("Free storage", None, free)?,
+        reserve_bytes: capacity("Required reserve", reserve, None)?,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn capacity_hints_require_one_consistent_kib_row() {
+        let header = "Filesystem 1K-blocks Used Available Use% Mounted on\n";
+        let parse = |line| available(format!("{header}{line}").as_bytes());
+        assert_eq!(parse("pool 2097152 1 2097151 1% /home"), Some(1));
+        assert_eq!(parse("pool 1 1 2 100% /home"), None);
+        assert_eq!(parse("pool 1 0 1 0% /home\nother 2 1 1 50% /"), None);
+        assert_eq!(available(b"pool 20G 1G 19G 5% /"), None);
+    }
     #[test]
     fn utc_dates() {
         assert_eq!(date("1970-01-01").unwrap(), 0);

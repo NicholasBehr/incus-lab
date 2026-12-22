@@ -3,7 +3,7 @@ backup  •  Production guest backups
 On the host or workstation
   status [NAME] [--details | --json]     health [NAME] [--json]
   doctor [NAME] [--json]                 history [NAME] [--latest | --verify] [--details | --json]
-  run [NAME] [--plan | --detach]         verify [NAME] [--compare] [--detach]
+  run [NAME] [--full] [--plan | --detach]    verify [NAME] [--compare] [--detach]
   prune [NAME] [--plan]                  migration status [NAME]
   jobs                                  follow JOB    cancel JOB
   restore NAME [POINT | --latest] [--plan]     restore NAME --list
@@ -15,7 +15,7 @@ On a trusted workstation
   rotate-writer NAME_OR_ID               revoke-writer NAME_OR_ID
   audit NAME_OR_ID
   compact NAME_OR_ID EVIDENCE_DIRECTORY  recover-host [--plan]
-  evidence export|import ID DIRECTORY    profile escrow
+  evidence export|import ID DIRECTORY|--vault    profile escrow
 
 Status summarizes local state. Health checks protection deadlines. Doctor also
 checks remote recovery pairs. Restore pairs the exact root and data,
@@ -23,5 +23,7 @@ using local ZFS when available. Use deploy for upgrades.
 
 Use --profile FILE before the command to select a different workstation profile.
 Run and verify continue on the host after disconnect. Follow shows the job log.
+Run can reuse recently verified chunks. Use run --full to read back the entire
+new capture, or verify to check all retained repository data.
 Enroll includes the first backup. Running guests briefly stop for capture.
 Interrupted maintenance requires inspection before releasing the lifecycle lock.

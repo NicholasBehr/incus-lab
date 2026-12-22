@@ -81,6 +81,8 @@ def create(service, kind):
     t.read(b"Escrow readback and recovery verified.", 240)
 
     def setup(t):
+        sudo(t)
+        t.read(b"Verified backup-evidence-")
         yes(t, b"Open credential setup")
         sudo(t)
         yes(t, b"Enroll fixture")

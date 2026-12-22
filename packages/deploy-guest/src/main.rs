@@ -1,6 +1,6 @@
 mod releases;
 mod remove;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -130,7 +130,6 @@ fn checksums(text: &str, expected: &BTreeSet<String>) -> Result<BTreeMap<String,
     require(sums.len() + 1 == expected.len(), "missing file checksums")?;
     Ok(sums)
 }
-#[derive(Deserialize, Serialize)]
 struct PreparedImport {
     directory: PathBuf,
     kind: String,
@@ -566,13 +565,6 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
     } else {
         None
     };
-    let prepared = if locked && args.first().is_some_and(|s| s == "--prepared-import") {
-        require(args.len() >= 2, "missing staged import")?;
-        args.remove(0);
-        Some(serde_json::from_str(&args.remove(0))?)
-    } else {
-        None
-    };
     if !locked && args.first().is_some_and(|a| a == "cancel") {
         require(
             args.get(1).is_some_and(|p| p == "prod")
@@ -640,7 +632,7 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
     )?;
     require(
         match action.as_str() {
-            "import" => args.len() == 3 || (args.len() == 4 && name(&args[3])),
+            "import" => !locked && (args.len() == 3 || (args.len() == 4 && name(&args[3]))),
             "resume" => !locked && project == "prod" && args.len() == 3,
             "remove" => args.len() == 3,
             "create" | "upgrade" => args.len() == 4,
@@ -653,9 +645,14 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
             !args[2].is_empty() && args[2].bytes().all(|b| b.is_ascii_digit()),
             "RUN_ID must be the numeric ID from the GitHub Actions URL",
         )?;
-    } else {
-        require(name(&args[2]), "invalid instance name")?;
+        return releases::import(
+            &config()?,
+            project,
+            &args[2],
+            args.get(3).map(String::as_str),
+        );
     }
+    require(name(&args[2]), "invalid instance name")?;
     if !locked && matches!(action.as_str(), "create" | "upgrade") {
         args[3] = resolve_image(project, &args[3])?;
     }
@@ -738,20 +735,11 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
         }
         let mut lock = cmd("backup-guests");
         lock.arg("with-lock");
-        if matches!(action.as_str(), "import" | "create" | "upgrade") {
+        if matches!(action.as_str(), "create" | "upgrade") {
             lock.arg("--wait");
         }
         if action == "create" && scoped {
             lock.args(["--provision", name, &args[3]]);
-        }
-        // Keep verified files private and alive until the synchronous worker exits.
-        let import_temp = (action == "import").then(Temp::new).transpose()?;
-        let prepared = import_temp
-            .as_ref()
-            .map(|temp| prepare_import(&config, &args[2], args.get(3).map(String::as_str), temp))
-            .transpose()?;
-        if let Some(ref staged) = prepared {
-            releases::preflight(&config, project, staged)?;
         }
         let mut expected = None;
         let mut approved = None;
@@ -789,10 +777,6 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
         if let Some(token) = approved {
             lock.arg("--approval").arg(token);
         }
-        if let Some(prepared) = prepared {
-            lock.arg("--prepared-import")
-                .arg(serde_json::to_string(&prepared)?);
-        }
         execute(lock.args(&args))?;
         if scoped && matches!(action.as_str(), "create" | "upgrade") {
             return finish(name, action == "upgrade");
@@ -801,7 +785,6 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
     }
     require_supervisor()?;
     match action.as_str() {
-        "import" => releases::publish(&config, project, prepared.ok_or("missing staged import")?),
         "create" => create(&config, project, &args[2], &args[3]),
         "remove" => remove::apply(
             &config,

@@ -347,8 +347,8 @@ passphrase changes as separate escrow revisions with a tested recovery path.
 
 ### Performance and retention
 
-Keep manual and lifecycle full readback as the shipping default until a
-separate verification change passes review. Measure the pilot by phase
+Keep lifecycle full readback as the default. For signed manual runs, offer
+verified reuse and an explicit full readback option. Measure the pilot by phase
 including downtime, bytes uploaded and read back, baseline hits, CPU, memory,
 ZFS space, SSH sessions and time under lock. Full verification dominates a
 large unchanged point. Optimize bytes read without reusing an old capture.
