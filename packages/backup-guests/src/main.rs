@@ -1845,7 +1845,7 @@ const HELP: &str = "backup-guests manages recovery points and restores services.
   enroll NAME [ACCOUNT@HOST REPOSITORY_ID]
   run [NAME] [--plan | --yes [--wait]]
   history [NAME] [--latest | --verify] [--details | --json]
-  restore PROJECT [NAME [POINT]] [--list | --plan] [--yes-data-loss] [--replacement-image FINGERPRINT]
+  restore PROJECT [NAME [POINT]] [--list | --plan] [--yes-data-loss]
   prune [NAME] [--plan | --yes [--wait]]
   remove NAME [--yes-data-loss]
   verify [NAME] [--compare] [--wait]

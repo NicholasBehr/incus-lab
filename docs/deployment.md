@@ -114,9 +114,9 @@ Missing backup configuration, backup failure, stale success, pending recovery or
 a changed root identity prevents rotation. Other production services are not
 captured by this targeted job. Disposable `test` services remain outside backups.
 
-1. Rotate to the selected image alias (a full fingerprint is also accepted):
+1. Upgrade to the latest verified release:
    ```sh
-   sudo deploy-guest rotate prod t3-work t3code-latest
+   sudo deploy upgrade t3-work
    ```
 2. In the instance's Incus UI terminal, verify persisted credentials:
    ```sh
@@ -136,14 +136,12 @@ marker; backups and further lifecycle work remain blocked. A backup failure befo
 the lifecycle starts leaves the root unchanged; any pending backup journal must
 be reconciled before retrying.
 
-Before backup, rotation compares CPU, RAM, root quota and persistence placement/quotas
-against the target image revision's `deployment.nix`. A mismatch prints
-current and requested values and asks `Apply these changes and rotate? [y/N]`.
-Only `y` or `yes` approves; declining aborts before backup or shutdown. Without a
-terminal, a mismatch fails unless the operator explicitly supplies
-`--yes-resources` after the image reference. This flag approves the displayed
-resource and storage changes;
-it never bypasses backup, identity, topology or storage checks.
+Before backup, the host compares CPU, RAM, root quota and persistence placement/quotas
+against the target image revision's `deployment.nix`. Review
+`deploy upgrade NAME --plan` before approving a batch. Only `y` or `yes`
+approves. Declining aborts before backup or shutdown. The host worker passes
+`--yes-resources` to `deploy-guest upgrade` with the reviewed plan digest.
+Backup, identity, topology and storage checks remain mandatory.
 
 CPU counts and RAM limits can increase or decrease while the guest is stopped.
 Root quotas can only grow; shrinking, missing/unlimited root quotas and CPU
@@ -194,10 +192,10 @@ independent filesystem volumes, never dependent on instance deletion.
 Build and import the revision containing the new placement/quota, then rotate:
 
 ```sh
-sudo deploy-guest rotate prod NAME NEW_IMAGE_FINGERPRINT
+sudo deploy upgrade NAME VERSION
 ```
 
-Before asking one yes/no question, `rotate` prints current/desired pools and
+Before asking one yes/no question, `upgrade` prints current/desired pools and
 quotas, CPU/RAM/root changes, per-pool total/used/available bytes, and estimated
 transfer space plus 64 MiB free headroom per pool. No separate planning command
 or copied approval token is required. Declining exits before backup or mutation.

@@ -831,7 +831,7 @@ mod tests {
 
     fn plan() -> StoragePlan {
         StoragePlan {
-            operation: "rotate".into(),
+            operation: "upgrade".into(),
             project: "test".into(),
             instance: "demo".into(),
             source: BackupSource {

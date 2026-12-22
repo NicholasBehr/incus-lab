@@ -1,23 +1,26 @@
 # Recover a service
 
-**Signed per-instance pilot.** Follow the [blank-host recovery runbook](backup-host-recovery.md)
-for a lost host or revoked writer. To restore an explicitly selected bound
-repository, use `sudo backup-guests restore prod NAME ARCHIVE --service-id FULL_ID --plan`.
-Review the plan and repeat without `--plan` for interactive confirmation.
-This uses only that repository's restricted writer. Keep administrative
-credentials on the workstation. The generic picker below uses separate
-recovery credentials.
+For an enrolled service use `backup restore NAME --list` from the host or
+workstation. Run `backup restore NAME --plan` to select and inspect a point.
+Repeat without `--plan` to approve the restore. The host reads the active
+repository with its restricted writer. Matching rolling snapshots and
+archives appear together. A usable local snapshot takes precedence. If the
+snapshot is unavailable choose the matching Borg point. Inspect any identity
+mismatch before proceeding. A local-only shutdown point cannot fall back to
+a different capture. An explicit local point can be inspected with
+`backup restore NAME POINT --plan` even if the remote catalog is offline.
+Use `backup restore NAME --latest --plan` for the latest completed backup
+of the current deployment. To pin the selection, use the printed point
+name. A rolling point requires matching snapshot GUIDs, volume layout
+and image. The local set is pinned against eviction during the safety backup.
 
-For a live enrolled service, use `sudo backup-guests restore prod NAME --latest --plan`.
-This selects the latest completed capture for the current deployment. It
-prefers a complete local set with matching snapshot GUIDs, layout and exact
-image. When cloning is unavailable it plans the same point from the bound
-Borg repository. Check the selected source and timestamp again when repeating
-without `--plan`. To pin a particular point across commands, use the explicit
-local `backup-guests-*` point or the full archive and service ID. The safety
-backup cannot evict a local set while it is selected for rollback.
+To select a specific enrollment use `backup restore NAME ARCHIVE SERVICE_ID --plan`.
+Review the plan before repeating without `--plan`. Keep administrative
+credentials on the workstation. After host loss or writer revocation follow
+the [blank-host recovery runbook](backup-host-recovery.md).
 
-Restore moved from `deploy-guest recover` to `backup-guests restore`.
+## Lower-level recovery
+
 Use `deploy-guest` to import images, create services, rotate roots or remove
 live services. Restore reads the pinned service declaration using the same
 `/etc/deploy-guest.json` checkout and fetch account as deployment.
@@ -40,8 +43,7 @@ the source host carefully when the same service name occurs more than once.
 The CLI restores the original service name; it does not clone a production
 identity into `test` or run two copies of a Tailscale identity.
 
-Supply **separate recovery access** in a private terminal. The CLI does not read
-the unattended runner's append-only credentials. Configure Borg's normal
+For the unscoped picker without a service name, supply **separate recovery access** in a private terminal. This mode requires explicit credentials. Configure Borg's normal
 `BORG_REPO` (or a single-line SSH URL file in `BORG_REPO_FILE`),
 `BORG_PASSCOMMAND`, and `BORG_RSH` using your recovery key and pinned host key.
 Keep passphrases and private keys out of command arguments, shell history and
@@ -90,10 +92,8 @@ it never evaluates the current branch as a substitute.
 
 When neither image copy exists, the CLI reports the required fingerprint and Git
 revision. Recover the original artifact, or rebuild that exact source and import
-it. Reproducibility and upstream availability are not guaranteed. If the reviewed
-rebuild has a different fingerprint, explicitly select it with
-`--replacement-image FULL_FINGERPRINT`. It must still match the original repository,
-kind, revision and instance type, and the confirmation plan flags the substitution.
+it. Reproducibility and upstream availability are not guaranteed. Only the original
+fingerprint is accepted. A different build of the same revision is insufficient.
 The CLI does not silently rebuild, download arbitrary images or use a newer root.
 
 After confirmation, an existing service first receives a fresh verified backup
@@ -146,7 +146,7 @@ canonical persistence devices, a pinned deployment definition and complete recov
 metadata with structured configuration.
 Containers and VirtioFS VMs use the same storage/recovery flow. External mounts,
 unsupported devices, changed network profiles and missing ownership mappings fail
-closed and need the reviewed manual procedure below. `create` and `rotate` remain
+closed and need the reviewed manual procedure below. `create` and `upgrade` remain
 container-only; VM support here is limited to recovery of an existing declaration.
 
 ## Manual recovery

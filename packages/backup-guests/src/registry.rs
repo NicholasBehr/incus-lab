@@ -1800,42 +1800,92 @@ pub fn recover(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn restore_enrolled(
+    b: &Binding,
+    records: &[Binding],
+    cfg: &Settings,
+    args: &[String],
+    menu: bool,
+) -> Result<()> {
+    require_recoverable(b, records)?;
+    let client = b.client(cfg)?;
+    client.preflight()?;
+    let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    client.configure_recovery(&mut command);
+    if menu {
+        command.env("INCUS_RESTORE_CATALOG", &b.id);
+    }
+    command
+        .args(args)
+        .status()
+        .map_err(|e| e.to_string())?
+        .success()
+        .then_some(())
+        .ok_or("restore did not complete".into())
+}
+
 // The existing restore worker verifies the entire approved plan and fences
 // the old root. Refresh the local Incus UUID only after it returns success,
 // still under the supervising lifecycle lock.
 pub fn restore(args: &[String]) -> Result<()> {
-    if args.starts_with(&["restore".into(), "prod".into()])
-        && args.get(3).is_some_and(|s| s == "--latest")
+    let named = args.starts_with(&["restore".into(), "prod".into()])
+        && args.len() >= 3
+        && !args[2].starts_with('-');
+    let menu =
+        args.len() == 3 || args.len() == 4 && matches!(args[3].as_str(), "--list" | "--plan");
+    let point = args.get(3).map(String::as_str).unwrap_or_default();
+    if named && menu && std::env::var_os("INCUS_RESTORE_CATALOG").is_none() {
+        if let Some(cfg) = settings()? {
+            load_environment()?;
+            let records = all()?;
+            let b = &records[active(&records, &args[2])?];
+            return restore_enrolled(b, &records, &cfg, args, true);
+        }
+    }
+    if named
+        && (point == "--latest"
+            || backup_guests::local::rolling_point(point) && settings()?.is_some())
     {
-        if !matches!(&args[4..], [] | [_]) || args.get(4).is_some_and(|s| s != "--plan") {
-            return Err("expected restore prod NAME --latest [--plan]".into());
+        if args.len() > 5 || args.get(4).is_some_and(|v| v != "--plan") {
+            return Err("expected restore prod NAME POINT [--plan]".into());
         }
         let name = &args[2];
         let records = all()?;
         let binding = &records[active(&records, name)?];
-        let plan = selected_plan(Some(name))?;
-        let instance = plan.instances.first().ok_or("service missing")?;
-        let journals = JournalStore::inspect(Path::new("/var/lib/incus-backup/journals"))?;
-        let j = latest_matching_point(&journals, instance, &binding.identity(instance)?)
-            .ok_or("no completed point for this deployment")?;
-        let mut resolved = args[..3].to_vec();
-        if backup_guests::rolling::read(name, &j.recovery_point)
-            .is_ok_and(|r| r.journal == *j && r.check().is_ok())
-            && lifecycle::restore::can_clone(name, &j.recovery_point)
-        {
-            println!("Using local ZFS snapshots for {}", j.recovery_point);
-            resolved.push(j.recovery_point.clone());
+        require_recoverable(binding, &records)?;
+        let latest = if point == "--latest" {
+            let plan = selected_plan(Some(name))?;
+            let instance = plan.instances.first().ok_or("service missing")?;
+            let journals = JournalStore::inspect(Path::new("/var/lib/incus-backup/journals"))?;
+            Some(
+                latest_matching_point(&journals, instance, &binding.identity(instance)?)
+                    .ok_or("no completed point for this deployment")?
+                    .clone(),
+            )
         } else {
-            println!(
-                "Local clone unavailable. Using the matching Borg archive for {}",
-                j.recovery_point
-            );
-            resolved.extend([
-                format!("{}--prod--{name}--{}", host_name()?, j.recovery_point),
-                "--service-id".into(),
-                binding.id.clone(),
-            ]);
+            None
+        };
+        let key = latest.as_ref().map_or(point, |j| &j.recovery_point);
+        let mut resolved = args[..3].to_vec();
+        if backup_guests::rolling::read(name, key).is_ok_and(|r| {
+            latest.as_ref().is_none_or(|j| j == &r.journal)
+                && r.journal.binding.as_ref().is_some_and(|b| {
+                    b.service_id == binding.id && binding.repo.as_ref() == Some(&b.repository_id)
+                })
+                && r.check().is_ok()
+        }) && lifecycle::restore::can_clone(name, key)
+        {
+            println!("Using local ZFS snapshots for {key}");
+            resolved.push(key.to_owned());
+            resolved.extend_from_slice(&args[4..]);
+            return lifecycle::restore::run(&resolved).map_err(|e| e.to_string());
         }
+        println!("Local clone unavailable. Using the matching Borg archive for {key}");
+        resolved.extend([
+            format!("{}--prod--{name}--{key}", host_name()?),
+            "--service-id".into(),
+            binding.id.clone(),
+        ]);
         resolved.extend_from_slice(&args[4..]);
         return restore(&resolved);
     }
@@ -1854,18 +1904,8 @@ pub fn restore(args: &[String]) -> Result<()> {
             .iter()
             .find(|b| b.name == args[2] && b.id == args[5])
             .ok_or("no matching repository")?;
-        require_recoverable(b, &records)?;
-        let client = b.client(&config)?;
-        client.preflight()?;
-        let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-        command.args(&args[..4]).args(&args[6..]);
-        client.configure_recovery(&mut command);
-        return command
-            .status()
-            .map_err(|e| e.to_string())?
-            .success()
-            .then_some(())
-            .ok_or("restore did not complete".into());
+        let selected = [&args[..4], &args[6..]].concat();
+        return restore_enrolled(b, &records, &config, &selected, false);
     }
     let run = || lifecycle::restore::run(args).map_err(|e| e.to_string());
     if args.len() != 2 || args[0] != "--restore-worker" || settings()?.is_none() {

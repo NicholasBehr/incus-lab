@@ -4,6 +4,7 @@ import hashlib
 from contextlib import closing
 import io
 import json
+import upgrade_fixture
 import os
 import re
 import pty
@@ -92,6 +93,7 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
     run("git", "-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=Synthetic fixture",
         "-c", "user.email=fixture@invalid", "commit", "-m", "Synthetic service definition")
     revision = run("git", "-C", repo, "rev-parse", "HEAD").strip()
+    commits = upgrade_fixture.revisions(run, repo, guest_dir)
     changed_definition = definition.read_text().replace('size = "256MiB"', 'size = "384MiB"').replace('size = "512MiB"', 'size = "768MiB"').replace('persist-data = {\n      pool = "fast"', 'persist-data = {\n      pool = "bulk"')
     assert changed_definition != definition.read_text() and 'pool = "bulk"' in changed_definition
     (guest_dir / "deployment.nix").write_text(changed_definition)
@@ -254,9 +256,12 @@ sys.exit(result.returncode)
             incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/sqlite3", f"/{role}/records.sqlite", "CREATE TABLE records(value TEXT); INSERT INTO records VALUES ('before');")
         incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/touch", "/root/root-only", "/persist/retained", "/persist-data/retained")
         print("PASS: locked creation initializes both markers and validates application health", flush=True)
+        def mutate(*args):
+            return locked("incus", "--force-local", "--project", project, *args)
+        next_image, later = upgrade_fixture.images(mutate, incus, work, metadata, rootfs, "deploy-fixture", commits)
         # Wrong declared project is refused before shutdown/snapshot.
         locked("incus", "--force-local", "--project", project, "config", "set", "deploy-fixture", "user.service.project=default")
-        run(executable, "rotate", project, "deploy-fixture", fingerprint, good=False)
+        run(executable, "upgrade", project, "deploy-fixture", next_image, good=False)
         current = json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))
         assert current["status"] == "Running"
         assert json.loads(incus("query", f"/1.0/storage-pools/fast/volumes/custom/deploy-fixture-persist/snapshots?project={project}")) == []
@@ -265,11 +270,11 @@ sys.exit(result.returncode)
         other_backups = set(Path("/var/lib/incus-backup/journals").glob("prod-hostlab-*/state.json"))
         if project == "prod":
             (work / "fail-backup").touch()
-            run(executable, "rotate", project, "deploy-fixture", fingerprint, good=False)
+            run(executable, "upgrade", project, "deploy-fixture", next_image, good=False)
             (work / "fail-backup").unlink()
             assert not journal.exists()
             assert json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))["status"] == "Running"
-        run(executable, "rotate", project, "deploy-fixture", fingerprint)
+        run(executable, "upgrade", project, "deploy-fixture", next_image)
         incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/test", "-f", "/persist/retained")
         run("incus", "--force-local", "--project", project, "exec", "deploy-fixture", "--", "/run/current-system/sw/bin/test", "-e", "/root/root-only", good=False)
         current = json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))
@@ -279,8 +284,8 @@ sys.exit(result.returncode)
         assert recovery["source"]["image"] == fingerprint and set(recovery["volumes"]) == {"persist", "persist-data"}
         secondary_snapshot = json.loads(incus("query", f"/1.0/storage-pools/fast/volumes/custom/deploy-fixture-persist-data/snapshots/{point}?project={project}"))
         assert snapshot["description"] == secondary_snapshot["description"]
-        assert current["config"]["user.service.revision"] == revision
-        assert current["config"]["volatile.base_image"] == fingerprint
+        assert current["config"]["user.service.revision"] == commits[0]
+        assert current["config"]["volatile.base_image"] == next_image
         assert not journal.exists()
         if project == "prod":
             backup_point = current["config"]["user.service.backup-point"]
@@ -290,7 +295,7 @@ sys.exit(result.returncode)
             assert {s["volume"] for s in record["snapshots"]} == {"deploy-fixture-persist", "deploy-fixture-persist-data"}
             assert other_backups == set(Path("/var/lib/incus-backup/journals").glob("prod-hostlab-*/state.json"))
             (work / "skip-backup").touch()
-            run(executable, "rotate", project, "deploy-fixture", fingerprint, good=False)
+            run(executable, "upgrade", project, "deploy-fixture", later, good=False)
             (work / "skip-backup").unlink()
             assert not journal.exists()
             assert json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))["status"] == "Running"
@@ -318,12 +323,12 @@ sys.exit(result.returncode)
         target_image = json.loads(incus("query", f"/1.0/images/aliases/{target_alias}?project={project}"))["target"]
         assert target_image != fingerprint
         assert json.loads(incus("query", f"/1.0/images/{fingerprint}?project={project}"))["aliases"] == []
-        run(executable, "rotate", project, "deploy-fixture", target_image, good=False)
+        run(executable, "upgrade", project, "deploy-fixture", target_image, good=False)
         assert not journal.exists()
-        terminal("rotate", target_image, "no", good=False)
+        terminal("upgrade", target_image, "no", good=False)
         assert not journal.exists()
         (work / "corrupt-copy").touch()
-        failure = terminal("rotate", target_image, "yes", good=False)
+        failure = terminal("upgrade", target_image, "yes", good=False)
         (work / "corrupt-copy").unlink()
         assert "differ from the quiesced source" in failure, failure
         failed = json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))
@@ -339,7 +344,7 @@ sys.exit(result.returncode)
         transient_cleanup()
         locked("incus", "--force-local", "--project", project, "start", "deploy-fixture")
         print("PASS: corrupted copy is refused before cutover; original attachment and durable failure marker retained", flush=True)
-        terminal("rotate", target_image, "yes")
+        terminal("upgrade", target_image, "yes")
         transient_cleanup()
         current = json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))
         storage_point = current["config"]["user.service.recovery-point"]
@@ -361,8 +366,8 @@ sys.exit(result.returncode)
         locked("incus", "--force-local", "--project", project, "stop", "deploy-fixture", "--timeout", "120")
         terminal("restore", storage_point, "yes")
         current = json.loads(incus("query", f"/1.0/instances/deploy-fixture?project={project}"))
-        assert current["config"]["volatile.base_image"] == fingerprint
-        assert current["config"]["user.service.revision"] == revision
+        assert current["config"]["volatile.base_image"] == next_image
+        assert current["config"]["user.service.revision"] == commits[0]
         assert current["expanded_devices"]["persist-data"]["pool"] == "fast"
         for role in ("persist", "persist-data"):
             assert incus("exec", "deploy-fixture", "--", "/run/current-system/sw/bin/sqlite3", f"/{role}/records.sqlite", "PRAGMA integrity_check; SELECT value FROM records;").strip() == "ok\nbefore"
@@ -430,7 +435,7 @@ sys.exit(result.returncode)
             final = max(records, key=lambda record: int(record["recovery_point"].split("-")[2]))
             assert final["phase"] == "cleaned" and final["original_status"] == "Stopped", final
         print("PASS: removal refuses non-TTY and held snapshots; final stopped backup verifies before deleting guest, both volumes and retained ZFS history", flush=True)
-        for image in (fingerprint, target_image):
+        for image in (fingerprint, next_image, later, target_image):
             locked("incus", "--force-local", "--project", project, "image", "delete", image)
         assert not json.loads(incus("list", "deploy-fixture", "--format", "json"))
         for pool in ("fast", "bulk"):

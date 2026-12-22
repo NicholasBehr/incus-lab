@@ -23,15 +23,16 @@ credentials onto the host to run it.
 
 | Task | Command |
 | --- | --- |
-| Create, change or retire a service | `deploy create`, `upgrade`, `rotate` or `remove` |
+| Create, change or retire a service | `deploy create`, `upgrade` or `remove` |
 | Connect backups to a running deployment | `backup enroll` |
 | Enroll application credentials | `deploy setup` |
 | Check current and available releases or application readiness | `deploy status` or `deploy health` |
 | Review local protection, check policy deadlines, check remote pairs | `backup status`, `backup health`, `backup doctor` respectively |
 | List captures on the host or independently compare escrow and provider history | `backup history` or workstation `backup inventory` |
 | Check retained snapshot contents or read repository data | `backup verify NAME --compare` or `backup verify NAME` |
-| Change the instance root or replace a repository writer | `deploy rotate` or `backup rotate-writer` |
-| Revert to a local paired snapshot, recover a Borg archive, rebuild a lost host | `deploy rollback`, `backup restore`, `backup recover-host` respectively |
+| Replace a repository writer | `backup rotate-writer` |
+| Restore one root and its data from ZFS or Borg | `backup restore NAME` |
+| Rebuild a lost host | `backup recover-host` |
 | Stop a backup job or abandon an unused service reservation | `backup cancel JOB` or `deploy cancel-reservation NAME` |
 
 Each command owns its own job list and follow operation. `backup deploy`,

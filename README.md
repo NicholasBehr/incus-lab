@@ -21,8 +21,8 @@ Agents use credentials restricted to `test`.
 | CLI | Runs on | Responsibility |
 | --- | --- | --- |
 | [`backup`](docs/backup-console.md) | Host or workstation | Run host jobs from either terminal. Start enrollment, review, rotation, compaction and recovery on the workstation. |
-| [`deploy`](docs/deploy-console.md) | Host or workstation | Inspect releases, provision services, configure credentials, rotate roots, roll back and retire instances. |
-| `deploy-guest` | Host | Import build images and create, rotate or retire live services. |
+| [`deploy`](docs/deploy-console.md) | Host or workstation | Inspect releases, provision services, configure credentials, upgrade and retire instances. |
+| `deploy-guest` | Host | Import build images and create, upgrade or retire live services. |
 | `backup-guests` | Host | Capture, inspect, verify and expire recovery points. Restore a service from local ZFS or Borg. Coordinate lifecycle locks and interrupted operations. |
 | `backup-admin` | Workstation | Authorize restricted writers, escrow recovery material and review signed inventories. |
 | `enroll-service` | Host or guest | Enroll and check the credentials declared for that machine. |
@@ -47,7 +47,7 @@ retire a service while preserving its off-host recovery points. Use
 | `import PROJECT RUN_ID [SERVICE]` | Verify one main build and print its latest alias or historical fingerprint. |
 | `create PROJECT NAME IMAGE` | Provision an instance and its declared persistence, initialize volume markers, and check health. |
 | `remove PROJECT NAME` | Show owned local resources and ask yes/no; production removal gracefully stops the guest, verifies a final off-host backup and its exact build image, then removes the guest, owned volumes and identified local history. `--yes-data-loss` explicitly approves noninteractive deletion. |
-| `rotate PROJECT NAME IMAGE` | Replace the root; display resource/storage changes and capacity, and ask yes/no when changes apply. `--yes-resources` explicitly approves noninteractive changes. |
+| `upgrade PROJECT NAME IMAGE` | Upgrade to a newer verified release; display resource/storage changes and capacity, and ask yes/no when changes apply. `--yes-resources` explicitly approves noninteractive changes. |
 
 `PROJECT` is `prod` or `test`; `IMAGE` is a local alias or full fingerprint.
 
@@ -87,13 +87,14 @@ Manage recovery points, verify backups and restore services. Capture and
 repository maintenance target production. Only `restore` takes an explicit
 `PROJECT`. Use `prod` for local ZFS or Borg recovery and `test` for local
 recovery of disposable guests. `POINT` is a local snapshot or Borg archive name.
-Borg restore requires operator-supplied recovery credentials. The unattended
-runner's append-only credentials are never loaded for restore.
+For an enrolled service, `backup restore NAME` reads its bound repository with
+the restricted writer. The unscoped Borg picker requires separate operator
+credentials. See [paired recovery](docs/restore.md).
 
 | Command | Purpose |
 | --- | --- |
 | `run [NAME]` | Preview discovered services, volumes, pool capacity, contract violations and pending captures; ask yes/no, then back up all production services or one named service. `--plan` inspects without running; `--yes` approves unattended execution. |
-| `restore PROJECT [NAME [POINT]]` | Select local ZFS or Borg recovery, including reconstruction after deletion; inspect changes and confirm yes/no. `--list` prints the combined overview; `--plan` inspects a specific point; `--yes-data-loss` explicitly approves noninteractive recovery. `--replacement-image FINGERPRINT` supports a compatible image for Borg recovery. |
+| `restore PROJECT [NAME [POINT]]` | Select local ZFS or Borg recovery, including reconstruction after deletion; inspect changes and confirm yes/no. `--list` prints the combined overview; `--plan` inspects a specific point; `--yes-data-loss` explicitly approves noninteractive recovery. Only the original root fingerprint is accepted. |
 | `history [NAME]` | List historical Borg recovery points, including removed services and source hosts, and check manifests and image references. `--verify` checks actual archived data and referenced images; `--json` provides structured output. Plain listing does not claim data verification. |
 | `prune [NAME]` | Preview Borg retention and matching managed local snapshot cleanup, then ask yes/no. `--plan` inspects without deletion; `--yes` approves unattended maintenance. Selection is this host's history, including removed services. |
 | `remove NAME` | Preview and confirm removal of this host's service history and images no remaining recovery point references. `--yes-data-loss` approves noninteractive deletion. Later compaction reclaims storage; guest data and future backups remain enabled. |

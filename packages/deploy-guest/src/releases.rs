@@ -1,16 +1,6 @@
 use super::*;
 
-pub(super) fn version(s: &str) -> Result<[u64; 3]> {
-    let mut parts = s.split('.');
-    let mut result = [0; 3];
-    for value in &mut result {
-        let field = parts.next().ok_or("missing release version component")?;
-        *value = field.parse()?;
-        require(field == value.to_string(), "noncanonical release version")?;
-    }
-    require(parts.next().is_none(), "expected MAJOR.MINOR.PATCH")?;
-    Ok(result)
-}
+use backup_guests::lifecycle::upgrade::version;
 
 pub(super) fn release<'a>(artifact: &'a str, revision: &str) -> Result<(&'a str, &'a str)> {
     require(hex(revision, &[40, 64]), "invalid release revision")?;

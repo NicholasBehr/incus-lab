@@ -20,10 +20,8 @@ class Deployment(unittest.TestCase):
         for line in (
             "upgrade --all --plan",
             "cancel-reservation paperless --plan",
-            "rotate a a-latest --detach",
+            "upgrade a 1.10.0 --detach",
             "setup a tailscale",
-            "rollback a pre-upgrade-123 --plan",
-            "rollback a --list",
             "import 42 foo",
             "remove a --plan",
             "follow " + "0" * 16,
@@ -38,6 +36,10 @@ class Deployment(unittest.TestCase):
             "revoke paperless",
             "upgrade --all --plan --detach",
             "upgrade",
+            "rollback a --list",
+            "rotate a a-latest",
+            "upgrade --all 1.0.0",
+            "upgrade a 1.02.0",
             "rotate a --yes-resources",
             "rotate a ../../b",
             "health a;id",
@@ -86,10 +88,30 @@ class Deployment(unittest.TestCase):
         with self.assertRaises(protocol.Refused):
             d.version("1.01.0")
 
+    def test_partial_inventory_never_offers_an_upgrade(self):
+        row = {"name": "app", "version": "1.0.1", "phase": "blocked", "instance": "Running"}
+        self.assertEqual(d.releases([{"properties": None}], "lab/app"), [])
+        with (
+            patch.object(d, "read", return_value={"services": [row]}),
+            patch.object(
+                d,
+                "live",
+                return_value={"app": {"config": None, "status": "Running", "ephemeral": False}},
+            ),
+        ):
+            (result,) = d.inventory(["app"], [])
+            self.assertIsNone(result["upgrade"])
+            self.assertEqual(d.next_action(result), "inspect")
+            with self.assertRaises(protocol.Refused):
+                d.destination("app")
+
     def test_batch_stops_and_binds_plan(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            plan = [[s, "a" * 64, "b" * 64] for s in ("first", "second", "third")]
+            plan = [
+                dict(service=s, token="a" * 64, route={"steps": []})
+                for s in ("first", "second", "third")
+            ]
             (root / "review").write_text(json.dumps(plan))
             with patch.object(
                 subprocess,
@@ -98,8 +120,8 @@ class Deployment(unittest.TestCase):
             ) as run:
                 self.assertEqual(d.batch(root, ["upgrade", "--all"]), 3)
                 self.assertEqual(run.call_count, 2)
-                self.assertEqual(run.call_args.kwargs["env"]["DEPLOY_REVIEWED_PLAN"], "b" * 64)
-                self.assertIn("a" * 64, run.call_args.args[0])
+                self.assertEqual(json.loads(run.call_args.kwargs["input"]), plan[1])
+                self.assertEqual(run.call_args.args[0], [d.DEPLOY, "--apply-upgrade"])
 
     def test_immich_private_packet(self):
         import base64

@@ -208,6 +208,13 @@ pub fn validate_manifest(manifest: &Manifest, archive: &str) -> Result<(), Strin
     Ok(())
 }
 
+/// All metadata in a selection must come from the same Borg transaction.
+pub(crate) struct RecoveryCatalog {
+    pub repository: String,
+    pub archives: BTreeMap<String, String>,
+    pub points: Vec<RecoveryPoint>,
+}
+
 impl BorgClient {
     fn target(&self, archive: &str) -> Result<String, String> {
         if !safe_name(archive) {
@@ -216,11 +223,17 @@ impl BorgClient {
         Ok(format!("{}::{archive}", self.repository))
     }
     pub fn recovery_catalog(&self) -> Result<Vec<RecoveryPoint>, String> {
-        self.recovery_points(None)
+        Ok(self.recovery_points(None)?.points)
     }
 
-    pub(crate) fn recovery_points(&self, only: Option<&str>) -> Result<Vec<RecoveryPoint>, String> {
-        self.with_reader(false, |reader| reader.catalog(only, false))
+    pub(crate) fn recovery_points(&self, only: Option<&str>) -> Result<RecoveryCatalog, String> {
+        self.with_reader(false, |reader| {
+            Ok(RecoveryCatalog {
+                points: reader.catalog(only, false)?,
+                repository: reader.id.clone(),
+                archives: std::mem::take(&mut reader.archives),
+            })
+        })
     }
 
     pub fn retained_image(&self, value: &str) -> Result<ImageRecord, String> {

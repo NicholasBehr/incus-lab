@@ -98,8 +98,9 @@ GitHub API responses; it does not use real GitHub credentials. It verifies
 main-only import, digest/checksums, temporary-file cleanup, locked provisioning,
 wrong-project rejection before shutdown, root replacement, retained data and
 paired recovery snapshot metadata. It checks the service latest alias stored in
-Incus, uses that alias for create and rotate, and rejects unknown or remote-qualified
-aliases before provisioning. Set `SERVICE_DEPLOY_TEST_PROJECT=prod` **only
+Incus, uses that alias for creation, and rejects unknown or remote-qualified
+aliases before provisioning. The scripts share `upgrade_fixture.py` to import
+distinct pinned releases for forward upgrades. Set `SERVICE_DEPLOY_TEST_PROJECT=prod` **only
 inside that marked disposable nested host** to additionally exercise real encrypted
 Borg upload/data verification, targeted backup isolation, failed-backup refusal and
 stale-success refusal. This mode installs a temporary template using the existing

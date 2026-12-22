@@ -74,34 +74,47 @@ Incus test tokens remain operator actions. Follow the
   with `deploy resume NAME`. Check `deploy health NAME` for the release's
   application checks. Service-specific external checks still apply.
 
-## Upgrades and explicit rotation
+## Upgrade a service
 
 ```sh
 deploy upgrade paperless --plan
-deploy rotate paperless paperless-latest --plan
+deploy upgrade paperless 2.1.0 --plan
 deploy upgrade --all --detach
 deploy jobs
 deploy follow JOB
 ```
 
-Upgrade selects a newer semantic version of the same service kind. Rotate
-takes an explicit image and can rebuild the current release. Check release
-compatibility before choosing an older image. For a paired data rollback
-use the recovery procedure below. Plans show the current and target roots,
-resource and storage changes and any backup policy change. Applying a plan
-asks again before scheduling any downtime.
+Omit the version for the newest verified release of the same service kind.
+An explicit version must be newer than the installed release. Check available
+versions with `deploy images KIND`. Each image must agree with the VERSION
+file at its pinned Git revision.
 
-The host runs the approved batch sequentially in systemd. The worker checks
-the plan digest before the fresh safety backup. The existing lifecycle
-supervisor validates the recovery point and checks the plan again under lock.
-A changed plan, failed check or incomplete guest setup stops the batch.
-Inspect the affected service before submitting a new plan. Closing the
-terminal stops following a job. Each CLI lists and follows only its own jobs for the current boot. Deployment jobs cannot be cancelled mid-rotation.
+When a migration needs a specific intermediate release, add e.g.
+`upgrade_via = [ "1.9.0" "2.0.0" ];` to the target deployment.nix.
+List required stops in increasing order below the target. The planner also
+reads their prerequisites and skips versions already reached. Carry forward
+any requirements that still apply to later targets. Import missing releases
+before retrying. The planner does not infer migrations from version numbers.
 
-## Rollback, retirement and recovery
+Review the route and resource changes. Repeat without `--plan` and confirm.
+The host stores the reviewed plan in the private systemd job directory.
+Rust checks the instance UUID, current root and remaining releases before
+each step. The first step must match the reviewed storage plan. Later steps
+must start with the resources and volume layout of the preceding release.
+Each step takes a fresh verified safety backup, applies the pinned root,
+checks health and completes protection before continuing. Services run
+sequentially. A failed step stops the batch. Inspect `deploy status NAME`
+and reconcile any failed lifecycle operation before planning again from
+the installed version. Closing the terminal stops following the systemd
+job. Each console shows its own jobs for the current boot.
 
-Use `deploy rollback NAME --list` to inspect local recovery pairs.
-Run `deploy rollback NAME POINT --plan` and then repeat without the flag.
+## Restore, retire or recover
+
+Use `backup restore NAME --list` to see recovery points. Run
+`backup restore NAME --plan` to preview a selection or `backup restore NAME`
+to select and confirm it. An older release always comes with its matching
+persistence. Local snapshots taken at shutdown can contain later writes
+than the off-host safety backup. They remain separate choices.
 The host requires explicit data-loss approval and retains newer writes on
 separate volumes. Check the guest and run `deploy resume NAME` after recovery.
 Use [paired recovery](deployment.md#paired-recovery) for retention details.

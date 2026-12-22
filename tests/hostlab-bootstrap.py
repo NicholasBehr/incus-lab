@@ -217,7 +217,18 @@ def build_image(typ, version):
                 props.get("fixture")==version and props.get("user.service.kind")==typ
                 and props.get("user.service.repository")=="lab/fixture"):
             return image["fingerprint"]
-    rev=run("runuser","-u","nobody","--","git","-C",root/"checkout","rev-parse","HEAD")
+    n = {"one":1,"two":2,"three":3}[version]
+    checkout = root/"checkout"
+    folder = checkout/"guests"/typ
+    (folder/"VERSION").write_text(f"1.0.{n}\n")
+    (folder/"VERSION").chmod(0o644)
+    if n==3:
+        spec=folder/"deployment.nix"
+        spec.write_text(spec.read_text().replace("schema = 2;", 'schema = 2; upgrade_via = [ "1.0.2" ];'))
+    git=["runuser","-u","nobody","--","git","-C",checkout]
+    run(*git,"add",".")
+    run(*git,"-c","user.name=Lab","-c","user.email=lab@example.invalid","commit","-qm",f"{typ} {version}")
+    rev=run(*git,"rev-parse","HEAD")
     source = root / ("source-" + typ)
     if not source.exists():
         incus("image","export","hostlab-container" if typ=="container" else "hostlab-vm",source)
@@ -230,6 +241,7 @@ def build_image(typ, version):
     archive=root/(alias+".tar")
     run("tar","-cf",archive,"-C",metadata,"metadata.yaml","templates")
     incus("image","import",archive,str(source)+".root","--alias",alias,
+          f"user.service.version=1.0.{n}", f"user.service.artifact-{n}=verified",
           "user.service.kind="+typ,"user.service.repository=lab/fixture","user.service.revision="+rev)
     images=json.loads(incus("image","list","--format=json"))
     image,=[entry for entry in images if any(a["name"]==alias for a in entry["aliases"])]
@@ -292,7 +304,7 @@ ln -sf /usr/local/bin/guest-state /run/current-system/sw/bin/guest-state
 def rotate(typ):
     name="hostlab-restore-"+typ
     fp=build_image(typ,"two")
-    rotation=subprocess.run([deploy,"rotate","prod",name,fp,"--yes-resources"],capture_output=True,text=True)
+    rotation=subprocess.run([deploy,"upgrade","prod",name,fp,"--yes-resources"],capture_output=True,text=True)
     assert rotation.returncode==0 or (rotation.returncode==3 and "Guest setup unconfirmed" in rotation.stdout),rotation.stderr[-1000:]
     assert incus("config","get",name,"volatile.base_image")==fp
     assert json.loads(run(deploy,"status","prod",name,"--json"))["services"][0]["phase"]=="protected"

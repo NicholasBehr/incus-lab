@@ -458,12 +458,12 @@ impl std::fmt::Display for PendingSetup {
 }
 impl std::error::Error for PendingSetup {}
 
-fn finish(name: &str, rotated: bool) -> Result<()> {
+fn finish(name: &str, upgraded: bool) -> Result<()> {
     println!(
         "Requesting a verified recovery point for {name}. A running service will briefly stop."
     );
     let mut command = cmd("backup-guests");
-    if rotated {
+    if upgraded {
         command.args(["post-rotation-capture", name]);
     } else {
         command.args(["run", name, "--yes", "--wait"]);
@@ -495,7 +495,11 @@ fn finish(name: &str, rotated: bool) -> Result<()> {
     println!("Recovery point verified for {name}.");
     Ok(())
 }
-fn run(mut args: Vec<String>) -> Result<()> {
+fn run(args: Vec<String>) -> Result<()> {
+    run_with_review(args, None)
+}
+
+fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> {
     require(
         unsafe { libc::geteuid() } == 0,
         "run deploy-guest as root on the Incus host",
@@ -516,6 +520,27 @@ fn run(mut args: Vec<String>) -> Result<()> {
             println!("Application health checks passed for {service}");
             return Ok(());
         }
+    }
+    if let [action, project, service, target] = args.as_slice() {
+        if action == "upgrade-path" && project == "prod" {
+            let (review, summary) = upgrade::Review::new(&config()?, service, target)?;
+            println!("{}", json!({"review":review,"summary":summary}));
+            return Ok(());
+        }
+    }
+    if args == ["--apply-upgrade"] {
+        let review: upgrade::Review = serde_json::from_reader(std::io::stdin().lock())?;
+        return review.execute(&config()?, |step, token| {
+            run_with_review(
+                vec![
+                    "upgrade".into(),
+                    "prod".into(),
+                    review.service.clone(),
+                    step.image.clone(),
+                ],
+                Some(token),
+            )
+        });
     }
     if args == ["sync", "prod"] {
         return releases::sync(&config()?);
@@ -586,7 +611,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
     let preview = !locked
         && args
             .first()
-            .is_some_and(|a| matches!(a.as_str(), "create" | "rotate" | "remove"))
+            .is_some_and(|a| matches!(a.as_str(), "create" | "upgrade" | "remove"))
         && args.last().is_some_and(|a| a == "--plan");
     if preview {
         args.pop();
@@ -599,7 +624,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         require(
             !locked
                 && args.first().is_some_and(|action| {
-                    (action == "rotate" && option == "--yes-resources")
+                    (action == "upgrade" && option == "--yes-resources")
                         || (action == "remove" && option == "--yes-data-loss")
                 }),
             "invalid confirmation option",
@@ -618,7 +643,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
             "import" => args.len() == 3 || (args.len() == 4 && name(&args[3])),
             "resume" => !locked && project == "prod" && args.len() == 3,
             "remove" => args.len() == 3,
-            "create" | "rotate" => args.len() == 4,
+            "create" | "upgrade" => args.len() == 4,
             _ => false,
         },
         "invalid command arguments",
@@ -631,7 +656,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
     } else {
         require(name(&args[2]), "invalid instance name")?;
     }
-    if !locked && matches!(action.as_str(), "create" | "rotate") {
+    if !locked && matches!(action.as_str(), "create" | "upgrade") {
         args[3] = resolve_image(project, &args[3])?;
     }
     let action = &args[0];
@@ -641,9 +666,9 @@ fn run(mut args: Vec<String>) -> Result<()> {
         let scoped =
             project == "prod" && Path::new("/etc/backup-guests-instances.json").try_exists()?;
         let name = &args[2];
-        if preview && action == "rotate" {
-            let token = review_root_change(&config, project, name, action, &args[3])?;
-            println!("Reviewed plan {token}");
+        if preview && action == "upgrade" {
+            let (_, summary) = review_root_change(&config, project, name, &args[3], None)?;
+            print!("{summary}");
             return Ok(());
         }
         if preview && action == "remove" {
@@ -713,7 +738,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         }
         let mut lock = cmd("backup-guests");
         lock.arg("with-lock");
-        if matches!(action.as_str(), "import" | "create" | "rotate") {
+        if matches!(action.as_str(), "import" | "create" | "upgrade") {
             lock.arg("--wait");
         }
         if action == "create" && scoped {
@@ -739,14 +764,18 @@ fn run(mut args: Vec<String>) -> Result<()> {
                 lock.args(["--backup-stopped", &args[2]]);
             }
         }
-        if action == "rotate" {
+        if action == "upgrade" {
             let (source, token) = prepare_root_change(
                 &config,
                 project,
                 &args[2],
                 action,
                 &args[3],
-                yes_option.is_some(),
+                match reviewed {
+                    Some(token) => Consent::Reviewed(token),
+                    None if yes_option.is_some() => Consent::Explicit,
+                    None => Consent::Prompt,
+                },
                 &mut lock,
             )?;
             expected = source;
@@ -765,8 +794,8 @@ fn run(mut args: Vec<String>) -> Result<()> {
                 .arg(serde_json::to_string(&prepared)?);
         }
         execute(lock.args(&args))?;
-        if scoped && matches!(action.as_str(), "create" | "rotate") {
-            return finish(name, action == "rotate");
+        if scoped && matches!(action.as_str(), "create" | "upgrade") {
+            return finish(name, action == "upgrade");
         }
         return Ok(());
     }
@@ -781,7 +810,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
             approval.as_deref(),
             backup_source.as_ref(),
         ),
-        "rotate" => apply_operation(
+        "upgrade" => apply_operation(
             &config,
             project,
             &args[2],
@@ -804,7 +833,7 @@ const HELP: &str = "deploy-guest manages live Incus services and root images.
   cancel prod NAME [--plan]
   resume prod NAME [--json]
   health prod NAME
-  rotate PROJECT NAME IMAGE [--plan | --yes-resources]
+  upgrade PROJECT NAME IMAGE [--plan | --yes-resources]
   remove PROJECT NAME [--plan | --yes-data-loss]
 
 Remove retires the service and preserves off-host history.
@@ -897,8 +926,8 @@ fn main() {
             Err("recovery moved to backup-guests restore PROJECT [NAME [POINT]]".into())
         }
         Some(
-            "health" | "sync" | "import" | "create" | "rotate" | "remove" | "resume" | "status"
-            | "cancel" | "--locked",
+            "--apply-upgrade" | "health" | "sync" | "import" | "create" | "upgrade"
+            | "upgrade-path" | "remove" | "resume" | "status" | "cancel" | "--locked",
         ) => run(args),
         _ => Err(HELP.into()),
     };
@@ -934,7 +963,7 @@ mod tests {
             stamp().unwrap()
         )));
         fs::create_dir(&work.0).unwrap();
-        for action in ["rotate", "restore"] {
+        for action in ["upgrade", "restore"] {
             for answer in ["", "n", "no", "sure", "Y", "yes"] {
                 let marker = work.0.join("approved");
                 let (mut master, mut slave) = (-1, -1);

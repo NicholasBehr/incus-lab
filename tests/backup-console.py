@@ -9,7 +9,6 @@ from unittest.mock import patch
 sys.path.insert(0, sys.argv.pop(1))
 import authorization
 import console
-import gateway
 from protocol import Refused, encode, public
 
 
@@ -32,6 +31,8 @@ class ConsoleTest(unittest.TestCase):
         for line in ("run", "run a --detach", "verify a --compare", "history --json",
                      "maintenance audit " + "a"*32, "deploy create app " + "1"*64,
                      "deploy resume app", "jobs", "follow " + "c"*16, "cancel " + "a"*16,
+                     "restore a", "restore a --list", "restore a --latest --plan",
+                     "restore a pre-upgrade-123 --plan",
                      "restore a host--prod--a--backup-guests-123-45 " + "a"*32 + " --plan"):
             command = console.command(self.cfg, line.split())
             self.assertIn("-a",command)
@@ -40,6 +41,7 @@ class ConsoleTest(unittest.TestCase):
                      "run a b", "run a --plan --detach", "run --wait", "verify --yes",
                      "deploy resume a b", "deploy create app ../../etc", "follow ../unit",
                      "maintenance audit app", "prune --yes", "status --json --details",
+                     "restore a --yes-data-loss", "restore a --replacement-image",
                      "restore b host--prod--a--backup-guests-123-45 " + "a"*32,
                      "recover-host bad id repo", "history --latest --verify"):
             with self.assertRaises(Refused, msg=line):
