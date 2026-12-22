@@ -138,8 +138,8 @@ def audit(service, action):
     print("Signed",action,"released",service)
 
 
-def restore(service):
-    t = client("recover-host")
+def restore(service,t=None,primary="old",secondary="kept"):
+    t = t or client("recover-host")
     catalog = t.read(b"Select rows")
     row = re.search(r"^\s*(\d+)\s+"+service+r"\s+",catalog,re.M)[1]
     t.answer(row)
@@ -152,8 +152,8 @@ def restore(service):
     sudo(t)
     yes(t)
     t.finish(900)
-    assert incus("exec",service,"--","cat","/persist/marker") == "old"
-    assert incus("exec",service,"--","cat","/persist-data/marker") == "kept"
+    assert incus("exec",service,"--","cat","/persist/marker") == primary
+    assert incus("exec",service,"--","cat","/persist-data/marker") == secondary
     if service.endswith("virtual-machine"):
         for mount in ("/persist","/persist-data"):
             assert incus("exec",service,"--","findmnt","-n","-o","FSTYPE","--mountpoint",mount)=="virtiofs"
@@ -174,7 +174,10 @@ def deploy():
     yes(t,b"and escrow its recovery material")
     yes(t,b"Apply this restricted writer change")
     t.read(b"Escrow readback and recovery verified.",240)
-    fixture["finish_create"](service,t)
+    def defer(t):
+        t.read(b"Open credential setup")
+        t.answer("n")
+    fixture["finish_create"](service,t,defer)
     run("backup-guests","doctor",service)
     print("New deployment received an independent repository")
 
@@ -224,7 +227,9 @@ def drift():
     print("Intervening snapshot blocked removal. Guest and capture preserved.")
 
 
-if sys.argv[1:]==["cancel"]:
+if __name__!="__main__":
+    pass
+elif sys.argv[1:]==["cancel"]:
     cancellation()
 elif sys.argv[1:]==["drift"]:
     drift()

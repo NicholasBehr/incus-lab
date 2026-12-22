@@ -500,6 +500,23 @@ fn run(mut args: Vec<String>) -> Result<()> {
         unsafe { libc::geteuid() } == 0,
         "run deploy-guest as root on the Incus host",
     )?;
+    if let [action, project, service] = args.as_slice() {
+        if action == "health" && project == "prod" && name(service) {
+            let current = query(project, &format!("instances/{service}"))?;
+            let source = BackupSource::read(&current)?;
+            let (spec, kind, revision) = image_spec(&config()?, project, &source.image)?;
+            require(
+                current["config"]["user.service.kind"] == kind
+                    && current["config"]["user.service.revision"] == revision
+                    && current["status"] == "Running",
+                "live service differs from the pinned release",
+            )?;
+            instance(project, service, &spec)?;
+            healthy(project, service, &spec)?;
+            println!("Application health checks passed for {service}");
+            return Ok(());
+        }
+    }
     if args == ["sync", "prod"] {
         return releases::sync(&config()?);
     }
@@ -567,7 +584,9 @@ fn run(mut args: Vec<String>) -> Result<()> {
         );
     }
     let preview = !locked
-        && args.first().is_some_and(|a| a == "create")
+        && args
+            .first()
+            .is_some_and(|a| matches!(a.as_str(), "create" | "rotate" | "remove"))
         && args.last().is_some_and(|a| a == "--plan");
     if preview {
         args.pop();
@@ -622,6 +641,15 @@ fn run(mut args: Vec<String>) -> Result<()> {
         let scoped =
             project == "prod" && Path::new("/etc/backup-guests-instances.json").try_exists()?;
         let name = &args[2];
+        if preview && action == "rotate" {
+            let token = review_root_change(&config, project, name, action, &args[3])?;
+            println!("Reviewed plan {token}");
+            return Ok(());
+        }
+        if preview && action == "remove" {
+            print!("{}", remove::plan(&config, project, name)?.summary());
+            return Ok(());
+        }
         if action == "resume" {
             require(scoped, "resume requires per-instance backups")?;
             let state = json_output(cmd("backup-guests").args(["deployment-status", name]))?;
@@ -775,8 +803,9 @@ const HELP: &str = "deploy-guest manages live Incus services and root images.
   status prod [NAME] [--json | --details]
   cancel prod NAME [--plan]
   resume prod NAME [--json]
-  rotate PROJECT NAME IMAGE [--yes-resources]
-  remove PROJECT NAME [--yes-data-loss]
+  health prod NAME
+  rotate PROJECT NAME IMAGE [--plan | --yes-resources]
+  remove PROJECT NAME [--plan | --yes-data-loss]
 
 Remove retires the service and preserves off-host history.
 Use backup-guests restore PROJECT [NAME [POINT]] to recover a service.";
@@ -868,8 +897,8 @@ fn main() {
             Err("recovery moved to backup-guests restore PROJECT [NAME [POINT]]".into())
         }
         Some(
-            "sync" | "import" | "create" | "rotate" | "remove" | "resume" | "status" | "cancel"
-            | "--locked",
+            "health" | "sync" | "import" | "create" | "rotate" | "remove" | "resume" | "status"
+            | "cancel" | "--locked",
         ) => run(args),
         _ => Err(HELP.into()),
     };

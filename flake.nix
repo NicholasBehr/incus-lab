@@ -83,6 +83,13 @@
             mainProgram = "backup";
           };
         });
+      deployConsole =
+        target:
+        (workstation target).overrideAttrs (old: {
+          meta = old.meta // {
+            mainProgram = "deploy";
+          };
+        });
       backupPackage = pkgs.callPackage ./packages/backup-guests/package.nix { };
       serviceDeployPackage = pkgs.callPackage ./packages/deploy-guest/package.nix { };
       guestStatePackage = pkgs.callPackage ./packages/guest-state/package.nix { };
@@ -229,11 +236,14 @@
       ) self.checks.${system};
 
       formatter.${system} = pkgs.nixfmt;
+      packages.aarch64-linux.deploy = deployConsole "aarch64-linux";
       packages.aarch64-linux.backup = backupConsole "aarch64-linux";
+      packages.aarch64-darwin.deploy = deployConsole "aarch64-darwin";
       packages.aarch64-darwin.backup = backupConsole "aarch64-darwin";
       packages.aarch64-linux.backup-admin = workstation "aarch64-linux";
       packages.aarch64-darwin.backup-admin = workstation "aarch64-darwin";
       packages.${system} = {
+        deploy = deployConsole system;
         backup = backupConsole system;
         backup-admin = workstation system;
         guest-changes = pkgs.writeShellApplication {

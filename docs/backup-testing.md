@@ -1102,3 +1102,48 @@ drift fixture adds a snapshot after the removal preview and requires refusal.
 The loss fixture quarantines old client and host state on the same VM.
 Live provider behavior, real tailnet approval, workstation desktop integration
 and recovery on separate physical hardware require independent validation.
+
+## Deployment console acceptance
+
+Use a **fresh** nested lab with both Debian aliases, the host tools installed
+and the workstation package appended to PATH as above. The following sequence
+uses the signed loopback fixture and checks the deployment console end to end.
+
+```sh
+set -eu
+python3 tests/hostlab-bootstrap.py setup
+python3 tests/hostlab-console.py setup
+python3 tests/hostlab-deploy.py prepare
+for kind in container virtual-machine; do
+  python3 tests/hostlab-deploy.py create "$kind"
+done
+python3 tests/hostlab-deploy.py upgrade
+for kind in container virtual-machine; do
+  python3 tests/hostlab-deploy.py rollback "$kind"
+  python3 tests/hostlab-deploy.py rotate "$kind"
+done
+for kind in container virtual-machine; do
+  python3 tests/hostlab-deploy.py remove "$kind"
+done
+python3 tests/hostlab-bootstrap.py loss
+for kind in container virtual-machine; do
+  python3 tests/hostlab-deploy.py recover "$kind"
+done
+python3 tests/hostlab-deploy.py check
+```
+
+The setup fixture supplies a synthetic declared credential and marks two
+local fixture versions per kind as imported. The workstation uses real sudo,
+OpenSSH and an ephemeral SSH agent with simulated Tailscale and 1Password.
+The batch runs through systemd after the initiating client exits. Each
+rollback changes a marker after the upgrade and verifies the older data and
+image together. A bad plan digest must fail before the next rotation's safety
+backup. Removal includes restricted writer revocation and signed evidence.
+Recovery uses the backup console after the old host and client state have
+been quarantined. Check both mounts and the restored markers. Destroy only
+this experiment's outer VM after inspection.
+
+The packaged offline tests additionally exercise the command grammar,
+verified release selection, batch failure and encrypted Immich signup with
+a synthetic endpoint. These tests do not exercise real GitHub imports,
+application logins, external vaults, hosted storage or real tailnet access.

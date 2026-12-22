@@ -265,7 +265,7 @@ def create(typ, name=None):
     finish_create(name, wizard)
 
 
-def finish_create(name, wizard):
+def finish_create(name, wizard, after_init=None):
     # Debian fixtures emulate the Nix guest initialization binary and
     # canonical per-volume identity markers. /run is noexec on Debian VMs.
     wizard.read(b"initializing persistent state",180)
@@ -283,6 +283,8 @@ ln -sf /usr/local/bin/guest-state /run/current-system/sw/bin/guest-state
             break
         except subprocess.CalledProcessError:
             time.sleep(1)
+    if after_init:
+        after_init(wizard)
     wizard.finish(600,allow_setup=True)
     print(run(deploy,"status","prod",name,"--json"))
 

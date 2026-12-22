@@ -142,7 +142,7 @@ class Console:
                             raise
                 code = self.proc.wait()
                 if code == 3 and self.args[0] == "deploy":
-                    print(f"Setup pending. Check deploy-guest status prod {service} and resume with backup deploy resume {service}.", file=sys.stderr)
+                    print(f"Setup pending. Inspect deploy status {service} and continue with deploy setup {service} or deploy resume {service}.", file=sys.stderr)
                     raise SystemExit(code)
                 require(code == 0, "Host operation failed. Inspect status and lifecycle markers.")
                 require(connected or self.args[0] in ("onboard", "deploy", "recover-host"),
@@ -166,15 +166,25 @@ def resolve(cfg, value):
 
 def main():
     args = sys.argv[1:]
+    deploying = args[:1] == ["--deployment"]
+    if deploying:
+        import deployment
+        args = args[1:]
+        if not args or args == ["--help"]:
+            return print(deployment.HELP)
     path = Path.home() / ".config/backup-admin/profile.json"
     if args[:1] == ["--profile"]:
-        require(len(args) >= 3, gateway.HELP)
+        require(len(args) >= 3, deployment.HELP if deploying else gateway.HELP)
         path = Path(args[1]).resolve()
         args = args[2:]
     if not args or args == ["--help"]:
-        return print(gateway.HELP)
+        return print(deployment.HELP if deploying else gateway.HELP)
     action, *rest = args
     admin = os.environ["BACKUP_ADMIN_BINARY"]
+    if deploying:
+        require(path.is_file(), "Missing profile. Run backup init or restore the profile from 1Password.")
+        cfg = Profile(api.profile(path))
+        return deployment.workstation(sys.modules[__name__], cfg, args)
     if action in ("init","check-profile","profile","evidence"):
         if action in ("init","check-profile"):
             require(len(rest) <= 1, gateway.HELP)
@@ -188,27 +198,37 @@ def main():
         os.execv(admin, [admin, action, *call])
     require(path.is_file(), "Missing profile. Run backup init or restore the profile from 1Password.")
     cfg = Profile(api.profile(path))
+    if action=="deploy":
+        import deployment
+        require(rest and rest[0] in ("create","resume"),"Use deploy --help")
+        print("Use deploy directly for service operations.",file=sys.stderr)
+        return deployment.workstation(sys.modules[__name__],cfg,rest)
     if action == "enroll":
         args = ["onboard", *rest]
-    if action in ("deploy", "enroll"):
         gateway.validate(args)
+    if action=="revoke-writer":
+        action="revoked"
     if action in ("run","verify","status","doctor","health","history","prune","migration",
-                  "jobs","follow","cancel","restore") or (action in ("enroll","deploy") and "--plan" in rest):
+                  "jobs","follow","cancel","restore") or (action == "enroll" and "--plan" in rest):
         return remote(cfg, args)
     onboarding.agent()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         api.select_keys(cfg, work)
         cfg.console = Console(cfg, work, args)
-        if action in ("enroll","deploy"):
-            service = rest[0] if action == "enroll" else rest[1]
+        if action == "enroll":
+            service = rest[0]
             api.relay(cfg, service, lambda r,w: api.session(r,w,cfg,service,work))
         elif action == "recover-host" and rest in ([], ["--plan"]):
             api.recover(cfg, work, None, None, interactive=not rest)
         elif action == "rotate-writer" and len(rest) == 1:
             api.recover(cfg, work, resolve(cfg, rest[0]), None, rotating=True)
-        elif action == "inventory" and len(rest) <= 1:
-            maintenance.operate(api,cfg,work,"status",resolve(cfg,rest[0]) if rest else None,None)
+        elif action == "inventory":
+            details = rest[-1:] == ["--details"]
+            if details:
+                rest.pop()
+            require(len(rest)<=1 and (not rest or not rest[0].startswith("-")),gateway.HELP)
+            maintenance.operate(api,cfg,work,"maintenance" if details else "status",resolve(cfg,rest[0]) if rest else None,None)
         elif action == "maintenance" and rest in ([], ["--plan"]):
             maintenance.operate(api,cfg,work,action,None,None)
         elif (action in ("audit","revoked") and len(rest) == 1) or (action == "compact" and len(rest) == 2):

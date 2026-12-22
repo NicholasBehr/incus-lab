@@ -1000,15 +1000,13 @@ pub fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()>
         "missing canonical restore devices",
     )
 }
-pub fn prepare_root_change(
+fn checked_operation(
     config: &Config,
     project: &str,
     instance: &str,
     action: &str,
     target: &str,
-    yes: bool,
-    lock: &mut Command,
-) -> Result<(Option<BackupSource>, String)> {
+) -> Result<Operation> {
     let op = timed(
         &format!("planning {action} for {project}/{}", instance),
         || {
@@ -1033,6 +1031,40 @@ pub fn prepare_root_change(
                 serde_json::to_string(&before)?,
                 serde_json::to_string(&after)?
             );
+        }
+    }
+    Ok(op)
+}
+
+pub fn review_root_change(
+    config: &Config,
+    project: &str,
+    instance: &str,
+    action: &str,
+    target: &str,
+) -> Result<String> {
+    let op = checked_operation(config, project, instance, action, target)?;
+    println!("Root {} -> {}", op.plan.source.image, op.plan.target_image);
+    print!("{}", op.plan.confirmation_summary()?);
+    op.plan.token()
+}
+
+pub fn prepare_root_change(
+    config: &Config,
+    project: &str,
+    instance: &str,
+    action: &str,
+    target: &str,
+    yes: bool,
+    lock: &mut Command,
+) -> Result<(Option<BackupSource>, String)> {
+    let op = checked_operation(config, project, instance, action, target)?;
+    if action == "rotate" {
+        if let Some(token) = std::env::var_os("DEPLOY_REVIEWED_PLAN") {
+            require(
+                token.to_str() == Some(op.plan.token()?.as_str()),
+                "rotation plan changed after review",
+            )?;
         }
     }
     confirm_operation(&op.plan, yes)?;
