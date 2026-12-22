@@ -25,20 +25,10 @@ in
 serviceRustPlatform.buildRustPackage {
   pname = "deploy-guest";
   version = "0.1.0";
-  src = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.unions [
-      ./Cargo.toml
-      ./Cargo.lock
-      ./src
-      ../backup-guests/Cargo.toml
-      ../service-support
-      ../backup-guests/src
-    ];
-  };
+  src = import ../service-manager/source.nix { inherit lib; };
+  cargoRoot = ".";
   buildAndTestSubdir = "deploy-guest";
-  cargoRoot = "deploy-guest";
-  cargoLock.lockFile = ./Cargo.lock;
+  cargoLock.lockFile = ../Cargo.lock;
   nativeBuildInputs = [ makeWrapper ];
   postInstall = ''
     wrapProgram $out/bin/deploy-guest --set PATH ${

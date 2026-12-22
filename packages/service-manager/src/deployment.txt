@@ -1,0 +1,21 @@
+deploy  •  Production service lifecycle
+
+Inspect and import
+  status [NAME] [--json | --details]   health NAME
+  images [KIND] [--json]               sync    import RUN_ID [KIND]
+
+Provision and retire
+  create [NAME [IMAGE]] [--plan]       remove NAME [--id SERVICE_ID] [--plan]
+  setup NAME [CREDENTIAL | --admin]    resume NAME    cancel-reservation NAME [--plan]
+
+Change a root
+  upgrade NAME [VERSION] [--plan | --detach]
+  upgrade --all [--plan | --detach]
+  jobs    follow JOB
+
+Use the workstation for creation, escrow, Immich setup --admin and retirement.
+Use backup restore NAME for a matching root and data, backup recover-host after host loss.
+IMAGE is an alias or full fingerprint. Create defaults to NAME-latest.
+Upgrade selects newer verified releases, including required intermediate versions.
+Each step takes a safety backup and checks health. Failure stops the batch.
+Keep the terminal connected during provisioning, setup, restore and removal.

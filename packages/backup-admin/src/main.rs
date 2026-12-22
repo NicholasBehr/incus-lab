@@ -143,57 +143,7 @@ fn doctor(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn check_entry(repo: &str, public: &str, entries: &str) -> Result<()> {
-    let (name, suffix) = repo.rsplit_once('-').ok_or("missing repository suffix")?;
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
-        || suffix.len() != 12
-        || !suffix
-            .bytes()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-    {
-        return Err("invalid repository basename".into());
-    }
-    let mut fields = public.split_ascii_whitespace();
-    if public.lines().count() != 1 || fields.next() != Some("ssh-ed25519") {
-        return Err("expected one Ed25519 public key".into());
-    }
-    let blob = fields.next().ok_or("missing key data")?;
-    let rule = format!(
-        r#"restrict,command="borg-1.4 serve --append-only --restrict-to-repository /home/borg/{repo}" ssh-ed25519 {blob}"#
-    );
-    // Also check the line-wrapped representation used by port 22.
-    let mut found = false;
-    let mut rfc = None;
-    for line in entries.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line == "---- BEGIN SSH2 PUBLIC KEY ----" && rfc.is_none() {
-            rfc = Some(String::new());
-        } else if let Some(body) = rfc.as_mut() {
-            if line == "---- END SSH2 PUBLIC KEY ----" {
-                if body == blob {
-                    return Err("writer also registered for port 22".into());
-                }
-                rfc = None;
-            } else if !line.contains(':') {
-                body.push_str(line);
-            }
-        } else if line.contains(blob) {
-            if found || line != rule {
-                return Err("duplicate or unexpected writer authorization".into());
-            }
-            found = true;
-        }
-    }
-    if !found || rfc.is_some() {
-        return Err("missing writer rule or incomplete authorization file".into());
-    }
-    Ok(())
-}
+use service_manager::maintenance::check_entry;
 
 fn run(args: &[String]) -> Result<()> {
     match args {
@@ -242,18 +192,7 @@ fn run(args: &[String]) -> Result<()> {
                         [path, ..] => !path.starts_with('-') && matches!(rest.len(), 1 | 3),
                     }) =>
         {
-            use std::os::unix::process::CommandExt;
-            let script = option_env!("ADMIN_ENROLL").ok_or("use the Nix package for enrollment")?;
-            let error = Command::new("python3")
-                .args(["-IS", script])
-                .arg(a)
-                .args(rest)
-                .env(
-                    "BACKUP_ADMIN_BINARY",
-                    env::current_exe().map_err(|_| "cannot locate CLI")?,
-                )
-                .exec();
-            return Err(error.to_string());
+            return service_manager::workstation::main(args).map_err(|e| e.to_string());
         }
         [a, rest @ ..] if a == "doctor" => doctor(rest)?,
         [a, repo, key] if a == "verify-entry" => {
@@ -268,22 +207,16 @@ fn run(args: &[String]) -> Result<()> {
             if entries.len() > 1_048_576 {
                 return Err("authorization file too large".into());
             }
-            check_entry(repo, &public, &entries)?;
+            check_entry(repo, &public, &entries).map_err(|e| e.to_string())?;
             println!(
                 "One exact restricted entry found in supplied file. Server behavior unchecked."
             );
         }
         [a, rest @ ..] if a == "self-test" => {
-            let script = option_env!("ADMIN_DRILL").ok_or("use the Nix package for self-test")?;
-            if !Command::new("python3")
-                .args(["-IS", script])
-                .args(rest)
-                .status()
-                .map_err(|_| "cannot start synthetic drill")?
-                .success()
-            {
-                return Err("synthetic drill failed".into());
-            }
+            return service_manager::maintenance::drill(rest).map_err(|e| e.to_string());
+        }
+        [a, rest @ ..] if a == "--console" => {
+            return service_manager::console::main(rest).map_err(|e| e.to_string())
         }
         _ => return Err(HELP.into()),
     }
@@ -291,6 +224,9 @@ fn run(args: &[String]) -> Result<()> {
 }
 
 fn main() {
+    unsafe {
+        libc::umask(0o077);
+    }
     if let Err(error) = run(&env::args().skip(1).collect::<Vec<_>>()) {
         eprintln!("backup-admin: {error}");
         std::process::exit(1);
@@ -308,14 +244,26 @@ mod tests {
 
     #[test]
     fn reject_duplicate_and_wrong_path() {
-        let key = "ssh-ed25519 AAAAtest";
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         let path = "app-123456abcdef";
         let rule = format!(
             r#"restrict,command="borg-1.4 serve --append-only --restrict-to-repository /home/borg/{path}" {key}"#
         );
         assert!(check_entry(path, key, &rule).is_ok());
-        for invalid in [format!("{rule}\n{key}"),format!("{rule}\n{rule}"), rule.replace("--append-only ",""),rule.replace(path,"other"),format!("{rule}\n---- BEGIN SSH2 PUBLIC KEY ----\nAAAA\ntest\n---- END SSH2 PUBLIC KEY ----")] {
-            assert!(check_entry(path,key,&invalid).is_err());
+        let blob = key.split_once(' ').unwrap().1;
+        for invalid in [
+            format!("{rule}\n{key}"),
+            format!("{rule}\n{rule}"),
+            rule.replace("--append-only ", ""),
+            rule.replace(path, "other"),
+            format!(
+                "{rule}\n---- BEGIN SSH2 PUBLIC KEY ----\n{}\n{}\n---- END SSH2 PUBLIC KEY ----",
+                &blob[..32],
+                &blob[32..]
+            ),
+        ] {
+            assert!(check_entry(path, key, &invalid).is_err());
         }
     }
 }

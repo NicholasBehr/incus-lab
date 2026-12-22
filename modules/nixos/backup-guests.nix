@@ -28,18 +28,19 @@ let
     monitor && cfg.perInstance.monitoring.failureUnit != null
   ) cfg.perInstance.monitoring.failureUnit;
   bridge = separate && enrollment != null;
+  manager = pkgs.callPackage ../../packages/service-manager/package.nix { };
   console = pkgs.writeShellScriptBin "backup" ''
     export PATH=${pkgs.systemd}/bin:${pkgs.age}/bin:/run/current-system/sw/bin
     export BACKUP_HOST_RUNNER=${
       if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests"
     }
-    exec ${pkgs.python3.interpreter} -IS ${../../packages/backup-protocol}/gateway.py "$@"
+    exec ${manager}/bin/backup-gateway "$@"
   '';
   deployConsole = pkgs.writeShellScriptBin "deploy" ''
     exec ${console}/bin/backup fleet "$@"
   '';
   relay = pkgs.writeShellScriptBin "backup-enroll-relay" ''
-    exec ${pkgs.python3.interpreter} -IS ${../../packages/backup-protocol/relay.py} "$@"
+    exec ${manager}/bin/backup-enroll-relay "$@"
   '';
   borgEnvironment =
     if separate then

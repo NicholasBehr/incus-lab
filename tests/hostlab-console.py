@@ -227,8 +227,33 @@ def drift():
     print("Intervening snapshot blocked removal. Guest and capture preserved.")
 
 
+def bbr():
+    import socket
+    gateway = Path(shutil.which("backup")).read_text()
+    helper = Path(re.search(r"^exec (/nix/store/[^ ]+/bin/backup-gateway) ", gateway, re.M)[1]).with_name("backup-bbr")
+    env = dict(os.environ, INCUS_BACKUP_BBR_HOST="127.0.0.1")
+    run("modprobe", "tcp_bbr")
+    left, right = socket.socketpair()
+    with left, right:
+        left.settimeout(8)
+        with subprocess.Popen([helper, "127.0.0.1", "23"], env=env, stdout=right) as proc:
+            right.close()
+            _, fds, _, _ = socket.recv_fds(left, 1, 1)
+            assert proc.wait(timeout=10) == 0 and len(fds) == 1
+            with socket.socket(fileno=fds[0]) as tcp:
+                tcp.settimeout(8)
+                assert tcp.getsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, 32).rstrip(bytes(1)) == b"bbr"
+                assert tcp.recv(100).startswith(b"SSH-2.0")
+    for host, port in [("127.0.0.1", "22"), ("127.0.0.2", "23")]:
+        result = subprocess.run([helper, host, port], env=env, capture_output=True)
+        assert result.returncode and b"Unexpected backup SSH destination" in result.stderr
+    print("BBR socket handoff, SSH banner and destination checks passed")
+
+
 if __name__!="__main__":
     pass
+elif sys.argv[1:]==["bbr"]:
+    bbr()
 elif sys.argv[1:]==["cancel"]:
     cancellation()
 elif sys.argv[1:]==["drift"]:

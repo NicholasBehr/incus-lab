@@ -1,0 +1,592 @@
+//! Host fleet inventory and reviewed upgrades. The lifecycle worker owns mutation.
+use crate::{
+    cli::{version, Terminal, BIN},
+    gateway::{launch, runner, DEPLOY_BIN},
+    protocol::*,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use std::{collections::BTreeMap, io::IsTerminal, os::unix::process::CommandExt};
+use zeroize::Zeroizing;
+fn incus() -> Command {
+    let mut c = Command::new("incus");
+    c.args(["--force-local", "--project", "prod"]);
+    c
+}
+fn read(c: &mut Command) -> Result<Value> {
+    decode(run(c, &[])?)
+}
+fn releases(images: &Value, repo: &str) -> Result<Vec<Value>> {
+    let mut result = BTreeMap::new();
+    for image in list(images)? {
+        let p = &image["properties"];
+        if p["user.service.repository"] != repo
+            || image["cached"] != false
+            || image["auto_update"] != false
+            || image["expires_at"] != "0001-01-01T00:00:00Z"
+            || !p.as_object().is_some_and(|o| {
+                o.iter()
+                    .any(|(k, v)| v == "verified" && matches(r"user\.service\.artifact-[0-9]+", k))
+            })
+        {
+            continue;
+        }
+        let kind = name(s(&p["user.service.kind"])?)?;
+        let v = s(&p["user.service.version"])?;
+        let fp = hexid(s(&image["fingerprint"])?, 64)?;
+        let revision = s(&p["user.service.revision"])?;
+        valid("[0-9a-f]{40}(?:[0-9a-f]{24})?", revision)?;
+        require(
+            result
+                .insert(
+                    (kind, version(v)?),
+                    json!({"kind":kind,"version":v,"image":fp,"revision":revision}),
+                )
+                .is_none(),
+            "Conflicting verified releases. Inspect image history.",
+        )?;
+    }
+    Ok(result.into_values().rev().collect())
+}
+fn catalog() -> Result<Vec<Value>> {
+    let cfg = decode(fs::read("/etc/deploy-guest.json")?)?;
+    releases(
+        &read(incus().args(["image", "list", "--format=json"]))?,
+        s(&cfg["repository"])?,
+    )
+}
+fn live() -> Result<Value> {
+    read(incus().args(["list", "--format=json"]))
+}
+fn enrich(row: &mut Value, instances: &Value, images: &[Value]) -> Result<()> {
+    let props = list(instances)?
+        .iter()
+        .find(|i| i["name"] == row["name"])
+        .map(|i| &i["config"])
+        .unwrap_or(&Value::Null);
+    let kind = &props["user.service.kind"];
+    let root = &props["volatile.base_image"];
+    let target = images.iter().find(|i| i["kind"] == *kind);
+    let installed = images
+        .iter()
+        .find(|i| i["kind"] == *kind && i["image"] == *root);
+    let current = installed
+        .map(|i| &i["version"])
+        .unwrap_or(&row["version"])
+        .clone();
+    let newer = match (target, current.as_str(), root.as_str()) {
+        (Some(t), Some(v), Some(fp)) if t["image"] != fp && !fp.is_empty() => {
+            version(s(&t["version"])?)? > version(v)?
+        }
+        _ => false,
+    };
+    row["current"] = current;
+    row["kind"] = kind.clone();
+    row["root"] = root.clone();
+    row["available"] = json!(target.map(|t| &t["version"]));
+    row["upgrade"] = json!(target.filter(|_| newer).map(|i| &i["image"]));
+    Ok(())
+}
+fn inventory(selected: &[&str], images: &[Value]) -> Result<Vec<Value>> {
+    let data = read(
+        Command::new(DEPLOY_BIN)
+            .args(["status", "prod"])
+            .args(selected)
+            .arg("--json"),
+    )?;
+    let mut rows = list(&data["services"])?.to_vec();
+    require(selected.is_empty() || rows.len() == 1, "Unknown deployment")?;
+    let instances = live()?;
+    for r in &mut rows {
+        enrich(r, &instances, images)?
+    }
+    Ok(rows)
+}
+fn next(row: &Value) -> &'static str {
+    match row["phase"].as_str().unwrap_or_default() {
+        "protected" if !row["upgrade"].is_null() && row["instance"] == "Running" => "upgrade",
+        "protected" | "retired" => "-",
+        "escrow" if row["instance"].as_str().is_some_and(|v| !v.is_empty()) => "backup enroll",
+        "enroll" => "backup enroll",
+        "escrow" | "provision" | "capture" => "resume",
+        "restore" => "backup restore",
+        _ => "inspect",
+    }
+}
+fn table(rows: &[Value], cols: &[&str]) {
+    let mut data = vec![cols.iter().map(|k| k.to_uppercase()).collect::<Vec<_>>()];
+    for r in rows {
+        data.push(
+            cols.iter()
+                .map(|&k| r[k].as_str().unwrap_or("-").to_owned())
+                .collect(),
+        )
+    }
+    let widths: Vec<_> = (0..cols.len())
+        .map(|i| data.iter().map(|r| r[i].chars().count()).max().unwrap())
+        .collect();
+    for r in data {
+        println!(
+            "{}",
+            r.iter()
+                .zip(&widths)
+                .map(|(v, &w)| format!("{v:w$}"))
+                .collect::<Vec<_>>()
+                .join("  ")
+                .trim_end()
+        )
+    }
+}
+fn review(values: &[&str]) -> Result<Vec<Value>> {
+    let images = catalog()?;
+    let mut plans = vec![];
+    let selected = if values[0] == "--all" {
+        &[][..]
+    } else {
+        &values[..1]
+    };
+    for row in inventory(selected, &images)? {
+        let service = name(s(&row["name"])?)?;
+        let fp = if let Some(v) = values.get(1) {
+            require(
+                version(v)? > version(s(&row["current"])?)?,
+                "Choose a newer release. Use backup restore to go back with matching data.",
+            )?;
+            &images
+                .iter()
+                .find(|i| i["kind"] == row["kind"] && i["version"] == *v)
+                .ok_or(
+                    "Release unavailable. Check deploy images and import the verified release.",
+                )?["image"]
+        } else {
+            &row["upgrade"]
+        };
+        if fp.is_null() {
+            require(
+                row["phase"] == "retired"
+                    || (!row["root"].is_null()
+                        && !row["current"].is_null()
+                        && !row["available"].is_null()),
+                &format!("{service} has no comparable release. Inspect deploy images and status."),
+            )?;
+            continue;
+        }
+        require(
+            row["phase"] == "protected" && row["instance"] == "Running",
+            &format!("{service} is not running and protected. Inspect deploy status."),
+        )?;
+        let response = read(Command::new(DEPLOY_BIN).args([
+            "upgrade-path",
+            "prod",
+            service,
+            hexid(s(fp)?, 64)?,
+        ]))?;
+        let reviewed = &response["review"];
+        let plan = &reviewed["route"];
+        let steps = list(&plan["steps"])?;
+        require(
+            reviewed["service"] == service
+                && plan["from"] == row["root"]
+                && steps.last().is_some_and(|i| i["image"] == *fp),
+            "Release changed. Review again.",
+        )?;
+        print!("{service} {}", s(&row["current"])?);
+        for step in steps {
+            print!(" → {}", s(&step["version"])?)
+        }
+        println!();
+        print!("{}", s(&response["summary"])?);
+        for pair in steps.windows(2) {
+            let step = &pair[1];
+            println!(
+                "Then {}   root {:.12}   revision {:.12}",
+                s(&step["version"])?,
+                s(&step["image"])?,
+                s(&step["revision"])?
+            );
+            for field in [
+                "cpu",
+                "memory",
+                "root_size",
+                "volumes",
+                "profile",
+                "nesting",
+                "intel_render",
+                "backup",
+            ] {
+                let a = &pair[0]["spec"][field];
+                let b = &step["spec"][field];
+                if a != b {
+                    println!("  {field}   {a} → {b}")
+                }
+            }
+        }
+        plans.push(reviewed.clone());
+    }
+    Ok(plans)
+}
+fn apply(plans: &[Value], mut invoke: impl FnMut(&Value) -> Result<i32>) -> Result<i32> {
+    require(!plans.is_empty(), "Empty deployment review")?;
+    for reviewed in plans {
+        let service = name(s(&reviewed["service"])?)?;
+        let code = invoke(reviewed)?;
+        if code != 0 {
+            println!("Stopped at {service}. Inspect deploy status {service} before continuing.");
+            return Ok(code);
+        }
+    }
+    Ok(0)
+}
+pub fn batch(path: &Path) -> Result<i32> {
+    let plans = decode(fs::read(path.join("review"))?)?;
+    apply(list(&plans)?, |review| {
+        let mut child = Command::new(DEPLOY_BIN)
+            .arg("--apply-upgrade")
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let sent = child.stdin.take().unwrap().write_all(&encode(review));
+        let status = child.wait()?;
+        sent?;
+        Ok(status.code().unwrap_or(1))
+    })
+}
+fn health(n: &str) -> Result<()> {
+    require(
+        Command::new(DEPLOY_BIN)
+            .args(["health", "prod", n])
+            .status()?
+            .success(),
+        "Check service health first",
+    )
+}
+pub fn host(args: &[&str], remote: bool) -> Result<()> {
+    let mut action = args[0];
+    let tail = &args[1..];
+    let flag = tail
+        .last()
+        .copied()
+        .filter(|v| v.starts_with("--") && *v != "--all");
+    let values = &tail[..tail.len() - usize::from(flag.is_some())];
+    match action {
+        "images" | "status" => {
+            let images = catalog()?;
+            let (rows, cols) = if action == "images" {
+                (
+                    images
+                        .into_iter()
+                        .filter(|i| values.is_empty() || i["kind"] == values[0])
+                        .collect::<Vec<_>>(),
+                    &["kind", "version", "image"][..],
+                )
+            } else {
+                let mut rows = inventory(values, &images)?;
+                for r in &mut rows {
+                    r["action"] = json!(next(r))
+                }
+                (
+                    rows,
+                    &[
+                        "name",
+                        "current",
+                        "available",
+                        "instance",
+                        "protection",
+                        "action",
+                    ][..],
+                )
+            };
+            if flag == Some("--json") {
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+                return Ok(());
+            }
+            table(&rows, cols);
+            if flag != Some("--details") {
+                return Ok(());
+            }
+        }
+        "upgrade" => {
+            let plans = review(values)?;
+            if plans.is_empty() {
+                println!("No newer release available.");
+                return Ok(());
+            }
+            if flag == Some("--plan") {
+                return Ok(());
+            }
+            require(io::stdin().is_terminal(), "Interactive approval required")?;
+            approve(&format!(
+                "Back up and upgrade {} service(s) sequentially with downtime?",
+                plans.len()
+            ))?;
+            return launch(&[&["fleet"][..], args].concat(), Some(Value::Array(plans)));
+        }
+        "remove" if flag.is_none() || values.len() == 2 => {
+            require(
+                remote && values.len() == 2,
+                "Start removal on the workstation.",
+            )?;
+            let row = &inventory(&values[..1], &catalog()?)?[0];
+            require(
+                row["service_id"] == values[1]
+                    && row["signed"] == true
+                    && row["phase"] == "protected",
+                "Current service does not match signed enrollment",
+            )?;
+            return Err(Command::new(DEPLOY_BIN)
+                .args(["remove", "prod", values[0]])
+                .args(flag)
+                .exec()
+                .into());
+        }
+        "resume" => require(
+            inventory(values, &catalog()?)?[0]["phase"] != "escrow",
+            "Use deploy resume on your trusted workstation for escrow.",
+        )?,
+        "setup" => return setup(values[0], values.get(1).copied()),
+        "bootstrap" => {
+            require(remote, "Start bootstrap on the trusted workstation")?;
+            require(
+                destination(values[0])?.0 == "immich",
+                "Bootstrap supports Immich only",
+            )?;
+            health(values[0])?;
+            return Err(runner()
+                .args(["with-lock", "--", BIN, "_bootstrap", values[0]])
+                .exec()
+                .into());
+        }
+        "cancel-reservation" => action = "cancel",
+        "sync" | "import" | "health" | "remove" => {}
+        _ => return Err("Invalid deployment operation".into()),
+    }
+    io::stdout().flush()?;
+    Err(Command::new(DEPLOY_BIN)
+        .args([action, "prod"])
+        .args(tail)
+        .exec()
+        .into())
+}
+
+fn destination(n: &str) -> Result<(String, String, String)> {
+    let instances = live()?;
+    let i = list(&instances)?
+        .iter()
+        .find(|i| i["name"] == n)
+        .ok_or("Missing instance")?;
+    let c = &i["config"];
+    require(
+        i["status"] == "Running" && i["ephemeral"] == false && c["user.service.project"] == "prod",
+        "Expected a running production service",
+    )?;
+    let uid = s(&c["volatile.uuid"])?;
+    valid("[0-9a-f-]{36}", uid)?;
+    Ok((
+        name(s(&c["user.service.kind"])?)?.into(),
+        uid.into(),
+        hexid(s(&c["volatile.base_image"])?, 64)?.into(),
+    ))
+}
+fn guest(n: &str, cmd: &str) -> Command {
+    let mut c = incus();
+    c.args([
+        "exec",
+        n,
+        "--",
+        &format!("/run/current-system/sw/bin/{cmd}"),
+    ]);
+    c
+}
+fn keys(n: &str, key: Option<&str>) -> Result<Vec<String>> {
+    let mut keys = text(run(guest(n, "enroll-service").arg("list"), &[])?)?
+        .lines()
+        .map(|k| name(k).map(str::to_owned))
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(k) = key {
+        require(
+            keys.iter().any(|v| v == k),
+            "Credential not declared by guest",
+        )?;
+        return Ok(vec![k.into()]);
+    }
+    keys.sort_by_key(|k| k != "tailscale");
+    Ok(keys)
+}
+fn yes(question: &str) -> Result<bool> {
+    Ok(matches!(
+        prompt(&format!("{question} [y/N] "))?
+            .to_lowercase()
+            .as_str(),
+        "y" | "yes"
+    ))
+}
+fn setup(n: &str, key: Option<&str>) -> Result<()> {
+    let (kind, uid, fp) = destination(n)?;
+    println!("Setup   {n}   {kind}   {fp}");
+    require(
+        io::stdin().is_terminal(),
+        "Setup requires an interactive terminal",
+    )?;
+    health(n)?;
+    if key.is_some() {
+        keys(n, key)?;
+    }
+    require(
+        runner()
+            .args(["with-lock", "--", BIN, "_setup", n, &uid, &fp])
+            .args(key)
+            .status()?
+            .success(),
+        "Inspect guest setup and the lifecycle marker before retrying",
+    )?;
+    if !guest(n, "enroll-service").arg("status").status()?.success() {
+        std::process::exit(3)
+    }
+    if yes("Check health and capture enrolled state now? Running guests briefly stop.")? {
+        return Err(Command::new(DEPLOY_BIN)
+            .args(["resume", "prod", n])
+            .exec()
+            .into());
+    }
+    println!("Finish with deploy resume {n} to capture enrolled state.");
+    Ok(())
+}
+pub fn configure(n: &str, uid: &str, fp: &str, key: Option<&str>) -> Result<()> {
+    let (kind, current, image) = destination(n)?;
+    require(current == uid && image == fp, "Guest changed before setup")?;
+    let keys = keys(n, key)?;
+    let admin = match kind.as_str() {
+        "nextcloud" => Some("nextcloud-occ"),
+        "paperless" => Some("paperless-manage"),
+        "home-assistant" => Some("enroll-zigbee2mqtt-admin"),
+        _ => None,
+    };
+    if let Some(tool) = admin.filter(|_| key.is_none()) {
+        if yes(&format!("Run {tool} for a new administrator?"))? {
+            let mut cmd = guest(n, tool);
+            if kind == "nextcloud" {
+                cmd.args([
+                    "user:add",
+                    "--group=admin",
+                    name(&prompt("New administrator username > ")?)?,
+                ]);
+            }
+            if kind == "paperless" {
+                cmd.arg("createsuperuser");
+            }
+            require(cmd.status()?.success(), "Administrator setup failed")?;
+        }
+    }
+    for k in keys {
+        if guest(n, "enroll-service")
+            .args(["status", &k])
+            .status()?
+            .success()
+        {
+            continue;
+        }
+        if k=="tailscale"&&kind=="immich"&&!yes("First administrator already verified? Otherwise run deploy setup NAME --admin before enabling access.")?{return Ok(())}
+        if yes(&format!("Enroll {k} on {n}?"))? {
+            require(
+                guest(n, "enroll-service")
+                    .args(["enroll", &k])
+                    .status()?
+                    .success(),
+                "Credential enrollment failed",
+            )?;
+            if k == "tailscale" {
+                require(
+                    guest(n, "systemctl")
+                        .args([
+                            "restart",
+                            "service-tailscale-activate",
+                            "service-tailscale-serve",
+                        ])
+                        .status()?
+                        .success()
+                        && guest(n, "tailscale")
+                            .args(["serve", "status"])
+                            .status()?
+                            .success(),
+                    "Inspect Tailscale Serve",
+                )?
+            }
+        }
+    }
+    Ok(())
+}
+pub fn receive_admin(n: &str) -> Result<()> {
+    let dest = destination(n)?;
+    require(dest.0 == "immich", "Bootstrap supports Immich only")?;
+    let identity = Zeroizing::new(run(&mut Command::new("age-keygen"), &[])?);
+    let recipient = text(run(Command::new("age-keygen").arg("-y"), &identity)?)?;
+    let packet = {
+        let _quiet = Terminal::enter(false)?;
+        println!("BACKUP/1 immich {n} {}", recipient.trim());
+        io::stdout().flush()?;
+        let mut line = String::new();
+        io::stdin().lock().take(4096).read_line(&mut line)?;
+        require(line.ends_with('\n'), "Invalid credential packet")?;
+        STANDARD.decode(line.trim())?
+    };
+    let mut file = tempfile::NamedTempFile::new_in("/run")?;
+    file.write_all(&packet)?;
+    let payload = Zeroizing::new(run(
+        Command::new("age").args(["-d", "-i", "-"]).arg(file.path()),
+        &identity,
+    )?);
+    require(destination(n)? == dest, "Guest changed before delivery")?;
+    let (code, response, _) = capture(
+        guest(n, "curl").args([
+            "-fsS",
+            "--json",
+            "@-",
+            "http://127.0.0.1:2283/api/auth/admin-sign-up",
+        ]),
+        &payload,
+        LIMIT,
+        20,
+    )?;
+    require(
+        code == 0 && decode(response)?["isAdmin"] == true,
+        "Immich administrator was not confirmed",
+    )?;
+    println!("Administrator confirmed. Continue with deploy setup {n}.");
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn provenance_and_partial_inventory() {
+        let image = |v: &str, ch: &str| json!({"properties":{"user.service.kind":"app","user.service.repository":"lab/app","user.service.artifact-12":"verified","user.service.version":v,"user.service.revision":"b".repeat(40)},"fingerprint":ch.repeat(64),"cached":false,"auto_update":false,"expires_at":"0001-01-01T00:00:00Z"});
+        let older = image("1.9.1", "a");
+        let newer = image("1.10.0", "b");
+        let mut cached = image("3.0.0", "c");
+        cached["cached"] = json!(true);
+        let mut foreign = image("4.0.0", "d");
+        foreign["properties"]["user.service.repository"] = json!("other");
+        let rows = releases(
+            &json!([older,newer,cached,foreign,{"properties":null}]),
+            "lab/app",
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["version"], "1.10.0");
+        assert!(releases(&json!([older, older]), "lab/app").is_err());
+        let mut row = json!({"name":"app","phase":"blocked","version":"1.0.1"});
+        enrich(&mut row, &json!([{"name":"app","config":null}]), &rows).unwrap();
+        assert!(row["upgrade"].is_null());
+        assert_eq!(next(&row), "inspect");
+    }
+    #[test]
+    fn batch_stops_at_failed_step() {
+        let plans = json!([{"service":"a"},{"service":"b"},{"service":"c"}]);
+        let mut count = 0;
+        let code = apply(list(&plans).unwrap(), |review| {
+            assert_eq!(&plans[count], review);
+            count += 1;
+            Ok(if count == 2 { 3 } else { 0 })
+        })
+        .unwrap();
+        assert_eq!((count, code), (2, 3));
+    }
+}

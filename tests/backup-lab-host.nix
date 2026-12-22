@@ -70,7 +70,7 @@
       (pkgs.callPackage ../packages/backup-guests/package.nix { })
       (pkgs.callPackage ../packages/deploy-guest/package.nix { })
       (pkgs.writeShellScriptBin "backup-enroll-relay" ''
-        exec ${pkgs.python3.interpreter} -IS ${../packages/backup-protocol}/relay.py "$@"
+        exec ${pkgs.callPackage ../packages/service-manager/package.nix { }}/bin/backup-enroll-relay "$@"
       '')
       borgbackup
       cargo

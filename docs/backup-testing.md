@@ -11,6 +11,36 @@ paths and repository URL. All three timers are
 excluded from `timers.target`; tests start units explicitly. The marker in `/etc` identifies this disposable
 host, and privileged test scripts refuse to run without it.
 
+## Rust operator checks
+
+The Cargo workspace in `packages` shares one lock file for the host and
+workstation. The `service-manager` crate builds the Linux gateway, relay,
+enrollment handler, BBR connector and Borg supervisor with the `host` feature.
+The workstation package enables `workstation` for the interactive consoles,
+1Password access, signed authorization, maintenance and recovery. Both use
+the same command grammar and canonical version-one messages. Existing profiles,
+receipts and evidence stay in place. A host restart still requires the
+persistent journals and explicit resolution of interrupted lifecycle work.
+
+The remaining Python runtime adapters call the pinned Borg 1.4.5 API to
+preload the archiver, inspect manifests and chunks, or carry out a mutation
+under a Borg repository lock. Test fixtures use an independent implementation
+of the signing format to catch drift between the two Rust endpoints.
+
+Run each check separately on Linux before the nested drill.
+
+```sh
+set -eu
+for check in service-manager service-manager-clippy backup-admin backup-operator backup-guests deploy-guest; do
+  nix build --no-link --max-jobs 1 --cores 1 "path:.#checks.x86_64-linux.$check"
+done
+```
+
+`backup-admin` includes a local encrypted recovery and compaction rehearsal.
+`backup-operator` drives the installed commands through a pseudo-terminal
+with a synthetic vault and an encrypted signup receiver. Neither check
+contacts a hosted provider. Use the nested lab below for lifecycle changes.
+
 ## Bootstrap
 
 From a committed checkout, using a remote restricted to the outer test project:
@@ -435,8 +465,8 @@ health checks. These tests do not exercise a production guest release.
 Use the bootstrap procedure above with the test-only outer project. Import the
 two Debian images with aliases `hostlab-container` and `hostlab-vm`. Skip the
 shared-repository setup. Put the matching packaged versions of `backup-guests`,
-`deploy-guest` and `backup-admin` first on PATH. The lab needs the script
-and `packages/backup-protocol/relay.py` in their normal relative locations.
+`deploy-guest` and `backup-admin` first on PATH. Install the matching
+`backup-enroll-relay` on the lab host through its NixOS configuration.
 
 ```sh
 set -e
@@ -504,8 +534,8 @@ simulated clock. These fixtures never contact hosted storage.
 
 [Host exclusion drill](../tests/hostlab-maintenance.py) runs only in a fresh
 disposable NixOS test container named `maintenance-p78`. Supply packaged
-`backup-guests`, OpenSSH and Python on PATH. Pass the packaged backup-protocol
-directory as the first argument. The second argument selects a stage.
+`backup-guests`, OpenSSH and Python on PATH. Keep `hostlab-signing.py` beside the script.
+The only argument selects a stage.
 
 1. `setup` creates synthetic identities and an admin relay, acquires the real
    host lifecycle lock, then interrupts the session. Check that a competing
@@ -591,8 +621,8 @@ can enforce independent holds and protect verification and rollback pairs.
 ## Coverage, onboarding and monitoring
 
 Use a fresh disposable lab with the loopback provider, Debian fixture images
-and packaged commands from the signed enrollment drill. Copy the tests and
-protocol directory with their relative paths intact. Run from the tests
+and packaged commands from the signed enrollment drill. Copy the tests together, including
+`hostlab-signing.py`, and install the packaged relay. Run from the tests
 directory as root. Keep this run separate from the host loss drill.
 
 ```sh
@@ -909,8 +939,9 @@ The portable volume contains synthetic secrets. Never export it to Git,
 a shared log or an operator vault.
 
 Copy [hostlab-bootstrap.py](../tests/hostlab-bootstrap.py),
-[hostlab-loss.py](../tests/hostlab-loss.py) and the
-[relay](../packages/backup-protocol/relay.py) with their relative paths intact.
+[hostlab-loss.py](../tests/hostlab-loss.py) and
+[hostlab-signing.py](../tests/hostlab-signing.py) together. Install the matching
+`backup-enroll-relay` on both hosts.
 Use x86_64 Debian 13 images with the aliases specified above on the source
 only. The ACL probe uses the x86_64 Linux syscall number. In the source
 lab, from the tests directory, run the following stages in order.
@@ -1072,6 +1103,7 @@ Destroy the disposable outer VM at the end. Never run this on a service host.
 set -eu
 python3 tests/hostlab-bootstrap.py setup
 python3 tests/hostlab-console.py setup
+python3 tests/hostlab-console.py bbr
 python3 tests/hostlab-cutover.py prepare
 for kind in container virtual-machine; do
   python3 tests/hostlab-console.py enroll "$kind"
@@ -1097,7 +1129,7 @@ done
 The test substitutes loopback OpenSSH for Tailscale and a temporary vault for
 1Password. It exercises sudo, the unprivileged relay, a real SSH agent, SFTP
 replacement, restricted Borg writers, Incus and ZFS. The compaction fixture
-rejects a premature reclaim, then advances the decision clock only. The
+rejects a premature reclaim, then signs dated synthetic evidence in the lab. The
 drift fixture adds a snapshot after the removal preview and requires refusal.
 The loss fixture quarantines old client and host state on the same VM.
 Live provider behavior, real tailnet approval, workstation desktop integration
