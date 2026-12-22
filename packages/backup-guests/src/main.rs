@@ -500,7 +500,9 @@ fn cleanup_archived(
         backup_guests::rolling::publish(&cleaned, &manifest).map_err(|e| e.to_string())?;
     }
     store.advance(&cleaned)?;
-    if journal.binding.is_some() {
+    // Removal approved the existing snapshot GUIDs. Keep them until the
+    // locked worker has revalidated and deleted the owned volumes.
+    if journal.binding.is_some() && !store.is_final_backup() {
         if let Err(e) = backup_guests::rolling::evict(&cleaned) {
             eprintln!("Previous snapshot cleanup deferred: {e}");
         }
@@ -649,6 +651,11 @@ fn run_backup_locked(
                             ));
                         }
                         let mut batch = batch.lock().map_err(|_| "capture lock poisoned")?;
+                        if std::env::var_os("BACKUP_CANCEL_FILE")
+                            .is_some_and(|p| Path::new(&p).exists())
+                        {
+                            return Err("job cancelled before capture".into());
+                        }
                         check_capacity(instance)?;
                         let state = backend.instance(PROJECT, &instance.name)?;
                         if instance.identity.get("volatile.uuid") != Some(&state.id)

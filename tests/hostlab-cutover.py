@@ -48,7 +48,12 @@ def provision(service):
                *(["io.bus=virtiofs"] if kind=="virtual-machine" else []))
     locked("start",service)
     ready(service)
-    incus("exec",service,"--","sh","-ec","echo old >/persist/marker; echo kept >/persist-data/marker")
+    incus("exec",service,"--","sh","-ec",f"""
+echo old >/persist/marker
+echo kept >/persist-data/marker
+echo prod:{service}:persist:{service}-persist >/persist/.incus-service-volume
+echo prod:{service}:persist-data:{service}-persist-data >/persist-data/.incus-service-volume
+""")
     (root/(service+".uuid")).write_text(incus("config","get",service,"volatile.uuid"))
 
 
@@ -208,7 +213,7 @@ def retention():
     print("Signed evidence exported, verified and restored from an empty directory",flush=True)
 
 
-def compact():
+def compact(console_sudo=None):
     sid = service_id()
     binary = Path(f["shutil"].which("backup-admin"))
     closure = run("nix-store", "-qR", binary.parents[1]).splitlines()
@@ -237,19 +242,27 @@ def aged(prior, row, now):
 maintenance.reclaim_ready = aged
 workstation.main()
 """
-    host = Terminal("backup-guests", "maintenance", "compact", sid)
-    host.read(b"trusted workstation.")
-    client = Terminal("runuser", "-u", "admin", "--", admin/"start", "env",
-                      "BACKUP_ADMIN_BINARY=" + str(binary), "BACKUP_ADMIN_COMPACT=" + helper,
-                      "python3", "-ISB", "-c", simulate, modules, "compact", "profile", sid, folder)
-    client.read(b"code displayed on the host > ")
-    host.read(b"Verify maintenance code ")
-    client.answer(host.read(b"\n").strip())
+    if console_sudo:
+        simulate = simulate.replace("workstation.main()", "import console; console.main()")
+        client = Terminal("runuser", "-u", "admin", "--", admin/"start", "env",
+                          "BACKUP_ADMIN_BINARY=" + str(binary), "BACKUP_ADMIN_COMPACT=" + helper,
+                          "python3", "-ISB", "-c", simulate, modules, "compact", sid, folder)
+        console_sudo(client)
+    else:
+        host = Terminal("backup-guests", "maintenance", "compact", sid)
+        host.read(b"trusted workstation.")
+        client = Terminal("runuser", "-u", "admin", "--", admin/"start", "env",
+                          "BACKUP_ADMIN_BINARY=" + str(binary), "BACKUP_ADMIN_COMPACT=" + helper,
+                          "python3", "-ISB", "-c", simulate, modules, "compact", "profile", sid, folder)
+        client.read(b"code displayed on the host > ")
+        host.read(b"Verify maintenance code ")
+        client.answer(host.read(b"\n").strip())
     client.read(b"[y/N] > ", 300)
     client.answer("y")
     client.read(b"3/3  Verifying surviving data", 300)
     client.finish(600)
-    host.finish()
+    if not console_sudo:
+        host.finish()
     run("backup-guests", "doctor", name)
     print("Early reclaim refused. Simulated grace, compact, readback and signed release passed.")
 

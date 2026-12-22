@@ -693,7 +693,13 @@ Retention           {}",
         return Ok(());
     }
     private_terminal()?;
-    println!("1/3  Enroll and verify escrow. On the workstation run backup-admin enroll {name}");
+    if std::env::var_os("BACKUP_CONSOLE").is_some() {
+        println!("1/3  Enroll and verify escrow on this terminal");
+    } else {
+        println!(
+            "1/3  Enroll and verify escrow. On the workstation run backup-admin enroll {name}"
+        );
+    }
     enroll(&[name.to_string()], None)?;
     let records = all()?;
     let binding = &records[active(&records, name)?];
@@ -704,7 +710,22 @@ Retention           {}",
     let journals = JournalStore::inspect(Path::new("/var/lib/incus-backup/journals"))?;
     if last_matching_capture(&journals, &live, &id).is_none() {
         println!("2/3  First verified backup");
-        run_command(&cli::scope("run", &[name.to_string()])?)?;
+        if std::env::var_os("BACKUP_CONSOLE").is_some() {
+            // The first upload may take hours. Keep it alive across SSH loss
+            // and let a repeated onboard check the completed pair.
+            if !Command::new("/run/current-system/sw/bin/backup")
+                .args(["run", name])
+                .status()
+                .map_err(|e| e.to_string())?
+                .success()
+            {
+                return Err(format!(
+                    "Check backup jobs, then resume with backup enroll {name}"
+                ));
+            }
+        } else {
+            run_command(&cli::scope("run", &[name.to_string()])?)?;
+        }
     } else {
         println!("2/3  Existing capture found. Checking before taking any further action.")
     }
@@ -1518,13 +1539,28 @@ pub fn rotate_writer(name: &str, plan: bool) -> Result<()> {
     );
     store.begin_lifecycle(&operation, &["rotate-writer".into(), name.into()])?;
     let change = || -> Result<()> {
-        println!("Exclusion {operation}. Replace only the old line above with the following restricted entry.");
-        new.show_authorization()?;
-        approve("Old entry removed and replacement installed?")?;
+        if std::env::var_os("BACKUP_CONSOLE").is_some() {
+            let key = fs::read_to_string(Path::new(&new.credentials()).join("ssh-key.pub"))
+                .map_err(|e| e.to_string())?;
+            eprintln!(
+                "BACKUP/1 replace {} {}",
+                old.id,
+                key.split_whitespace().nth(1).ok_or("missing writer")?
+            );
+            approve("Writer change verified. Check denial on both ports?")?;
+        } else {
+            println!("Exclusion {operation}. Replace only the old line above with the following restricted entry.");
+            new.show_authorization()?;
+            approve("Old entry removed and replacement installed?")?;
+        }
         old.exchange(cfg, None, "deny")?;
-        println!(
-            "Old writer denied on both ports. Run backup-admin rotate-writer on the workstation."
-        );
+        if std::env::var_os("BACKUP_CONSOLE").is_some() {
+            println!("Old writer denied on both ports. Verifying the replacement.");
+        } else {
+            println!(
+                "Old writer denied on both ports. Run backup-admin rotate-writer on the workstation."
+            );
+        }
         if new.exchange(cfg, None, "rotate")? != repo {
             return Err("rotation repository mismatch".into());
         }
@@ -1630,6 +1666,11 @@ pub fn independent_maintenance(args: &[String]) -> Result<()> {
         "Maintenance exclusion {operation} for {}. Interrupted sessions require inspection.",
         binding.name
     );
+    if mode == "revoked" && std::env::var_os("BACKUP_CONSOLE").is_some() {
+        eprintln!("BACKUP/1 revoke {id}");
+        approve("Writer removed. Check denial on both ports?")
+            .map_err(|e| format!("{e}. {}", store.lifecycle_guidance(&operation)))?;
+    }
     if let Err(error) = binding.exchange(&cfg, None, mode) {
         return Err(format!("{error}. {}", store.lifecycle_guidance(&operation)));
     }

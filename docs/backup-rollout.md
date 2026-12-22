@@ -52,11 +52,11 @@ use the same deployment contract.
    presence. It does not restore data.
 2. Apply the [staged configuration](backup-instances.md#controlled-onboarding)
    with signed enrollment, automatic scheduling and pruning off. Open a fresh
-   admin session and run `nix run path:.#backup-admin -- check-profile` on
+   admin session and run `nix run path:.#backup -- check-profile` on
    the workstation before starting enrollment. Leave
    incremental root rotation off. Start with one low-impact service.
-   Run `sudo backup-guests onboard NAME --plan`, then repeat without
-   `--plan`. Follow the two-terminal enrollment prompts. Confirm the first
+   Run `nix run path:.#backup -- enroll NAME --plan`, then repeat without
+   `--plan` in the [same terminal](backup-console.md). Confirm the first
    full pair and escrow readback. Run `sudo backup-guests migration status NAME`.
 3. Test an isolated restore of that pair with networking fenced. Confirm
    both mounts, ownership, application data and image fingerprint. Check

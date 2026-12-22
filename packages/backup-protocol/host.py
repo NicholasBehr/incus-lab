@@ -72,7 +72,10 @@ def bind_server(service):
     address.chmod(0o600)
     listener.listen(1)
     listener.settimeout(1800)
-    print("Ready for the matching backup-admin command on the trusted workstation.", file=sys.stderr, flush=True)
+    if os.environ.get("BACKUP_CONSOLE"):
+        print("BACKUP/1 ready", service, file=sys.stderr, flush=True)
+    else:
+        print("Ready for the matching backup-admin command on the trusted workstation.", file=sys.stderr, flush=True)
     try:
         connection, _ = listener.accept()
         _, peer, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
@@ -113,9 +116,15 @@ def cleanup(call, req, repository, archive):
         require(not inventory(call, url(req), repository)[1], "probe cleanup incomplete")
 
 
+def announce(message):
+    if os.environ.get("BACKUP_CONSOLE"):
+        print("BACKUP/1 challenge", hashlib.sha256(encode(message)).hexdigest(), file=sys.stderr, flush=True)
+
+
 def exchange(stream, directory, ctx, req, call, password):
     trust = ctx["trust"]
     signer = trust["signer"]
+    announce(req)
     send(stream, req)
     approval = verify(receive(stream), "authorize", signer)
     fields(approval, "request observed")
@@ -204,7 +213,10 @@ def bootstrap(stream, directory, ctx, writer, key, pins, password, operation):
     if sys.argv[1:2] == ["rotate"]:
         hello["rotation"] = True
     code = hashlib.sha256(encode(hello)).hexdigest()[:16]
-    print(f"Compare on your trusted workstation. Recovery code {code}", file=sys.stderr, flush=True)
+    if os.environ.get("BACKUP_CONSOLE"):
+        announce(hello)
+    else:
+        print(f"Compare on your trusted workstation. Recovery code {code}", file=sys.stderr, flush=True)
     send(stream, hello)
     purpose = "writer-rotation" if hello.pop("rotation", False) else "bootstrap"
     approval = verify(receive(stream), purpose, trust["signer"])
@@ -298,11 +310,16 @@ def maintenance(stream, ctx, writer, mode, directory):
     previous = release(directory, ctx, writer)
     if previous:
         challenge["previous"] = previous["evidence"]
-    print('Verify maintenance code', hashlib.sha256(encode(challenge)).hexdigest()[:16], file=sys.stderr, flush=True)
+    if os.environ.get("BACKUP_CONSOLE"):
+        challenge["expires"] = int(time.time()) + 86400
+        announce(challenge)
+    else:
+        print('Verify maintenance code', hashlib.sha256(encode(challenge)).hexdigest()[:16], file=sys.stderr, flush=True)
     send(stream, challenge)
     envelope = receive(stream)
     body = verify(envelope, "maintenance-release", ctx["trust"]["signer"])
     fields(body, "challenge evidence policy" if "policy" in body else "challenge evidence")
+    require(time.time() <= challenge.get("expires", float("inf")), "maintenance session expired")
     require(body["challenge"] == challenge, "wrong maintenance session")
     hexid(body["evidence"])
     save(directory / "last-maintenance.json", envelope)

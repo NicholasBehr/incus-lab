@@ -1,5 +1,8 @@
 # Rebuild after losing an Incus host
 
+Use the [single-terminal backup CLI](backup-console.md) for the workstation-led flow.
+The separate commands below also support manual operation and diagnosis.
+
 This is a pilot runbook. A host backup is outside the design. Recovery needs
 an independent reviewed Git checkout with pinned revisions, the administrator
 1Password vault and a surviving Storage Box. Never restore a host registry,

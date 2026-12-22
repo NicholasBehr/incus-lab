@@ -108,7 +108,7 @@ else:
     print(json.dumps(d))
 """)
     shutil.copyfile(Path(__file__).parent.parent/"packages/backup-protocol/relay.py", admin/"relay.py")
-    script(admin/"tailscale", '#!/bin/sh\nexec python3 "$HOME/relay.py" "$4"\n')
+    script(admin/"tailscale", '#!/bin/sh\nfor service do :; done\nexec python3 "$HOME/relay.py" "$service"\n')
     script(admin/"start", '''#!/bin/sh
 set -eu
 cd "$HOME"
@@ -262,6 +262,10 @@ def create(typ, name=None):
         client.answer("y")
         client.finish()
         print("Signed enrollment complete",flush=True)
+    finish_create(name, wizard)
+
+
+def finish_create(name, wizard):
     # Debian fixtures emulate the Nix guest initialization binary and
     # canonical per-volume identity markers. /run is noexec on Debian VMs.
     wizard.read(b"initializing persistent state",180)

@@ -76,6 +76,13 @@
       pkgs = import nixpkgs { inherit system overlays; };
       workstation =
         target: (import nixpkgs { system = target; }).callPackage ./packages/backup-admin/package.nix { };
+      backupConsole =
+        target:
+        (workstation target).overrideAttrs (old: {
+          meta = old.meta // {
+            mainProgram = "backup";
+          };
+        });
       backupPackage = pkgs.callPackage ./packages/backup-guests/package.nix { };
       serviceDeployPackage = pkgs.callPackage ./packages/deploy-guest/package.nix { };
       guestStatePackage = pkgs.callPackage ./packages/guest-state/package.nix { };
@@ -222,9 +229,12 @@
       ) self.checks.${system};
 
       formatter.${system} = pkgs.nixfmt;
+      packages.aarch64-linux.backup = backupConsole "aarch64-linux";
+      packages.aarch64-darwin.backup = backupConsole "aarch64-darwin";
       packages.aarch64-linux.backup-admin = workstation "aarch64-linux";
       packages.aarch64-darwin.backup-admin = workstation "aarch64-darwin";
       packages.${system} = {
+        backup = backupConsole system;
         backup-admin = workstation system;
         guest-changes = pkgs.writeShellApplication {
           name = "guest-changes";

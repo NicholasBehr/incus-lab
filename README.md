@@ -20,6 +20,7 @@ Agents use credentials restricted to `test`.
 
 | CLI | Runs on | Responsibility |
 | --- | --- | --- |
+| [`backup`](docs/backup-console.md) | Host or workstation | Run host jobs from either terminal. Start enrollment, review, rotation, compaction and recovery on the workstation. |
 | `deploy-guest` | Host | Import build images and create, rotate or retire live services. |
 | `backup-guests` | Host | Capture, inspect, verify and expire recovery points. Restore a service from local ZFS or Borg. Coordinate lifecycle locks and interrupted operations. |
 | `backup-admin` | Workstation | Authorize restricted writers, escrow recovery material and review signed inventories. |
@@ -29,9 +30,8 @@ Agents use credentials restricted to `test`.
 Run `deploy-guest` and `backup-guests` as root on the Incus host. Run guest
 `enroll-service` commands as root in the instance's Incus UI terminal. Host
 credentials use `sudo enroll-service` in the host's own terminal. For Borg,
-follow the [supervised cutover](docs/backup-rollout.md) and pair
-`sudo backup-guests onboard NAME` with `backup-admin enroll NAME` on the
-workstation. Credential names are declared per service. `enroll-service list`
+follow the [supervised cutover](docs/backup-rollout.md) and use
+`nix run path:.#backup -- enroll NAME` on the workstation. Credential names are declared per service. `enroll-service list`
 shows which are available.
 
 ### deploy-guest
