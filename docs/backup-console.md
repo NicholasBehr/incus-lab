@@ -19,6 +19,25 @@ profile use `backup --profile FILE COMMAND ...`. The host installs its own
 `backup` executable. Never copy the workstation profile, agent or vault
 credentials onto the host to run it.
 
+## Choosing the command
+
+| Task | Command |
+| --- | --- |
+| Create, change or retire a service | `deploy create`, `upgrade`, `rotate` or `remove` |
+| Connect backups to a running deployment | `backup enroll` |
+| Enroll application credentials | `deploy setup` |
+| Check current and available releases or application readiness | `deploy status` or `deploy health` |
+| Review local protection, check policy deadlines, check remote pairs | `backup status`, `backup health`, `backup doctor` respectively |
+| List captures on the host or independently compare escrow and provider history | `backup history` or workstation `backup inventory` |
+| Check retained snapshot contents or read repository data | `backup verify NAME --compare` or `backup verify NAME` |
+| Change the instance root or replace a repository writer | `deploy rotate` or `backup rotate-writer` |
+| Revert to a local paired snapshot, recover a Borg archive, rebuild a lost host | `deploy rollback`, `backup restore`, `backup recover-host` respectively |
+| Stop a backup job or abandon an unused service reservation | `backup cancel JOB` or `deploy cancel-reservation NAME` |
+
+Each command owns its own job list and follow operation. `backup deploy`,
+`backup maintenance --plan` and `backup revoked` remain compatibility
+spellings for existing operators. New procedures use the commands above.
+
 ## What happens during enrollment
 
 1. The workstation requests an interactive Tailscale SSH session as admin
@@ -50,8 +69,9 @@ credentials onto the host to run it.
    Reuse the original reservation and local intent after a failed enrollment.
    Stop on identity drift. Preserve any installed writer for inspection.
 
-For a new instance, use `backup deploy create NAME IMAGE --plan` followed
-by the same command without the flag. Resume with `backup deploy resume NAME`.
+For a new instance, use the [deployment console](deploy-console.md). Review
+`deploy create NAME IMAGE --plan` and apply by omitting the flag. Resume with
+`deploy resume NAME`.
 This uses the host deployment contract, locks and verified image. Application
 credential setup still happens inside the guest. Use the
 [cutover checklist](backup-rollout.md) to activate scheduling separately.
@@ -85,13 +105,13 @@ Prune uses the host's interactive preview and signed removal policy.
 
 ## Workstation administration
 
-- `backup inventory` and `backup maintenance --plan` independently inspect
+- `backup inventory` and `backup inventory --details` independently inspect
   escrow and repository metadata. Use a full service ID when a name has
   multiple histories. `backup audit NAME` records holds, approved removals
   and recovery evidence. Keep the resulting digest independently.
 - `backup rotate-writer NAME` replaces the exact old rule under exclusion,
   checks both ports deny the previous identity and verifies the new writer.
-  Renew the audit. After retirement use `backup revoked NAME` to remove the
+  Renew the audit. After retirement use `backup revoke-writer NAME` to remove the
   writer and attest to denial.
 - Use `backup evidence export ID DIRECTORY` to an independent destination.
   Follow the [maintenance safeguards](backup-maintenance.md) before

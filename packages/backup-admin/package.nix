@@ -45,6 +45,7 @@ rustPlatform.buildRustPackage {
           python3
         ]
       }
+    makeWrapper $out/bin/backup $out/bin/deploy --add-flags "--deployment"
     wrapProgram $out/bin/backup-admin --set BACKUP_ADMIN_COMPACT ${compact} --prefix PATH : ${
       lib.makeBinPath [
         age
@@ -57,6 +58,7 @@ rustPlatform.buildRustPackage {
   '';
   doInstallCheck = true;
   installCheckPhase = ''
+    $out/bin/deploy --help
     $out/bin/backup --help
     $out/bin/backup-admin doctor
     $out/bin/backup-admin self-test
@@ -72,6 +74,7 @@ rustPlatform.buildRustPackage {
     export BACKUP_ADMIN_COMPACT=${compact}
     python3 -ISB ${../../tests/backup-protocol.py} ${../backup-protocol}
     BACKUP_ADMIN_BINARY="$out/bin/backup-admin" python3 -ISB ${../../tests/backup-console.py} ${../backup-protocol}
+    python3 -ISB ${../../tests/deployment-console.py} ${../backup-protocol}
     admin=$out/bin/backup-admin
     admin="$admin" bash ${./check.sh}
   '';

@@ -25,12 +25,15 @@ On the host or workstation
 
 On a trusted workstation
   init [PROFILE]                         check-profile [PROFILE]
-  enroll NAME [--plan]                   deploy create NAME IMAGE [--plan]
-  deploy resume NAME                     rotate-writer NAME
-  inventory [SERVICE_ID]                 maintenance [--plan]
-  audit NAME_OR_ID                       revoked NAME_OR_ID
+  enroll NAME [--plan]                   inventory [NAME_OR_ID] [--details]
+  rotate-writer NAME_OR_ID               revoke-writer NAME_OR_ID
+  audit NAME_OR_ID
   compact NAME_OR_ID EVIDENCE_DIRECTORY  recover-host [--plan]
   evidence export|import ID DIRECTORY    profile escrow
+
+Status summarizes local state. Health checks protection deadlines. Doctor also
+checks remote recovery pairs. Restore selects a Borg archive. For local ZFS
+rollback, instance creation and retirement use deploy.
 
 Use --profile FILE before the command to select a different workstation profile.
 Run and verify continue on the host after disconnect. Follow shows the job log.
@@ -45,7 +48,10 @@ def validate(args):
              "history": {"--latest", "--verify", "--details", "--json"},
              "status": {"--details", "--json"}, "health": {"--json"},
              "doctor": {"--json"}, "prune": {"--plan"}}
-    if action in flags:
+    if action == "fleet":
+        import deployment
+        deployment.validate(rest)
+    elif action in flags:
         options = [x for x in rest if x.startswith("-")]
         targets = [name(x) for x in rest if not x.startswith("-")]
         require(len(targets) <= 1 and len(set(options)) == len(options)
@@ -113,7 +119,7 @@ def follow(job):
         cursor.unlink(missing_ok=True)
 
 
-def launch(args):
+def launch(args, plan=None):
     action = args[0]
     command = [x for x in args if x != "--detach"]
     if action == "run":
@@ -124,10 +130,14 @@ def launch(args):
     path = JOBS / job
     path.mkdir(mode=0o700, parents=True)
     (path / "command").write_text(" ".join(command))
+    if plan is not None:
+        import json
+        (path / "review").write_text(json.dumps(plan))
     subprocess.run(["systemd-run", "--quiet", "--unit=" + unit(job), "--property=Type=exec",
                     "--property=UMask=0077", "--property=TimeoutStopSec=90s",
                     BIN + "backup", "_worker", job], check=True)
-    print(f"Job {job}   backup follow {job}", flush=True)
+    tool = "deploy" if action == "fleet" else "backup"
+    print(f"Job {job}   {tool} follow {job}", flush=True)
     if "--detach" not in args:
         follow(job)
 
@@ -136,6 +146,11 @@ def worker(job):
     path = JOBS / hexid(job, 16)
     args = (path / "command").read_text().split()
     validate(args)
+    if args[0] == "fleet":
+        import deployment
+        code = deployment.batch(path, args[1:])
+        (path / "exit").write_text(str(code))
+        sys.exit(code)
     require(args[0] in ("run","verify") and "--plan" not in args, "Invalid job")
     if args[0] == "run":
         args.append("--yes")
@@ -148,6 +163,15 @@ def worker(job):
 def gateway(args):
     if not args or args == ["--help"]:
         return print(HELP)
+    if args in (["fleet"], ["fleet","--help"]):
+        import deployment
+        return print(deployment.HELP)
+    if args[0] in ("_setup","_bootstrap") and os.geteuid() == 0:
+        import deployment
+        if args[0] == "_bootstrap" and len(args)==2:
+            return deployment.receive_admin(name(args[1]))
+        require(args[0]=="_setup" and len(args) in (4,5),HELP)
+        return deployment.configure(name(args[1]),args[2],hexid(args[3]),*args[4:])
     if args[0] == "_worker" and len(args) == 2 and os.geteuid() == 0:
         return worker(args[1])
     remote = args[0] == "_remote"
@@ -157,22 +181,33 @@ def gateway(args):
         args = args[2:]
     validate(args)
     action, *rest = args
+    deployment_jobs = action == "fleet" and rest[0] in ("jobs","follow")
+    if deployment_jobs:
+        action, *rest = rest
     if os.geteuid() != 0:
         os.execv("/run/wrappers/bin/sudo", ["sudo", BIN + "backup", *sys.argv[1:]])
+    if action == "fleet":
+        import deployment
+        return deployment.host(sys.modules[__name__], rest, remote)
     if action == "jobs":
         print("JOB               STATE          COMMAND   (this boot)")
         for path in sorted(JOBS.glob("*/command"), key=lambda p: p.stat().st_mtime, reverse=True):
             job = path.parent.name
-            print(f"{job}  {state(job):13}  {path.read_text()}")
+            command = path.read_text()
+            if command.startswith("fleet ") == deployment_jobs:
+                print(f"{job}  {state(job):13}  {command.removeprefix('fleet ')}")
         return
     if action in ("follow","cancel"):
         job = rest[0]
         path = JOBS / job
         require((path / "command").is_file(), "Unknown job this boot")
+        is_deployment = (path / "command").read_text().startswith("fleet ")
+        require(is_deployment == deployment_jobs,"Use deploy follow for deployments and backup follow for backups.")
         if action == "follow":
             return follow(job)
         require(state(job) in ("active","activating"), "Job is no longer running")
-        if (path / "command").read_text().split()[0] == "verify":
+        job_action = (path / "command").read_text().split()[0]
+        if job_action == "verify":
             subprocess.run(["systemctl","stop",unit(job)], check=True)
         else:
             (path / "cancel").touch()

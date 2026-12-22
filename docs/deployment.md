@@ -1,5 +1,7 @@
 # Deploy and rotate a guest
 
+For guided operation from a workstation or the host, see the [deployment console](deploy-console.md). The commands below cover the underlying host tools.
+
 Run these commands as the operator **on the Incus host**. The host bundles
 `deploy-guest`, `enroll-service`, `gh` and `backup-guests`. The CLI always uses
 the local Incus socket and acquires the backup lifecycle lock automatically.

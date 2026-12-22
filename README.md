@@ -21,6 +21,7 @@ Agents use credentials restricted to `test`.
 | CLI | Runs on | Responsibility |
 | --- | --- | --- |
 | [`backup`](docs/backup-console.md) | Host or workstation | Run host jobs from either terminal. Start enrollment, review, rotation, compaction and recovery on the workstation. |
+| [`deploy`](docs/deploy-console.md) | Host or workstation | Inspect releases, provision services, configure credentials, rotate roots, roll back and retire instances. |
 | `deploy-guest` | Host | Import build images and create, rotate or retire live services. |
 | `backup-guests` | Host | Capture, inspect, verify and expire recovery points. Restore a service from local ZFS or Borg. Coordinate lifecycle locks and interrupted operations. |
 | `backup-admin` | Workstation | Authorize restricted writers, escrow recovery material and review signed inventories. |

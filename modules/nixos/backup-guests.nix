@@ -29,11 +29,14 @@ let
   ) cfg.perInstance.monitoring.failureUnit;
   bridge = separate && enrollment != null;
   console = pkgs.writeShellScriptBin "backup" ''
-    export PATH=${pkgs.systemd}/bin:/run/current-system/sw/bin
+    export PATH=${pkgs.systemd}/bin:${pkgs.age}/bin:/run/current-system/sw/bin
     export BACKUP_HOST_RUNNER=${
       if cfg.package == null then "/bin/false" else "${cfg.package}/bin/backup-guests"
     }
     exec ${pkgs.python3.interpreter} -IS ${../../packages/backup-protocol}/gateway.py "$@"
+  '';
+  deployConsole = pkgs.writeShellScriptBin "deploy" ''
+    exec ${console}/bin/backup fleet "$@"
   '';
   relay = pkgs.writeShellScriptBin "backup-enroll-relay" ''
     exec ${pkgs.python3.interpreter} -IS ${../../packages/backup-protocol/relay.py} "$@"
@@ -295,7 +298,11 @@ in
 
   config = mkIf cfg.enable {
     users.groups.backup-session-list = mkIf bridge { members = [ "admin" ]; };
-    environment.systemPackages = [ console ] ++ lib.optional bridge relay;
+    environment.systemPackages = [
+      console
+      deployConsole
+    ]
+    ++ lib.optional bridge relay;
     boot.kernelModules = lib.optional (separate && cfg.perInstance.bbr) "tcp_bbr";
     environment.etc =
       if separate then
