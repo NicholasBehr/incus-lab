@@ -1306,8 +1306,19 @@ fn recover_local(project: &str, name: &str, point: &str, inspect: bool, yes: boo
     }
     let mut lock = supervisor()?;
     lock.arg("--wait");
-    let (source, token) =
-        prepare_root_change(&config()?, project, name, "rollback", point, yes, &mut lock)?;
+    let (source, token) = prepare_root_change(
+        &config()?,
+        project,
+        name,
+        "rollback",
+        point,
+        if yes {
+            Consent::Explicit
+        } else {
+            Consent::Prompt
+        },
+        &mut lock,
+    )?;
     execute(lock.arg("--").arg(std::env::current_exe()?).args([
         "--local-restore-worker",
         project,

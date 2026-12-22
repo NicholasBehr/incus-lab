@@ -181,14 +181,21 @@ def restore(service, kind):
 def explicit(service, kind):
     image = fixture["build_image"](kind, "three")
     assert image in execute("upgrade", service, "1.0.3", "--plan")
-    refused = subprocess.run(
-        ["deploy-guest", "upgrade", "prod", service, image, "--yes-resources"],
-        env=dict(os.environ, DEPLOY_REVIEWED_PLAN="0" * 64),
-        capture_output=True,
-        check=False,
-    )
-    assert refused.returncode != 0 and b"upgrade plan changed" in refused.stderr
-    assert b"running required off-host backup" not in refused.stderr
+    review = json.loads(run("deploy-guest", "upgrade-path", "prod", service, image))["review"]
+    for key, message in (("uuid", b"upgrade route changed"), ("token", b"upgrade plan changed")):
+        changed = json.loads(json.dumps(review))
+        if key == "uuid":
+            changed["route"]["uuid"] = "replacement"
+        else:
+            changed["token"] = "0" * 64
+        refused = subprocess.run(
+            ["deploy-guest", "--apply-upgrade"],
+            input=json.dumps(changed).encode(),
+            capture_output=True,
+            check=False,
+        )
+        assert refused.returncode != 0 and message in refused.stderr, refused.stderr
+        assert b"running required off-host backup" not in refused.stderr
     t = client("upgrade", service, "1.0.3")
     sudo(t)
     yes(t, b"upgrade 1 service(s)")

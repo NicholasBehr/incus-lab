@@ -495,7 +495,11 @@ fn finish(name: &str, upgraded: bool) -> Result<()> {
     println!("Recovery point verified for {name}.");
     Ok(())
 }
-fn run(mut args: Vec<String>) -> Result<()> {
+fn run(args: Vec<String>) -> Result<()> {
+    run_with_review(args, None)
+}
+
+fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> {
     require(
         unsafe { libc::geteuid() } == 0,
         "run deploy-guest as root on the Incus host",
@@ -519,9 +523,24 @@ fn run(mut args: Vec<String>) -> Result<()> {
     }
     if let [action, project, service, target] = args.as_slice() {
         if action == "upgrade-path" && project == "prod" {
-            println!("{}", upgrade::path(&config()?, service, target)?);
+            let (review, summary) = upgrade::Review::new(&config()?, service, target)?;
+            println!("{}", json!({"review":review,"summary":summary}));
             return Ok(());
         }
+    }
+    if args == ["--apply-upgrade"] {
+        let review: upgrade::Review = serde_json::from_reader(std::io::stdin().lock())?;
+        return review.execute(&config()?, |step, token| {
+            run_with_review(
+                vec![
+                    "upgrade".into(),
+                    "prod".into(),
+                    review.service.clone(),
+                    step.image.clone(),
+                ],
+                Some(token),
+            )
+        });
     }
     if args == ["sync", "prod"] {
         return releases::sync(&config()?);
@@ -648,8 +667,8 @@ fn run(mut args: Vec<String>) -> Result<()> {
             project == "prod" && Path::new("/etc/backup-guests-instances.json").try_exists()?;
         let name = &args[2];
         if preview && action == "upgrade" {
-            let token = review_root_change(&config, project, name, action, &args[3])?;
-            println!("Reviewed plan {token}");
+            let (_, summary) = review_root_change(&config, project, name, &args[3], None)?;
+            print!("{summary}");
             return Ok(());
         }
         if preview && action == "remove" {
@@ -752,7 +771,11 @@ fn run(mut args: Vec<String>) -> Result<()> {
                 &args[2],
                 action,
                 &args[3],
-                yes_option.is_some(),
+                match reviewed {
+                    Some(token) => Consent::Reviewed(token),
+                    None if yes_option.is_some() => Consent::Explicit,
+                    None => Consent::Prompt,
+                },
                 &mut lock,
             )?;
             expected = source;
@@ -903,8 +926,8 @@ fn main() {
             Err("recovery moved to backup-guests restore PROJECT [NAME [POINT]]".into())
         }
         Some(
-            "health" | "sync" | "import" | "create" | "upgrade" | "upgrade-path" | "remove"
-            | "resume" | "status" | "cancel" | "--locked",
+            "--apply-upgrade" | "health" | "sync" | "import" | "create" | "upgrade"
+            | "upgrade-path" | "remove" | "resume" | "status" | "cancel" | "--locked",
         ) => run(args),
         _ => Err(HELP.into()),
     };

@@ -109,7 +109,7 @@ class Deployment(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             plan = [
-                [s, {"steps": [{"image": "a" * 64, "version": "1.0.1"}]}, "b" * 64]
+                dict(service=s, token="a" * 64, route={"steps": []})
                 for s in ("first", "second", "third")
             ]
             (root / "review").write_text(json.dumps(plan))
@@ -120,23 +120,8 @@ class Deployment(unittest.TestCase):
             ) as run:
                 self.assertEqual(d.batch(root, ["upgrade", "--all"]), 3)
                 self.assertEqual(run.call_count, 2)
-                self.assertEqual(run.call_args.kwargs["env"]["DEPLOY_REVIEWED_PLAN"], "b" * 64)
-                self.assertIn("a" * 64, run.call_args.args[0])
-
-    def test_intermediate_drift_stops_before_next_step(self):
-        steps = [{"version": "1.0.2", "image": "a" * 64}, {"version": "1.0.3", "image": "b" * 64}]
-        plan = {"uuid": "original", "from": "c" * 64, "steps": steps}
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            (root / "review").write_text(json.dumps([["app", plan, "d" * 64]]))
-            changed = {"uuid": "replacement", "from": steps[0]["image"], "steps": steps[1:]}
-            with (
-                patch.object(d, "route", return_value=changed),
-                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run,
-            ):
-                with self.assertRaisesRegex(protocol.Refused, "route changed"):
-                    d.batch(root, ["upgrade", "app"])
-                self.assertEqual(run.call_count, 1)
+                self.assertEqual(json.loads(run.call_args.kwargs["input"]), plan[1])
+                self.assertEqual(run.call_args.args[0], [d.DEPLOY, "--apply-upgrade"])
 
     def test_immich_private_packet(self):
         import base64

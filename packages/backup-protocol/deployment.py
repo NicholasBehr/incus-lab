@@ -261,23 +261,6 @@ def route(service, fp):
     return read([DEPLOY, "upgrade-path", "prod", name(service), hexid(fp)])
 
 
-def preview(service, step, previous=None):
-    env = os.environ.copy()
-    if previous:
-        env["DEPLOY_PREVIOUS_STEP"] = previous
-    proc = subprocess.run(
-        [DEPLOY, "upgrade", "prod", service, step["image"], "--plan"],
-        stdout=subprocess.PIPE,
-        text=True,
-        env=env,
-        check=False,
-    )
-    summary, sep, token = proc.stdout.rpartition("Reviewed plan ")
-    require(proc.returncode == 0 and sep, f"Upgrade preflight failed for {service}")
-    print(summary, end="")
-    return hexid(token.strip())
-
-
 def review(args):
     _, target, *rest = args
     requested = next((v for v in rest if not v.startswith("--")), None)
@@ -306,13 +289,15 @@ def review(args):
             row["phase"] == "protected" and row["instance"] == "Running",
             f"{service} is not running and protected. Inspect deploy status.",
         )
-        plan = route(service, fp)
+        response = route(service, fp)
+        review_data = response["review"]
+        plan = review_data["route"]
         steps = plan["steps"]
         require(
             plan["from"] == row["root"] and steps[-1]["image"] == fp, "Release changed. Review again."
         )
         print(service, " → ".join([row["current"], *[s["version"] for s in steps]]), flush=True)
-        token = preview(service, steps[0])
+        print(response["summary"], end="")
         for before, step in zip(steps, steps[1:]):
             print(
                 f"Then {step['version']}   root {step['image'][:12]}   revision {step['revision'][:12]}"
@@ -330,37 +315,23 @@ def review(args):
             ):
                 if old.get(field) != new.get(field):
                     print(f"  {field}   {old.get(field)} → {new.get(field)}")
-        plans.append([service, plan, token])
+        plans.append(review_data)
     return plans
 
 
 def batch(path, args):
     plans = json.loads((path / "review").read_bytes())
     require(args[0] == "upgrade" and plans, HELP)
-    for service, plan, token in plans:
-        steps = plan["steps"]
-        for i, step in enumerate(steps):
-            fp = hexid(step["image"])
-            print(f"Upgrading {name(service)} to {step['version']} ({i + 1}/{len(steps)})", flush=True)
-            if i:
-                previous = steps[i - 1]["image"]
-                require(
-                    route(service, steps[-1]["image"])
-                    == {**plan, "steps": steps[i:], "from": previous},
-                    "Upgrade route changed. Review again.",
-                )
-                token = preview(service, step, previous)
-            result = subprocess.run(
-                [DEPLOY, "upgrade", "prod", service, fp, "--yes-resources"],
-                env=dict(os.environ, DEPLOY_REVIEWED_PLAN=hexid(token)),
-                check=False,
+    for reviewed in plans:
+        service = name(reviewed["service"])
+        result = subprocess.run(
+            [DEPLOY, "--apply-upgrade"], input=json.dumps(reviewed).encode(), check=False
+        )
+        if result.returncode:
+            print(
+                f"Stopped at {service}. Inspect deploy status {service} before continuing.", flush=True
             )
-            if result.returncode:
-                print(
-                    f"Stopped at {service}. Inspect deploy status {service} before continuing.",
-                    flush=True,
-                )
-                return result.returncode
+            return result.returncode
     return 0
 
 

@@ -82,9 +82,89 @@ pub(super) fn check(
     )
 }
 
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub version: String,
+    pub image: String,
+    revision: String,
+    spec: Spec,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    uuid: String,
+    from: String,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Review {
+    pub service: String,
+    pub route: Route,
+    pub token: String,
+}
+
+impl Review {
+    pub fn new(config: &Config, service: &str, target: &str) -> Result<(Self, String)> {
+        let route = path(config, service, target)?;
+        let first = route.steps.first().ok_or("empty upgrade route")?;
+        let (token, summary) = review_root_change(config, "prod", service, &first.image, None)?;
+        Ok((
+            Self {
+                service: service.into(),
+                route,
+                token,
+            },
+            summary,
+        ))
+    }
+
+    // Rebind each approved step to the current service before the safety
+    // capture. The lock supervisor independently checks the storage plan.
+    pub fn execute(
+        &self,
+        config: &Config,
+        mut apply: impl FnMut(&Step, &str) -> Result<()>,
+    ) -> Result<()> {
+        let steps = &self.route.steps;
+        let target = &steps.last().ok_or("empty upgrade route")?.image;
+        for (i, step) in steps.iter().enumerate() {
+            let current = path(config, &self.service, target)?;
+            let before = if i == 0 {
+                &self.route.from
+            } else {
+                &steps[i - 1].image
+            };
+            require(
+                current.uuid == self.route.uuid
+                    && current.from == *before
+                    && current.steps == steps[i..],
+                "upgrade route changed. Review again",
+            )?;
+            let token = if i == 0 {
+                self.token.clone()
+            } else {
+                review_root_change(config, "prod", &self.service, &step.image, Some(before))?.0
+            };
+            println!(
+                "Upgrading {} to {} ({}/{})",
+                self.service,
+                step.version,
+                i + 1,
+                steps.len()
+            );
+            apply(step, &token)?;
+        }
+        Ok(())
+    }
+}
+
 // Resolve every prerequisite before starting downtime. Nested requirements
 // are finite because every edge goes to a strictly earlier release.
-pub fn path(config: &Config, service: &str, target: &str) -> Result<Value> {
+fn path(config: &Config, service: &str, target: &str) -> Result<Route> {
     require(
         name(service) && hex(target, &[64]),
         "invalid service or target",
@@ -153,17 +233,19 @@ pub fn path(config: &Config, service: &str, target: &str) -> Result<Value> {
         pending.extend(stops(current, v, &spec.upgrade_via)?);
         steps.insert(
             v,
-            json!({
-                "version":image["properties"]["user.service.version"],
-                "image":fp,
-                "revision":revision,
-                "spec":spec
-            }),
+            Step {
+                version: format!("{}.{}.{}", v[0], v[1], v[2]),
+                image: fp.into(),
+                revision,
+                spec,
+            },
         );
     }
-    Ok(
-        json!({"uuid":source.uuid,"from":source.image,"steps":steps.into_values().collect::<Vec<_>>()}),
-    )
+    Ok(Route {
+        uuid: source.uuid,
+        from: source.image,
+        steps: steps.into_values().collect(),
+    })
 }
 
 #[cfg(test)]

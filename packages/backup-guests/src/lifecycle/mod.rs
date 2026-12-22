@@ -1054,7 +1054,7 @@ fn checked_operation(
             .clone()
             .unwrap_or_else(crate::policy::Policy::legacy);
         if before != after {
-            println!(
+            eprintln!(
                 "Backup policy change for {instance}\n  Current  {}\n  Proposed {}",
                 serde_json::to_string(&before)?,
                 serde_json::to_string(&after)?
@@ -1068,13 +1068,13 @@ pub fn review_root_change(
     config: &Config,
     project: &str,
     instance: &str,
-    action: &str,
     target: &str,
-) -> Result<String> {
-    let op = checked_operation(config, project, instance, action, target)?;
-    if let Some(expected) = std::env::var_os("DEPLOY_PREVIOUS_STEP") {
+    previous: Option<&str>,
+) -> Result<(String, String)> {
+    let op = checked_operation(config, project, instance, "upgrade", target)?;
+    if let Some(expected) = previous {
         require(
-            expected.to_str() == Some(&op.plan.source.image),
+            expected == op.plan.source.image,
             "intermediate root changed",
         )?;
         let prior = op.previous;
@@ -1094,9 +1094,19 @@ pub fn review_root_change(
             )?;
         }
     }
-    println!("Root {} -> {}", op.plan.source.image, op.plan.target_image);
-    print!("{}", op.plan.confirmation_summary()?);
-    op.plan.token()
+    let summary = format!(
+        "Root {} -> {}\n{}",
+        op.plan.source.image,
+        op.plan.target_image,
+        op.plan.confirmation_summary()?
+    );
+    Ok((op.plan.token()?, summary))
+}
+
+pub enum Consent<'a> {
+    Prompt,
+    Explicit,
+    Reviewed(&'a str),
 }
 
 pub fn prepare_root_change(
@@ -1105,24 +1115,22 @@ pub fn prepare_root_change(
     instance: &str,
     action: &str,
     target: &str,
-    yes: bool,
+    consent: Consent<'_>,
     lock: &mut Command,
 ) -> Result<(Option<BackupSource>, String)> {
     let op = checked_operation(config, project, instance, action, target)?;
-    if action == "upgrade" {
-        if let Some(token) = std::env::var_os("DEPLOY_REVIEWED_PLAN") {
-            require(
-                token.to_str() == Some(op.plan.token()?.as_str()),
-                "upgrade plan changed after review",
-            )?;
-        }
-    }
-    confirm_operation(&op.plan, yes)?;
     let approved = op.plan.token()?;
+    if let Consent::Reviewed(token) = consent {
+        require(
+            action == "upgrade" && token == approved,
+            "upgrade plan changed after review",
+        )?;
+    }
+    confirm_operation(&op.plan, !matches!(consent, Consent::Prompt))?;
     let mut expected = None;
     if project == "prod" {
         let before = if op.spec.instance_type == "virtual-machine" {
-            Some(image_spec(config, project, &op.plan.source.image)?.0)
+            Some(op.previous)
         } else {
             None
         };
@@ -1143,7 +1151,7 @@ pub fn prepare_root_change(
         // The safety capture resumes a VM before upload. A deduplicated upload
         // may finish before its agent can handle another graceful shutdown.
         if let Some(before) = before {
-            timed("waiting for the resumed VM before rotation", || {
+            timed("waiting for the resumed VM before the root change", || {
                 healthy(project, instance, &before)
             })?;
         }

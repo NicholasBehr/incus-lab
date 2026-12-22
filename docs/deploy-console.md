@@ -97,6 +97,10 @@ any requirements that still apply to later targets. Import missing releases
 before retrying. The planner does not infer migrations from version numbers.
 
 Review the route and resource changes. Repeat without `--plan` and confirm.
+The host stores the reviewed plan in the private systemd job directory.
+Rust checks the instance UUID, current root and remaining releases before
+each step. The first step must match the reviewed storage plan. Later steps
+must start with the resources and volume layout of the preceding release.
 Each step takes a fresh verified safety backup, applies the pinned root,
 checks health and completes protection before continuing. Services run
 sequentially. A failed step stops the batch. Inspect `deploy status NAME`
