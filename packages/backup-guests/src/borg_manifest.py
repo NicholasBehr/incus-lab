@@ -4,6 +4,7 @@ import stat
 import sys
 
 from borg.archiver import Archive, Archiver, CommandError, Manifest, with_repository
+from borg_progress import Progress
 
 PREFIX = "backup-guests:manifest:1:"
 
@@ -32,26 +33,34 @@ def lookup(archive):
 
 def install_writer():
     # The private prefix is removed before Borg parses or records argv.
+    repo = meter = None
     if sys.argv[1:3] == ["create", "--expect-image"]:
         repo, image, expected = sys.argv[3:6]
         del sys.argv[2:6]
-        native_create = Archiver.do_create.__wrapped__
+    native_create = Archiver.do_create.__wrapped__
 
-        @with_repository(exclusive=True, compatibility=(Manifest.Operation.WRITE,))
-        def guarded_create(self, args, repository, manifest, key):
+    @with_repository(exclusive=True, compatibility=(Manifest.Operation.WRITE,))
+    def guarded_create(self, args, repository, manifest, key):
+        nonlocal meter
+        if repo is not None:
             if (repository.id.hex() != repo or image not in manifest.archives
                     or manifest.archives[image].id.hex() != expected):
                 raise CommandError("Root image changed before backup")
             # A previous attempt may have committed. Rust always verifies
             # the completed data archive independently before journal advance.
-            if args.location.archive not in manifest.archives:
-                return native_create(self, args, repository, manifest, key)
+            if args.location.archive in manifest.archives:
+                return
+        phase = "upload image" if args.location.archive.startswith("incus-image--sha256-") else "upload data"
+        with Progress(repository, phase, transfer=True) as meter:
+            return native_create(self, args, repository, manifest, key)
 
-        Archiver.do_create = guarded_create
+    Archiver.do_create = guarded_create
 
     add_item, save = Archive.add_item, Archive.save
 
     def remember(self, item, *args, **kwargs):
+        if meter is not None and meter.stats is None:
+            meter.stats = kwargs.get("stats")
         if item.path == "manifest.json":
             if hasattr(self, "_manifest_chunk") or not stat.S_ISREG(item.mode) or item.get("source"):
                 raise CommandError("Expected one regular manifest.json")

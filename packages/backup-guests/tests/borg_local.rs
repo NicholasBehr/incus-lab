@@ -719,6 +719,29 @@ fn retained_image_is_shared_verified_and_required_for_recovery() {
     );
     client.prune("testhost", None, false).unwrap();
     assert_eq!(client.retained_image(&fingerprint).unwrap(), record);
+    let check_cached_image = |helper: &str| {
+        let mut child = Command::new(helper)
+            .env("BORG_PASSPHRASE", PASSPHRASE)
+            .env("BORG_BASE_DIR", root.join("borg-state"))
+            .args(["list", repo])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let request =
+            serde_json::json!([archive, "manifest.json", true, true, [archive, reference]]);
+        writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+        child.wait_with_output().unwrap()
+    };
+    if let Some(helper) = option_env!("BORG_READ_HELPER") {
+        let checked = check_cached_image(helper);
+        assert!(
+            checked.status.success(),
+            "{}",
+            String::from_utf8_lossy(&checked.stderr)
+        );
+    }
     fs::write(image.join("image.rootfs"), "corrupt").unwrap();
     assert!(check_image_files(&image, &record).is_err());
     assert!(client.retain_exported_image(&image, &record).is_err());
@@ -730,6 +753,27 @@ fn retained_image_is_shared_verified_and_required_for_recovery() {
     assert!(!client.recovery_catalog().unwrap()[0].image_retained);
     assert!(client.history(None, false).unwrap()[0].1.is_err());
     assert!(client.verify_recovery_image(&catalog[0].manifest).is_err());
+    if let Some(helper) = option_env!("BORG_READ_HELPER") {
+        assert!(!check_cached_image(helper).status.success());
+        // A new Borg archive can be internally authentic while its bytes no
+        // longer match the Incus fingerprint in the original image record.
+        let target = format!("{repo}::{reference}");
+        assert!(borg(
+            &[
+                "create",
+                &target,
+                "image.json",
+                "image.tar.xz",
+                "image.rootfs"
+            ],
+            &root,
+            Some(&image)
+        )
+        .status
+        .success());
+        assert!(client.verify_recovery_image(&catalog[0].manifest).is_err());
+        assert!(borg(&["delete", &target], &root, None).status.success());
+    }
     let local_image_recovery = root.join("local-image-recovery");
     fs::create_dir(&local_image_recovery).unwrap();
     fs::set_permissions(&local_image_recovery, fs::Permissions::from_mode(0o700)).unwrap();

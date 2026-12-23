@@ -119,6 +119,9 @@ def dispatch():
         cfg.write_text(json.dumps(config))
         time.sleep(max(0,start+1-time.time()))
         run("backup-guests","dispatch","night")
+        job = json.loads(run("backup","jobs","--json"))["jobs"][0]
+        assert job["command"]=="dispatch night" and job["state"]=="completed", job
+        assert all(job["services"][name]["archive"] for name in services)
         print(run("backup-guests","migration","check","1800"),flush=True)
         assert subprocess.run(["backup-guests","migration","check","0"],capture_output=True).returncode
     finally:

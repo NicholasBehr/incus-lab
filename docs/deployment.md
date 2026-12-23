@@ -293,10 +293,15 @@ closes. Borg retention controls managed local snapshot cleanup through
 `backup-guests prune`; ZFS dependencies are preserved and reported. Retained
 volume heads and local images require reviewed cleanup.
 
-Downloads, workflow responses, checksums and evaluated service definitions live
-only in a private temporary directory under `/var/tmp` and are removed on normal
-success or failure. A killed process can leave temporary files to remove after
-inspection. There is no separate deployment manifest or persistent artifact cache.
+The host caches downloaded ZIPs by SHA-256 under the root-only directory
+`/var/cache/incus-backup/deploy-artifacts`. The cache evicts the oldest downloads
+first to stay within 8 GiB. Download admission reserves 2 GiB of free space
+on the destination filesystem. Allow additional space for extraction and Incus
+import. If the ZIP size is unknown, exceeds the budget or cannot fit in the
+cache, the importer uses its private staging directory under `/var/tmp`.
+Normal completion or failure removes staged files. Inspect leftovers after
+an interrupted command. Cached ZIPs are disposable. Each import still checks
+the workflow, source commit, ZIP digest, file checksums and embedded revision.
 The existing lifecycle/recovery journals remain necessary for interrupted work;
 the backup archive's recovery manifest remains necessary for restoration.
 Host backup journals, lifecycle failure records, Borg security state and backup

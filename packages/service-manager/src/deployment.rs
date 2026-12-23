@@ -5,6 +5,7 @@ use crate::{
     protocol::*,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+use operation_progress::{emit, Event};
 use std::{collections::BTreeMap, io::IsTerminal, os::unix::process::CommandExt};
 use zeroize::Zeroizing;
 fn incus() -> Command {
@@ -119,6 +120,45 @@ fn cell<'a>(row: &'a Value, key: &str) -> &'a str {
         None => "-",
     }
 }
+// Observe the last scheduled import independently of guest health. Keep
+// status available when systemd is down or the host deliberately has no timer.
+fn sync_state(output: &str) -> &'static str {
+    let fields: BTreeMap<_, _> = output.lines().filter_map(|s| s.split_once('=')).collect();
+    match (
+        fields.get("LoadState").copied(),
+        fields.get("ActiveState").copied(),
+        fields.get("Result").copied(),
+    ) {
+        (Some("not-found"), _, _) => "unconfigured",
+        (Some("loaded"), Some("activating" | "active"), _) => "running",
+        (Some("loaded"), Some("failed"), _) | (Some("error" | "bad-setting"), _, _) => "failed",
+        (Some("loaded"), Some("inactive"), Some("success")) => "idle",
+        (Some("loaded"), Some("inactive"), Some(_)) => "failed",
+        _ => "unknown",
+    }
+}
+fn image_sync() -> &'static str {
+    let result = capture(
+        Command::new("systemctl").args([
+            "show",
+            "guest-image-sync.service",
+            "-p",
+            "LoadState",
+            "-p",
+            "ActiveState",
+            "-p",
+            "Result",
+        ]),
+        b"",
+        4096,
+        3,
+    );
+    match result {
+        Ok((0, out, _)) => sync_state(&String::from_utf8_lossy(&out)),
+        _ => "unknown",
+    }
+}
+
 fn table(rows: &[Value], cols: &[&str]) {
     let mut data = vec![cols.iter().map(|k| k.to_uppercase()).collect::<Vec<_>>()];
     for r in rows {
@@ -230,8 +270,21 @@ fn review(values: &[&str]) -> Result<Vec<Value>> {
 fn apply(plans: &[Value], mut invoke: impl FnMut(&Value) -> Result<i32>) -> Result<i32> {
     require(!plans.is_empty(), "Empty deployment review")?;
     for reviewed in plans {
+        emit(name(s(&reviewed["service"])?)?, Event::Queued);
+    }
+    for reviewed in plans {
         let service = name(s(&reviewed["service"])?)?;
-        let code = invoke(reviewed)?;
+        emit(service, Event::Phase("Upgrading".into()));
+        let result = invoke(reviewed);
+        emit(
+            service,
+            if matches!(result, Ok(0)) {
+                Event::Completed
+            } else {
+                Event::Failed
+            },
+        );
+        let code = result?;
         if code != 0 {
             println!("Stopped at {service}. Inspect deploy status {service} before continuing.");
             return Ok(code);
@@ -281,8 +334,18 @@ pub fn host(args: &[&str], remote: bool) -> Result<()> {
                     &["kind", "version", "image"][..],
                 )
             } else {
+                let sync = image_sync();
+                if flag != Some("--json") {
+                    match sync {
+                        "failed" => println!("Image sync failed. Releases may be stale. Inspect journalctl -u guest-image-sync.service on the host."),
+                        "running" => println!("Image sync running. New releases may still be downloading."),
+                        "unknown" => println!("Image sync status unavailable."),
+                        _ => {}
+                    }
+                }
                 let mut rows = inventory(values, &images)?;
                 for r in &mut rows {
+                    r["image_sync"] = json!(sync);
                     r["action"] = json!(next(r))
                 }
                 (
@@ -558,6 +621,21 @@ pub fn receive_admin(n: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scheduled_sync_state_keeps_running_distinct_from_success() {
+        let state = |phase, result| {
+            sync_state(&format!(
+                "LoadState=loaded\nActiveState={phase}\nResult={result}"
+            ))
+        };
+        assert_eq!(state("activating", "success"), "running");
+        assert_eq!(state("failed", "exit-code"), "failed");
+        assert_eq!(state("inactive", "success"), "idle");
+        assert_eq!(state("inactive", "signal"), "failed");
+        assert_eq!(sync_state("LoadState=not-found"), "unconfigured");
+        assert_eq!(sync_state(""), "unknown");
+    }
+
     #[test]
     fn only_known_unversioned_roots_are_legacy() {
         let mut row = json!({"name":"app","version":null});

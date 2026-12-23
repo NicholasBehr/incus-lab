@@ -1,6 +1,7 @@
 mod cli;
 mod credential_recovery;
 mod fleet;
+mod readiness;
 mod registry;
 use backup_guests::archive::{BorgClient, Manifest};
 use backup_guests::incus_api::query;
@@ -9,6 +10,7 @@ use backup_guests::journal::{Journal, JournalStore, Phase, SnapshotIntent};
 use backup_guests::snapshot::{resume_if_needed, CaptureBatch, SnapshotBackend};
 use backup_guests::staging::Stage;
 use backup_guests::timed;
+use operation_progress::{emit, Event};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -534,6 +536,7 @@ fn archive_one(
         },
         || cleanup_archived(store, borg, &archived, host, Some(manifest)),
     )?;
+    emit(&journal.instance, Event::Capture(archive.clone()));
     println!("archived {archive}");
     Ok(())
 }
@@ -614,6 +617,11 @@ fn run_backup_locked(
             *counts.entry(journal.instance.clone()).or_insert(0) += 1;
         }
         for journal in pending {
+            emit(&journal.instance, Event::Phase("Retrying snapshot".into()));
+            eprintln!(
+                "{}  retrying retained {} without a new capture",
+                journal.instance, journal.recovery_point
+            );
             replayed.insert(journal.instance.clone());
             let result = (|| -> Result<(), String> {
                 if journal.binding.as_ref() != binding {
@@ -669,6 +677,7 @@ fn run_backup_locked(
                                 instance.violations.join("; ")
                             ));
                         }
+                        readiness::before_stop(instance)?;
                         let mut batch = batch.lock().map_err(|_| "capture lock poisoned")?;
                         if std::env::var_os("BACKUP_CANCEL_FILE")
                             .is_some_and(|p| Path::new(&p).exists())
@@ -717,7 +726,10 @@ fn run_backup_locked(
                     })();
                     match result {
                         Ok(captured) => {
-                            if send.send(captured).is_err() {
+                            if send
+                                .send((captured, instance, std::time::Instant::now()))
+                                .is_err()
+                            {
                                 break;
                             }
                         }
@@ -744,8 +756,19 @@ fn run_backup_locked(
             } else {
                 producer = Some(scope.spawn(capture));
             }
-            for captured in receive {
-                if let Err(error) = archive_one(&mut verified, store, &borg, &captured, host) {
+            for (captured, instance, start) in receive {
+                let mut archive = || archive_one(&mut verified, store, &borg, &captured, host);
+                let result = if binding.is_some()
+                    && captured.original_status == "Running"
+                    && matches!(
+                        mode,
+                        CaptureMode::Manual | CaptureMode::Scheduled(_) | CaptureMode::Full
+                    ) {
+                    readiness::during(instance, start, archive)
+                } else {
+                    archive()
+                };
+                if let Err(error) = result {
                     failures.push(format!("{}: {error}", captured.instance));
                 }
             }
@@ -820,59 +843,73 @@ fn run_backup_locked(
             failures.push(format!("{} has an unresolved pending capture", j.instance));
         }
     }
+    for (i, _) in &jobs {
+        emit(&i.name, Event::Queued);
+    }
     let outcomes = fleet::map_ready(&jobs, settings.workers, |&(instance, b), retry| {
         let client = b.try_client(&settings, store.waits(), retry).transpose()?;
-        Some(backup_guests::with_service(
-            &instance.name,
-            || -> Result<(), String> {
-                let mut client = client?;
-                let identity = b.identity(instance)?;
-                if matches!(mode, CaptureMode::Rotation | CaptureMode::AfterRotation) {
-                    let baseline = if !settings.incremental_rotation
-                        || !b.signed()
-                        || pending.iter().any(|j| j.instance == instance.name)
-                    {
-                        None
-                    } else if mode == CaptureMode::AfterRotation {
-                        rotation_source(&completed, instance, &identity)
-                    } else {
-                        latest_matching_point(&completed, instance, &identity)
-                    };
-                    if let Some(j) = baseline {
-                        let archive =
-                            format!("{host}--prod--{}--{}", instance.name, j.recovery_point);
-                        client = client.incremental_from(archive);
-                        eprintln!("Checking the rotation baseline for {}. Reused data relies on periodic full checks.", instance.name);
-                    } else {
-                        eprintln!("Reading all volume data for rotation of {}.", instance.name);
-                    }
-                } else if mode == CaptureMode::Manual {
-                    if let Some(j) = manual_candidate(
-                        settings.incremental,
-                        b.signed(),
-                        &completed,
-                        instance,
-                        &identity,
-                    ) {
-                        client = client.incremental_from(format!(
+        emit(&instance.name, Event::Phase("Preflight".into()));
+        let result = backup_guests::with_service(&instance.name, || -> Result<(), String> {
+            let mut client = client?;
+            let identity = b.identity(instance)?;
+            if matches!(mode, CaptureMode::Rotation | CaptureMode::AfterRotation) {
+                let baseline = if !settings.incremental_rotation
+                    || !b.signed()
+                    || pending.iter().any(|j| j.instance == instance.name)
+                {
+                    None
+                } else if mode == CaptureMode::AfterRotation {
+                    rotation_source(&completed, instance, &identity)
+                } else {
+                    latest_matching_point(&completed, instance, &identity)
+                };
+                if let Some(j) = baseline {
+                    let archive = format!("{host}--prod--{}--{}", instance.name, j.recovery_point);
+                    client = client.incremental_from(archive);
+                    eprintln!("Checking the rotation baseline for {}. Reused data relies on periodic full checks.", instance.name);
+                } else {
+                    eprintln!("Reading all volume data for rotation of {}.", instance.name);
+                }
+            } else if mode == CaptureMode::Manual {
+                if let Some(j) = manual_candidate(
+                    settings.incremental,
+                    b.signed(),
+                    &completed,
+                    instance,
+                    &identity,
+                ) {
+                    client = client
+                        .incremental_from(format!(
                             "{host}--prod--{}--{}",
                             instance.name, j.recovery_point
-                        ));
-                    }
-                } else if settings.incremental
-                    && window.is_some()
-                    && !pending.iter().any(|j| j.instance == instance.name)
-                {
-                    client = client.incremental();
+                        ))
+                        .reuse_verified_image();
                 }
-                run(
-                    std::slice::from_ref(instance),
-                    Some(&instance.name),
-                    client.reuse_ssh()?,
-                    Some(&identity),
-                )
+            } else if settings.incremental
+                && window.is_some()
+                && !pending.iter().any(|j| j.instance == instance.name)
+            {
+                client = client.incremental();
+                if b.signed() {
+                    client = client.reuse_verified_image();
+                }
+            }
+            run(
+                std::slice::from_ref(instance),
+                Some(&instance.name),
+                client.reuse_ssh()?,
+                Some(&identity),
+            )
+        });
+        emit(
+            &instance.name,
+            if result.is_ok() {
+                Event::Completed
+            } else {
+                Event::Failed
             },
-        ))
+        );
+        Some(result)
     });
     for ((instance, _), result) in jobs.iter().zip(outcomes) {
         if let Err(e) = result {
@@ -938,6 +975,9 @@ fn verify_backup(wait: bool, only: Option<&str>, compare: bool) -> Result<(), St
         } else {
             vec![]
         };
+        for i in &plan.instances {
+            emit(&i.name, Event::Queued);
+        }
         let results = fleet::map_ready(&plan.instances, settings.read_workers, |i, retry| {
             let ready = (|| -> Result<_, String> {
                 let b = &records[registry::active(&records, &i.name)?];
@@ -946,6 +986,7 @@ fn verify_backup(wait: bool, only: Option<&str>, compare: bool) -> Result<(), St
                     .map(|client| (b, client)))
             })()
             .transpose()?;
+            emit(&i.name, Event::Phase("Checking".into()));
             eprintln!("Checking {}", i.name);
             let result = backup_guests::with_service(&i.name, || {
                 let (b, client) = ready?;
@@ -984,6 +1025,14 @@ fn verify_backup(wait: bool, only: Option<&str>, compare: bool) -> Result<(), St
                 }
                 Ok(())
             });
+            emit(
+                &i.name,
+                if result.is_ok() {
+                    Event::Completed
+                } else {
+                    Event::Failed
+                },
+            );
             progress.finish(&i.name, result.is_ok());
             Some(result)
         });
@@ -1522,6 +1571,12 @@ fn history(scope: &cli::Scope) -> Result<(), String> {
         .max()
         .unwrap_or_default()
         .max(12);
+    let saved = if scope.json {
+        Vec::new()
+    } else {
+        operation_progress::saved()
+    };
+    let jobs = registry::JobIndex::new(&saved);
     if !scope.json {
         if points.is_empty() {
             println!("No production recovery points found.");
@@ -1531,13 +1586,17 @@ fn history(scope: &cli::Scope) -> Result<(), String> {
             println!("Production recovery points on {}", hosts.first().unwrap());
         }
         println!(
-            "{:<19}  {:<width$}  TYPE  VERSION     REVISION  IMAGE     CHECK",
-            "CAPTURED (UTC)",
+            "{:<19}  {:<width$}  TYPE  VERSION     {:>7}  {:>9}  {:>9}  {:>6}  CHECK",
+            "CAPTURED (HOST)",
             if hosts.len() == 1 {
                 "SERVICE"
             } else {
                 "HOST/SERVICE"
-            }
+            },
+            "ELAPSED",
+            "SENT",
+            "RECEIVED",
+            "REUSE"
         );
     }
     for (point, checked) in &points {
@@ -1545,7 +1604,11 @@ fn history(scope: &cli::Scope) -> Result<(), String> {
         let meta = &m.recovery_metadata;
         let revision = meta.configuration_revision.as_deref().unwrap_or("-");
         if !scope.json {
-            let date = capture_time(meta.capture_timestamp_unix);
+            use operation_progress::{local_time, size};
+            let job = jobs.captures.get(point.archive.as_str()).copied();
+            let metric = |f: fn(&operation_progress::Row) -> String| {
+                job.map_or_else(|| "—".into(), |j| f(j.row))
+            };
             let version = backup_guests::archive::release_label(
                 backup_guests::archive::archived_version(&meta.image_properties),
             );
@@ -1564,8 +1627,8 @@ fn history(scope: &cli::Scope) -> Result<(), String> {
                 ""
             };
             println!(
-                "{:<19}  {:<width$}  {:<4}  {:<10}  {:<8.8}  {:<8.8}  {status}{local}",
-                date.trim_end_matches(" UTC"),
+                "{:<19}  {:<width$}  {:<4}  {:<10}  {:>7}  {:>9}  {:>9}  {:>6}  {status}{local}",
+                local_time(meta.capture_timestamp_unix),
                 label(m),
                 if m.instance_type == "container" {
                     "CT"
@@ -1573,10 +1636,20 @@ fn history(scope: &cli::Scope) -> Result<(), String> {
                     "VM"
                 },
                 version,
-                revision,
-                meta.root_image
+                job.map_or_else(|| "—".into(), |j| j.elapsed()),
+                metric(|row| size(row.uploaded)),
+                metric(|row| size(row.downloaded)),
+                metric(operation_progress::Row::reuse)
             );
             if scope.details {
+                println!("  Captured  {}", capture_time(meta.capture_timestamp_unix));
+                if let Some(job) = job {
+                    println!(
+                        "  Job       {}   Root image receipt reused   {}",
+                        job.summary.id,
+                        if job.row.image_cached { "yes" } else { "no" }
+                    );
+                }
                 if let Some(b) = &m.binding {
                     println!(
                         "  Service ID  {}\n  Repository  {}",
@@ -1594,6 +1667,9 @@ fn history(scope: &cli::Scope) -> Result<(), String> {
         }
     }
     if !scope.json {
+        println!(
+            "REUSE is the share of volume bytes verified from a prior check. — means unavailable."
+        );
         println!(
             "{} shown, {} errors. {}",
             points.len(),
@@ -2019,8 +2095,10 @@ fn main() {
             if args.len() != 3 || !backup_guests::policy::WINDOWS.contains(&args[2].as_str()) {
                 return Err("expected dispatch night|morning|afternoon|evening".into());
             }
-            let store = capture_store(Path::new("/var/lib/incus-backup/journals"), true)?;
-            run_backup_locked(&store, None, None, CaptureMode::Scheduled(&args[2]))
+            operation_progress::scheduled(&args[2], || {
+                let store = capture_store(Path::new("/var/lib/incus-backup/journals"), true)?;
+                run_backup_locked(&store, None, None, CaptureMode::Scheduled(&args[2]))
+            })
         });
         if let Err(error) = result {
             eprintln!("backup-guests: {error}");
@@ -2066,7 +2144,7 @@ fn main() {
         return;
     }
     if args[1..] == ["history", "--help"] {
-        println!("backup-guests history [NAME] [--latest | --verify] [--details | --json]\n\nShow production captures newest first in UTC. CT means container, VM means virtual machine.\nIndependent repositories are read concurrently.\n  --latest   Show the newest point per host and service\n  --details  Include full archive names, revisions and image fingerprints\n  --verify   Read and verify all selected data and images (can take hours)\n  --json     Emit recovery points for scripts. Check the exit status for failures.");
+        println!("backup-guests history [NAME] [--latest | --verify] [--details | --json]\n\nShow production captures newest first in host local time. Details include UTC. CT means container, VM means virtual machine.\nIndependent repositories are read concurrently.\n  --latest   Show the newest point per host and service\n  --details  Include UTC, full archive names, revisions and image fingerprints\n  --verify   Read and verify all selected data and images (can take hours)\n  --json     Emit recovery points for scripts. Check the exit status for failures.");
         return;
     }
     if args[1..] == ["restore", "--help"] {

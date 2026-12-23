@@ -131,7 +131,10 @@ def restore(service):
     finally:
         hidden.rename(record)
     run(*args, "--plan")
-    subprocess.run([*args, "--yes-data-loss"], check=True)
+    terminal = fixture["Terminal"](*args)
+    terminal.read(b"[y/N] ")
+    terminal.answer("y")
+    terminal.finish()
     fixture["ready"](service)
     for path, expected in (("persist/marker", "capture"), ("persist/hardlink", "capture"),
                            ("persist/link", "capture"), ("persist-data/marker", "saved")):

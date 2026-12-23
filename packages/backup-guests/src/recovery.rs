@@ -287,9 +287,53 @@ impl BorgClient {
 }
 
 #[derive(Default)]
-pub struct VerifiedImages(pub(crate) BTreeMap<String, ImageIdentity>);
+pub struct VerifiedImages(pub(crate) BTreeMap<String, VerifiedImage>);
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageReceipt {
+    policy_version: u32,
+    pub(crate) identity: ImageIdentity,
+    checked: u64,
+}
+
+impl ImageReceipt {
+    const VERSION: u32 = 1;
+
+    // The canonical archive name embeds the exact immutable Incus fingerprint.
+    pub(crate) fn matches(&self, image: &ImageIdentity, now: u64) -> bool {
+        self.policy_version == Self::VERSION
+            && self.identity == *image
+            && self.checked != 0
+            && now
+                .checked_sub(self.checked)
+                .is_some_and(|age| age < 40 * 86400)
+    }
+}
+
+// Keep the provenance of the check until post-commit revalidation. Never
+// roll the original image read time forward on an incremental capture.
+#[derive(Clone)]
+pub(crate) struct VerifiedImage {
+    pub(crate) receipt: ImageReceipt,
+    pub(crate) reused: bool,
+}
+impl VerifiedImage {
+    pub(crate) fn fresh(identity: ImageIdentity) -> Result<Self, String> {
+        let checked = UNIX_EPOCH.elapsed().map_err(|e| e.to_string())?.as_secs();
+        Ok(Self {
+            receipt: ImageReceipt {
+                policy_version: ImageReceipt::VERSION,
+                identity,
+                checked,
+            },
+            reused: false,
+        })
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ImageIdentity {
     pub(crate) repository: String,
     pub(crate) name: String,
@@ -414,8 +458,20 @@ impl BorgClient {
             if !reader.archives.contains_key(&name) {
                 return Ok(None);
             }
+            let identity = reader.image_identity(&name)?;
+            if let Some(receipt) = self.reusable_image(reader, &identity)? {
+                // The writer checks the exact archive ID again. The persistence
+                // comparison checks image chunks in the same live index pass.
+                crate::timed("checking retained root image metadata", || {
+                    reader.image(value, false)
+                })?;
+                return Ok(Some(VerifiedImage {
+                    receipt,
+                    reused: true,
+                }));
+            }
             crate::timed("verifying planned root image", || reader.image(value, true))?;
-            reader.image_identity(&name).map(Some)
+            VerifiedImage::fresh(identity).map(Some)
         })?;
         if let Some(identity) = identity {
             verified.0.insert(name, identity);
@@ -423,15 +479,15 @@ impl BorgClient {
         Ok(())
     }
 
-    /// Only reuse a readback made in this run and under the same authenticated
-    /// Borg manifest entry. Check the binding again after committing the data.
+    /// Reuse only the image checked by this run's authenticated preflight.
+    /// Check the binding again after committing the data.
     pub(crate) fn prepare_image(
         &self,
         project: &str,
         value: &str,
         data_archive: &str,
         verified: &VerifiedImages,
-    ) -> Result<(ImageIdentity, bool), String> {
+    ) -> Result<(VerifiedImage, bool), String> {
         if !matches!(project, "prod" | "test") {
             return Err("invalid image project".into());
         }
@@ -448,14 +504,13 @@ impl BorgClient {
                 return Ok(None);
             }
             let identity = reader.image_identity(&reference)?;
-            if verified.0.get(&reference) != Some(&identity)
-                || option_env!("BORG_READ_HELPER").is_none()
-            {
-                crate::timed("verifying retained root image archive", || {
-                    reader.image(value, true)
-                })?;
-            }
-            Ok(Some((identity, reader.archives.contains_key(data_archive))))
+            crate::timed("verifying retained root image archive", || {
+                reader.image(value, true)
+            })?;
+            Ok(Some((
+                VerifiedImage::fresh(identity)?,
+                reader.archives.contains_key(data_archive),
+            )))
         })? {
             return Ok(found);
         }
@@ -520,7 +575,7 @@ impl BorgClient {
         directory: &Path,
         record: &ImageRecord,
         data_archive: &str,
-    ) -> Result<(ImageIdentity, bool), String> {
+    ) -> Result<(VerifiedImage, bool), String> {
         check_image_files(directory, record)?;
         let reference = image_archive(&record.fingerprint)?;
         if !self.repository_archives()?.contains(&reference) {
@@ -542,7 +597,7 @@ impl BorgClient {
                     return Err("existing image archive has different metadata".into());
                 }
                 Ok((
-                    reader.image_identity(&reference)?,
+                    VerifiedImage::fresh(reader.image_identity(&reference)?)?,
                     reader.archives.contains_key(data_archive),
                 ))
             })
@@ -666,4 +721,39 @@ fn empty_private_directory(path: &Path) -> Result<(), String> {
         return Err("extraction requires an empty private directory".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    #[test]
+    fn only_reuse_a_recent_full_check_of_the_same_encrypted_image() {
+        let identity = ImageIdentity {
+            repository: "a".repeat(64),
+            name: image_archive(&"b".repeat(64)).unwrap(),
+            archive: "c".repeat(64),
+        };
+        let mut receipt = VerifiedImage::fresh(identity.clone()).unwrap().receipt;
+        let then = receipt.checked;
+        let expires = then + 40 * 86400;
+        assert!(receipt.matches(&identity, then));
+        assert!(receipt.matches(&identity, expires - 1));
+        assert!(!receipt.matches(&identity, expires));
+        assert!(!receipt.matches(&identity, then - 1));
+        let mut other = identity.clone();
+        other.repository = "d".repeat(64);
+        assert!(!receipt.matches(&other, then));
+        other = identity.clone();
+        other.archive = "d".repeat(64);
+        assert!(!receipt.matches(&other, then));
+        other = identity.clone();
+        other.name = image_archive(&"d".repeat(64)).unwrap();
+        assert!(!receipt.matches(&other, then));
+        receipt.policy_version += 1;
+        assert!(!receipt.matches(&identity, then));
+        receipt.policy_version = ImageReceipt::VERSION;
+        receipt.checked = 0;
+        assert!(!receipt.matches(&identity, 1));
+    }
 }

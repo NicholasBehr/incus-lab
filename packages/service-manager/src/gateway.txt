@@ -5,7 +5,7 @@ On the host or workstation
   doctor [NAME] [--json]                 history [NAME] [--latest | --verify] [--details | --json]
   run [NAME] [--full] [--plan | --detach]    verify [NAME] [--compare] [--detach]
   prune [NAME] [--plan]                  migration status [NAME]
-  jobs                                  follow JOB    cancel JOB
+  jobs [--json]    follow JOB [--log | --json]    cancel JOB
   restore NAME [POINT | --latest] [--plan]     restore NAME --list
   restore NAME ARCHIVE SERVICE_ID [--plan]
 
@@ -22,7 +22,7 @@ checks remote recovery pairs. Restore pairs the exact root and data,
 using local ZFS when available. Use deploy for upgrades.
 
 Use --profile FILE before the command to select a different workstation profile.
-Run and verify continue on the host after disconnect. Follow shows the job log.
+Run and verify continue on the host after disconnect. Follow accepts a unique prefix (6+ digits). Use --log for details.
 Run can reuse recently verified chunks. Use run --full to read back the entire
 new capture, or verify to check all retained repository data.
 Enroll includes the first backup. Running guests briefly stop for capture.

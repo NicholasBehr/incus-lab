@@ -1143,6 +1143,60 @@ The loss fixture quarantines old client and host state on the same VM.
 Live provider behavior, real tailnet approval, workstation desktop integration
 and recovery on separate physical hardware require independent validation.
 
+### Progress and worker comparison
+
+The jobs stage above checks short job IDs, JSON snapshots, a terminal
+reconnect, plain logs, the saved summary, recovery history and the actual
+download difference between a warm capture and a forced full read. To
+exercise the scheduled dashboard and migration check after compact, use
+the following sequence before deploying a sibling. The migration check
+requires both a shared capture and a later signed capture before dispatch.
+
+```sh
+python3 tests/hostlab-cutover.py shared
+backup-guests run --yes
+python3 tests/hostlab-cutover.py dispatch
+```
+
+Dispatch waits for a synthetic window and checks the published archives
+in the completed job. Run these commands only in the isolated lab.
+
+For a separate performance run, stop the single-terminal procedure after
+the sibling deployment. Run `python3 tests/hostlab-console.py benchmark`
+in that disposable VM. It creates a fourth independent instance, writes
+16 MiB of fresh random data per guest for each upload round, then runs
+two full checks of the same repositories. It disconnects an attached
+terminal during each job and follows from a new process. The test restores
+the original worker configuration even on failure. Use a fresh lab for
+the deployment console procedure. Loopback timings include CPU, ZFS and
+guest restarts and cannot predict hosted network performance.
+
+#### Loopback observations
+
+In the December 2026 rehearsal, the outer VM had three vCPUs and 5 GiB
+of RAM. A warm capture and an explicit full capture of the same guest
+produced the following measured Borg traffic. The tiny persistent files
+make the cost of checking an unchanged image particularly visible.
+
+| Guest | Incremental received | Forced full received |
+| --- | ---: | ---: |
+| Container | 14,316 B | 105,635,111 B |
+| VirtioFS VM | 20,587 B | 356,460,218 B |
+
+The four-service test used three containers and one VM. Upload rounds
+changed 64 MiB in total each time. Both verification runs checked the
+same history, receiving about 976 MB. Times include startup and all
+service checks. Each cell represents one run.
+
+| Operation | Two workers | Four workers |
+| --- | ---: | ---: |
+| Capture, upload and verify | 10.77 s | 9.08 s |
+| Full verification | 8.09 s | 6.01 s |
+
+One-second samples observed two and four simultaneous checks. Many
+uploads finished between samples. Warm caches and fixed run order can
+influence times. Keep per-provider tuning separate from this rehearsal.
+
 ## Deployment console acceptance
 
 Use a **fresh** nested lab with both Debian aliases, the host tools installed

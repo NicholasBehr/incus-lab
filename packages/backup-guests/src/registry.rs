@@ -376,13 +376,14 @@ impl Binding {
             .client(settings)?
             .lock_repository(Path::new(&self.credentials()), wait && retry)?;
         if client.is_none() && !wait {
-            return Err("repository busy with another operation. Retry when it finishes".into());
+            return Err("repository busy with another operation. Check backup jobs or deploy jobs and retry after completion".into());
         }
         Ok(client)
     }
     pub fn available_client(&self, settings: &Settings) -> Result<BorgClient> {
-        self.try_client(settings, false, false)?
-            .ok_or("repository busy".into())
+        self.try_client(settings, false, false)?.ok_or(
+            "repository busy. Check backup jobs or deploy jobs and retry after completion".into(),
+        )
     }
     pub fn client(&self, settings: &Settings) -> Result<BorgClient> {
         if let Some(cfg) = &settings.enrollment {
@@ -1304,6 +1305,7 @@ fn window_bounds(clock: &str, now: u128) -> Result<(u128, u128)> {
 
 mod report;
 pub use report::status;
+pub(crate) use report::JobIndex;
 
 fn require_recoverable(b: &Binding, records: &[Binding]) -> Result<()> {
     if b.reserved()

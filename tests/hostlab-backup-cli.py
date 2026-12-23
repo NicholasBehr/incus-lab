@@ -117,9 +117,11 @@ def main():
     points = json.loads(command('history', 'hostlab-app', '--json'))
     assert points and all(p['manifest']['instance'] == 'hostlab-app' for p in points)
     summary = command('history', 'hostlab-app')
-    assert 'data not verified' in summary and 'CAPTURED (UTC)' in summary
+    assert 'data not verified' in summary and 'CAPTURED (HOST)' in summary
+    assert all(column in summary for column in ('ELAPSED', 'SENT', 'RECEIVED', 'REUSE'))
     assert points[0]['archive'] not in summary
-    assert points[0]['archive'] in command('history', 'hostlab-app', '--details')
+    details = command('history', 'hostlab-app', '--details')
+    assert points[0]['archive'] in details and ' UTC' in details
     assert len(json.loads(command('history', 'hostlab-app', '--latest', '--json'))) == 1
     assert 'data verified' in command('history', 'hostlab-app', '--verify')
     with tempfile.TemporaryDirectory(prefix='cli-history-') as directory:

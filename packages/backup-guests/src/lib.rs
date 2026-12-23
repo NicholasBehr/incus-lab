@@ -21,6 +21,7 @@ pub fn with_service<T>(name: &str, job: impl FnOnce() -> T) -> T {
 }
 
 pub fn timed<T>(message: &str, operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    SERVICE.with(|s| progress::emit(s.borrow().trim(), progress::Event::Phase(message.into())));
     let message = SERVICE.with(|prefix| format!("{}{message}", prefix.borrow()));
     eprintln!("backup-guests: {message}");
     let start = std::time::Instant::now();
@@ -61,3 +62,9 @@ pub fn timed<T>(message: &str, operation: impl FnOnce() -> Result<T, String>) ->
 mod worker;
 
 pub mod policy;
+
+pub use operation_progress as progress;
+
+pub(crate) fn image_cached() {
+    SERVICE.with(|s| progress::emit(s.borrow().trim(), progress::Event::ImageCached));
+}

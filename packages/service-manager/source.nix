@@ -5,6 +5,7 @@ lib.fileset.toSource {
     ../Cargo.toml
     ../Cargo.lock
     ../service-support
+    ../operation-progress
     ./Cargo.toml
     ./src
     ../backup-admin/Cargo.toml

@@ -5,8 +5,6 @@ import os
 import json
 import stat
 import sys
-import threading
-import time
 from collections import OrderedDict
 from contextlib import nullcontext, redirect_stdout
 from itertools import islice
@@ -15,62 +13,9 @@ from borg import __version__, archive as archive_module
 from borg.archive import MetadataCollector
 from borg.archiver import Archive, Archiver, CommandError, Manifest, main, with_repository
 from borg.helpers import remove_surrogates
+from borg.remote import ConnectionClosed
 from borg_manifest import lookup
-
-
-SERVICE = os.environ.get("INCUS_BACKUP_SERVICE", "")
-PREFIX = SERVICE + "  " if SERVICE else ""
-
-
-class Progress:
-    """Count Borg protocol traffic, never infer bytes from chunk percentages."""
-    def __init__(self, repository, phase, *, source=None, quiet=False, counters=False):
-        self.repository = repository
-        self.phase = phase
-        self.source = source
-        self.quiet = quiet
-        self.counters = counters
-        self.started = self.last = time.monotonic()
-        self.initial = self.previous = getattr(repository, "rx_bytes", 0)
-        self.interval = 15 if sys.stderr.isatty() else 60
-        self.done = threading.Event()
-
-    def report(self, *, final=False):
-        now = time.monotonic()
-        if self.quiet and now - self.started < self.interval:
-            return
-        line = f"backup-guests: {PREFIX}{self.phase}  {now - self.started:.0f}s elapsed"
-        if self.source:
-            line += f"  {self.source.read / 1e6:,.1f} MB hashed  {self.source.reused / 1e6:,.1f} MB reused"
-        if hasattr(self.repository, "rx_bytes") and now - self.started >= 0.01:
-            received = self.repository.rx_bytes
-            if self.counters:
-                print(f"rx {received - self.initial}", flush=True)
-            start, baseline = (self.started, self.initial) if final else (self.last, self.previous)
-            rate = (received - baseline) / max(now - start, 0.001)
-            line += f"  {(received - self.initial) / 1e6:,.1f} MB received  {rate / 1e6:.1f} MB/s"
-            if final:
-                line += " average"
-            self.previous = received
-        self.last = now
-        sys.stderr.write(line + "\n")
-        sys.stderr.flush()
-
-    def heartbeat(self):
-        while not self.done.wait(self.interval):
-            self.report()
-
-    def __enter__(self):
-        self.report()
-        self.thread = threading.Thread(target=self.heartbeat, daemon=True)
-        self.thread.start()
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        self.done.set()
-        self.thread.join()
-        if exc_type is None:
-            self.report(final=True)
+from borg_progress import PREFIX, Progress
 
 
 class Source:
@@ -163,6 +108,16 @@ class Source:
 class Incremental:
     """Reuse authenticated chunk sizes only while the previous point still exists."""
     def __init__(self, repository, key, manifest, baseline, source):
+        # A cached immutable image still needs every chunk in the live
+        # index. Use the volume index scan instead of downloading it twice.
+        image_chunks = set()
+        if isinstance(baseline, list):
+            baseline, image = baseline
+            if image is not None:
+                for item in Archive(repository, key, manifest, image).iter_items():
+                    if "chunks_healthy" in item:
+                        raise CommandError("Root image contains damaged chunks")
+                    image_chunks.update(chunk.id for chunk in item.get("chunks", ()))
         previous = Archive(repository, key, manifest, baseline)
         self.reusable = {}
         for item in previous.iter_items():
@@ -177,12 +132,15 @@ class Incremental:
         # client index cannot establish that the remote still has a chunk.
         marker = None
         while page := repository.list(limit=8192, marker=marker):
+            image_chunks.difference_update(page)
             for ident in page:
                 if ident in self.reusable:
                     self.reusable[ident] = -abs(self.reusable[ident])
             if marker == page[-1]:
                 raise CommandError("Borg repository index did not advance")
             marker = page[-1]
+        if image_chunks:
+            raise CommandError("Verified root image payload missing from repository index")
         self.read = self.reused = 0
         self.required = []
 
@@ -213,11 +171,27 @@ class Incremental:
                 self.read += len(data)
 
 
+class ImageHash(io.RawIOBase):
+    """Hash Borg's authenticated extraction without staging a second image."""
+    def __init__(self):
+        super().__init__()
+        self.hash = hashlib.sha256()
+        self.files = []
+
+    def writable(self):
+        return True
+
+    def write(self, data):
+        self.hash.update(data)
+        return len(data)
+
+
 def inspect_archive(archive, filename, layout, verify, incremental=None, source=None):
     if filename not in ("manifest.json", "image.json", "restore"):
         raise CommandError("Invalid metadata request")
     wanted = ("manifest.json", "config/instance.json") if filename == "restore" else (filename,)
     metadata = {}
+    image = ImageHash() if verify and filename == "image.json" else None
 
     def selected(item):
         return layout or verify or item.path in wanted
@@ -243,6 +217,12 @@ def inspect_archive(archive, filename, layout, verify, incremental=None, source=
             with io.TextIOWrapper(io.BytesIO()) as output, redirect_stdout(output):
                 archive.extract_item(item, stdout=True)
                 metadata[item.path] = output.buffer.getvalue().decode("utf-8")
+        elif image is not None:
+            image.files.append(item.path)
+            output = io.TextIOWrapper(image)
+            with redirect_stdout(output):
+                archive.extract_item(item, stdout=True)
+            output.detach()
         elif incremental is not None and item.path.startswith("volumes/"):
             incremental.check(archive, item)
         elif verify:
@@ -256,6 +236,13 @@ def inspect_archive(archive, filename, layout, verify, incremental=None, source=
         source.finish()
     if len(metadata) != len(wanted):
         raise CommandError("Missing archive metadata file")
+    if image is not None:
+        record = json.loads(metadata[filename])
+        if image.files != record["files"] or image.hash.hexdigest() != record["fingerprint"]:
+            # Emit a fixed protocol error before terminating. Never interpolate
+            # provider-controlled metadata into terminal diagnostics.
+            print(json.dumps({"invalid_image": True}), flush=True)
+            raise CommandError("Root image payload differs from the recorded Incus fingerprint")
     return json.dumps([metadata[path] for path in wanted]) if filename == "restore" else metadata[filename]
 
 
@@ -353,6 +340,8 @@ def read(self, args, repository, manifest, key):
     archives = manifest.archives.list_considering(args)
     header = dict(repository=dict(id=repository.id.hex()),
                   encryption=dict(mode=key.ARG_NAME), archives=[])
+    global header_started
+    header_started = True
     print(json.dumps([header, len(archives)]))
     for start in range(0, len(archives), 256):
         print(json.dumps([dict(name=a.name, id=a.id.hex()) for a in archives[start:start + 256]]))
@@ -371,18 +360,21 @@ def read(self, args, repository, manifest, key):
             continue
         name, filename, layout, verify, *base = request
         try:
-            archive = Archive(batch if batch.data else repository, key, manifest, name)
-            incremental = None
             source = Source(base[1], key, base[2]) if len(base) == 3 and base[1] else None
-            if base and base[0] is not None:
-                if not verify or not layout or filename != "manifest.json":
-                    raise CommandError("Invalid incremental verification request")
-                incremental = Incremental(repository, key, manifest, base[0], source)
             progress = nullcontext()
             if verify or source:
-                label = "Comparing snapshot" if not verify else "Verifying archive"
-                progress = Progress(repository, label, source=source, quiet=True)
-            with progress:
+                phase = "verify image" if filename == "image.json" else "verify data"
+                progress = Progress(repository, phase if verify else "compare",
+                                    label="Verifying archive" if verify else "Comparing snapshot",
+                                    source=source, quiet=True)
+            with progress as meter:
+                archive = Archive(batch if batch.data else repository, key, manifest, name)
+                incremental = None
+                if base and base[0] is not None:
+                    if not verify or not layout or filename != "manifest.json":
+                        raise CommandError("Invalid incremental verification request")
+                    incremental = Incremental(repository, key, manifest, base[0], source)
+                    meter.incremental = incremental
                 metadata = inspect_archive(archive, filename, layout, verify, incremental, source)
         except Exception as error:
             # A failed read may leave prefetched chunks outstanding. Abort the
@@ -413,20 +405,23 @@ def check(self, args, repository, manifest, key):
             if self.msgid in ("check.verify_data", "check.rebuild_refcounts"):
                 count = self.counter if current is None else current
                 unit = "chunks" if self.msgid == "check.verify_data" else "archives"
-                progress.phase = f"Checking {unit}  {count:,}/{self.total:,}"
+                progress.work = (count, self.total, unit)
+                progress.label = f"Checking {unit}  {count:,}/{self.total:,}"
                 if self.total:
-                    progress.phase += f"  {100 * count / self.total:.1f}%"
+                    progress.label += f"  {100 * count / self.total:.1f}%"
             return super().show(current, **kwargs)
 
         def finish(self):
             if self.msgid == "check.verify_data":
-                progress.phase = f"Data scan ended  {self.counter:,}/{self.total:,} chunks"
+                progress.work = (self.counter, self.total, "chunks")
+                progress.label = f"Data scan ended  {self.counter:,}/{self.total:,} chunks"
                 progress.report()
             elif self.msgid == "check.rebuild_refcounts":
-                progress.phase = f"Archive scan ended  {self.counter:,}/{self.total:,} archives"
+                progress.work = (self.counter, self.total, "archives")
+                progress.label = f"Archive scan ended  {self.counter:,}/{self.total:,} archives"
             return super().finish()
 
-    with Progress(repository, "Checking repository and index", counters=True) as progress:
+    with Progress(repository, "check", label="Checking repository and index", counters=True) as progress:
         archive_module.ProgressIndicatorPercent = Indicator
         try:
             native_check(self, args, repository)
@@ -451,21 +446,41 @@ def preview(self, args, repository, manifest, key):
 # Borg prompts must not consume the request stream or block awaiting a request
 # while the parent waits for the inventory. Credentials come from Borg's env.
 requests, sys.stdin = sys.stdin, io.StringIO()
-if sys.argv[1:3] == ["extract", "--expect-restore"]:
-    expected_repo, expected_archive = sys.argv[3:5]
-    del sys.argv[2:5]
+if sys.argv[1:2] == ["extract"]:
+    expected_repo = None
+    if sys.argv[2:3] == ["--expect-restore"]:
+        expected_repo, expected_archive = sys.argv[3:5]
+        del sys.argv[2:5]
     native_extract = Archiver.do_extract.__wrapped__
 
     @with_repository(compatibility=(Manifest.Operation.READ,))
     def extract(self, args, repository, manifest, key):
-        if (repository.id.hex() != expected_repo or
+        if expected_repo is not None and (repository.id.hex() != expected_repo or
                 manifest.archives[args.location.archive].id.hex() != expected_archive):
             raise CommandError("Repository or archive changed after restore approval")
-        return native_extract(self, args, repository=repository, manifest=manifest, key=key)
+        phase = "restore image" if args.location.archive.startswith("incus-image--sha256-") else "restore data"
+        with Progress(repository, phase, transfer=True):
+            return native_extract(self, args, repository=repository, manifest=manifest, key=key)
 
     Archiver.do_extract = extract
 
 Archiver.do_check = check
 Archiver.do_prune = preview
-Archiver.do_list = read
+# Only a transport failure before the first list response is eligible for
+# retry. Never classify an SSH negotiation failure (e.g. wrong key), a Borg
+# lock timeout, or an error in an already-established session as transient.
+header_started = False
+
+
+def read_session(self, args):
+    try:
+        return read(self, args)
+    except (ConnectionClosed, ConnectionResetError, TimeoutError) as error:
+        if header_started or type(error) not in (ConnectionClosed, ConnectionResetError, TimeoutError):
+            raise
+        print("Borg connection interrupted before repository inventory", file=sys.stderr)
+        raise SystemExit(75) from None
+
+
+Archiver.do_list = read_session
 main()

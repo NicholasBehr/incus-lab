@@ -334,11 +334,25 @@ Incremental checks authenticate the complete layout, manifest and configuration 
 read the current repository index under the same lock. Only chunk IDs and
 sizes from the previous verified archive that still exist in that index are
 eligible for reuse. All other volume chunks are fetched and authenticated by
-Borg. Root images still receive an independent full check. The journal advances
+Borg. The journal advances
 only after verification. Losing the receipt, pruning its baseline, replacing
 the baseline archive ID or exceeding 40 days since a full read causes a full
 readback. The reuse map is capped at two million entries per worker. Overflow
 chunks take the full read path.
+
+For an eligible signed incremental capture, the host can reuse a previous
+full image check for less than 40 days. The policy version, pinned repository,
+image name with Incus fingerprint and Borg archive ID must match. The host
+reads authenticated image metadata and checks the referenced chunks against
+the current index. This cannot detect a damaged payload still listed in that
+index. Keep the periodic full checks. Reuse does not renew the image check
+date. Missing, changed or stale evidence requires full image verification.
+Lifecycle captures and explicit full runs still read the image in full.
+
+A transient disconnect before the Borg reader header can trigger two
+reconnects after one and three seconds. Protocol failures, lock timeouts
+and errors after the session starts are returned to the operator. A pending
+capture follows the journal replay rules on the next run.
 
 ### Opt-in root rotation
 

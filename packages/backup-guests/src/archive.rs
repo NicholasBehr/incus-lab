@@ -1,4 +1,5 @@
 use crate::journal::{Journal, JournalStore, Phase};
+use crate::recovery::{ImageIdentity, ImageReceipt, VerifiedImage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -206,6 +207,7 @@ impl Verification {
 pub struct BorgClient {
     pub(crate) expected_id: Option<String>,
     verification: Verification,
+    reuse_image: bool,
     protected: Option<String>,
     retention: crate::policy::Retention,
     pub(crate) repository: String,
@@ -356,6 +358,7 @@ impl BorgClient {
             repository: repository.into(),
             expected_id: None,
             verification: Verification::Full,
+            reuse_image: false,
             protected: None,
             retention: crate::policy::Policy::legacy().retention,
             environment: BTreeMap::new(),
@@ -408,6 +411,43 @@ impl BorgClient {
         self.verification = Verification::FromArchive(archive);
         self
     }
+    /// Only ordinary signed manual and scheduled runs may opt in. An
+    /// incremental pre-rotation volume check still reads the image in full.
+    pub fn reuse_verified_image(mut self) -> Self {
+        self.reuse_image = true;
+        self
+    }
+
+    pub(crate) fn reusable_image(
+        &self,
+        reader: &crate::reader::Reader<'_>,
+        identity: &ImageIdentity,
+    ) -> Result<Option<ImageReceipt>, String> {
+        if self.repository_lock.is_none() || self.expected_id.as_ref() != Some(&reader.id) {
+            return Ok(None);
+        }
+        let Some(mut previous) = Receipt::load(&reader.id) else {
+            return Ok(None);
+        };
+        let Some(receipt) = previous.image.take() else {
+            return Ok(None);
+        };
+        let now = std::time::UNIX_EPOCH
+            .elapsed()
+            .map_err(|e| e.to_string())?
+            .as_secs();
+        if self.reuse_image
+            && self.verification.accepts(&previous.archive)
+            && previous.usable(&reader.id, &reader.archives, now)
+            && receipt.matches(identity, now)
+        {
+            return Ok(Some(receipt));
+        }
+        // A failed or interrupted full check must not leave an image hint.
+        previous.save()?;
+        Ok(None)
+    }
+
     pub fn pinned(mut self, id: &str) -> Self {
         self.expected_id = Some(id.into());
         self
@@ -485,17 +525,26 @@ impl BorgClient {
         arguments: &[&str],
         directory: Option<&Path>,
     ) -> Result<std::process::Output, String> {
-        let program =
-            if arguments.first() == Some(&"create") && arguments.contains(&"manifest.json") {
-                option_env!("BORG_CREATE_HELPER").unwrap_or("borg")
-            } else if arguments.starts_with(&["extract", "--expect-restore"])
-                || (arguments.first() == Some(&"prune") && arguments.contains(&"--dry-run"))
-            {
-                option_env!("BORG_READ_HELPER").unwrap_or("borg")
-            } else {
-                "borg"
-            };
-        let mut command = self.command(program);
+        let create = arguments.first() == Some(&"create")
+            && (arguments.contains(&"manifest.json") || arguments.contains(&"image.json"));
+        let extract = arguments.first() == Some(&"extract")
+            && !arguments.contains(&"--stdout")
+            && !arguments.contains(&"--dry-run");
+        let helper = if create {
+            option_env!("BORG_CREATE_HELPER")
+        } else if extract
+            || (arguments.first() == Some(&"prune") && arguments.contains(&"--dry-run"))
+        {
+            option_env!("BORG_READ_HELPER")
+        } else {
+            None
+        };
+        let mut command = self.command(helper.unwrap_or("borg"));
+        if helper.is_some() && (create || extract) {
+            // These adapters reserve stdout for live transfer reports. Capture
+            // Borg's own stderr separately to retain the precise failure.
+            command.stdout(std::process::Stdio::from(std::io::stderr()));
+        }
         command.args(arguments);
         if let Some(directory) = directory {
             command.current_dir(directory);
@@ -951,8 +1000,13 @@ impl BorgClient {
             crate::timed("verifying root image archive", || {
                 reader.image(&manifest.recovery_metadata.root_image, true)
             })?;
+            let image = VerifiedImage::fresh(
+                reader.image_identity(&manifest.recovery_metadata.image_archive)?,
+            )?;
             let receipt = stage
-                .map(|path| reader.verify_capture(&name, &manifest, &Verification::Full, path))
+                .map(|path| {
+                    reader.verify_capture(&name, &manifest, &Verification::Full, path, &image)
+                })
                 .transpose()?;
             Ok((manifest, receipt))
         })?;
@@ -1069,6 +1123,8 @@ struct Receipt {
     full_read: u64,
     #[serde(default)]
     full_source: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image: Option<ImageReceipt>,
 }
 /// Local evidence for the last full baseline. Never a live repository check.
 pub fn verification_baseline(repo: &str, archive: &str) -> Option<(u64, String)> {
@@ -1085,6 +1141,7 @@ impl Receipt {
         fs::read(format!("/var/lib/incus-backup/verified-{}.json", repo))
             .ok()
             .and_then(|data| serde_json::from_slice::<Receipt>(&data).ok())
+            .filter(|receipt| receipt.repository == repo)
     }
     fn usable(&self, repo: &str, inventory: &BTreeMap<String, String>, now: u64) -> bool {
         self.repository == repo
@@ -1121,6 +1178,7 @@ impl crate::reader::Reader<'_> {
         manifest: &Manifest,
         verification: &Verification,
         stage: &Path,
+        image: &VerifiedImage,
     ) -> Result<Receipt, String> {
         let now = std::time::UNIX_EPOCH
             .elapsed()
@@ -1154,21 +1212,40 @@ impl crate::reader::Reader<'_> {
                     .checked_sub(r.full_source)
                     .is_some_and(|age| age < 7 * 86400)
         });
+        let identity = &image.receipt.identity;
+        let reuse = image.reused
+            && image.receipt.matches(identity, now)
+            && previous.as_ref().and_then(|r| r.image.as_ref()) == Some(&image.receipt);
+        let proof = if image.reused && !reuse {
+            // The prior point or receipt expired or disappeared during upload.
+            crate::timed("rechecking root image archive", || {
+                self.image(&manifest.recovery_metadata.root_image, true)
+            })?;
+            VerifiedImage::fresh(identity.clone())?.receipt
+        } else {
+            image.receipt.clone()
+        };
         let inspection = self.inspect_against(
             archive,
             "manifest.json",
             true,
             true,
-            previous.as_ref().map(|r| r.archive.as_str()),
+            previous
+                .as_ref()
+                .map(|r| (r.archive.as_str(), reuse.then_some(identity.name.as_str()))),
             Some((stage, reusable_source.is_some())),
         )?;
         Self::validate_inspection(inspection, manifest)?;
+        if reuse {
+            crate::image_cached();
+        }
         Ok(Receipt {
             repository: self.id.clone(),
             archive: archive.into(),
             id: self.archives[archive].clone(),
             full_source: reusable_source.map_or(now, |r| r.full_source),
             full_read: previous.map_or(now, |r| r.full_read),
+            image: Some(proof),
         })
     }
 
@@ -1358,7 +1435,7 @@ impl BorgClient {
             "{host}--{}--{}--{}",
             journal.project, journal.instance, journal.recovery_point
         );
-        let (image, exists) =
+        let (checked, exists) =
             crate::timed("ensuring exact root image is retained off-host", || {
                 self.prepare_image(
                     &journal.project,
@@ -1367,6 +1444,7 @@ impl BorgClient {
                     verified,
                 )
             })?;
+        let image = &checked.receipt.identity;
         if !exists {
             let target = format!("{}::{archive}", self.repository);
             let mut arguments = vec!["create"];
@@ -1396,7 +1474,7 @@ impl BorgClient {
         }
         let receipt = crate::timed("verifying persistence archive", || {
             self.with_reader(false, |reader| {
-                if reader.image_identity(&manifest.recovery_metadata.image_archive)? != image {
+                if reader.image_identity(&manifest.recovery_metadata.image_archive)? != *image {
                     return Err("root image changed during backup".into());
                 }
                 if self.expected_id.is_some() {
@@ -1410,6 +1488,7 @@ impl BorgClient {
                                 &self.verification
                             },
                             stage,
+                            &checked,
                         )
                         .map(Some)
                 } else {
@@ -1422,7 +1501,7 @@ impl BorgClient {
         if let Some(receipt) = receipt {
             receipt.save()?;
         }
-        verified.0.insert(image.name.clone(), image);
+        verified.0.insert(image.name.clone(), checked);
         let mut archived = journal.clone();
         archived.phase = Phase::Archived;
         store.advance(&archived)?;
@@ -1472,6 +1551,7 @@ mod retention_tests {
             id: "id".into(),
             full_read: 100,
             full_source: 100,
+            image: None,
         };
         let inventory = BTreeMap::from([("a".into(), "id".into())]);
         assert!(r.usable("repo", &inventory, 101));

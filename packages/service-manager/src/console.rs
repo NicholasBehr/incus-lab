@@ -26,21 +26,44 @@ fn ssh_command(cfg: &Value, args: &[&str]) -> Result<Command> {
     cmd.args([
         "ssh",
         &format!("admin@{}", s(&cfg["hostAddress"])?),
-        "-tt",
+        if streaming(args) { "-T" } else { "-tt" },
         "-a",
         "-oClearAllForwardings=yes",
         "-oControlPath=none",
         "-oEscapeChar=none",
         "/run/wrappers/bin/sudo",
+    ]);
+    if streaming(args) {
+        cmd.arg("-n");
+    }
+    cmd.args([
         BIN,
-        "_remote",
+        if !std::io::IsTerminal::is_terminal(&io::stdout())
+            || std::env::var("TERM").as_deref() == Ok("dumb")
+        {
+            "_plain"
+        } else if std::env::var_os("NO_COLOR").is_some() {
+            "_mono"
+        } else {
+            "_remote"
+        },
         name(s(&cfg["trust"]["host"])?)?,
     ])
     .args(args);
     Ok(cmd)
 }
+fn streaming(args: &[&str]) -> bool {
+    use std::io::IsTerminal;
+    !io::stdout().is_terminal()
+        && matches!(
+            args.strip_prefix(&["fleet"]).unwrap_or(args),
+            ["jobs" | "follow", ..]
+        )
+}
 pub fn remote(cfg: &Value, args: &[&str]) -> Result<()> {
-    api::terminal()?;
+    if !streaming(args) {
+        api::terminal()?;
+    }
     require(
         ssh_command(cfg, args)?.status()?.success(),
         "Host command failed. Review the host output above.",
@@ -373,6 +396,9 @@ fn bootstrap(cfg: &Value, n: &str) -> Result<()> {
 }
 
 fn deploy(cfg: &Value, args: &[&str]) -> Result<()> {
+    if streaming(args) {
+        return remote(cfg, &[&["fleet"][..], args].concat());
+    }
     api::terminal()?;
     let plan = args.last() == Some(&"--plan");
     let tail = if plan { &args[..args.len() - 1] } else { args };

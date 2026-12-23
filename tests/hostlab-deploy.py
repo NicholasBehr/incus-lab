@@ -116,7 +116,10 @@ def upgrade():
     t.finish()
     job = re.search(rb"Job ([a-f0-9]{16})", t.buffer)[1].decode()
     assert job in run("deploy", "jobs")
-    run("deploy", "follow", job)
+    run("deploy", "follow", job[:8], "--log")
+    summary = json.loads(run("deploy","follow",job,"--json"))["job"]
+    assert summary["state"]=="completed" and len(summary["services"])==2
+    assert all(row["phase"]=="Completed" for row in summary["services"].values())
     for kind in ("container", "virtual-machine"):
         service = "hostlab-restore-" + kind
         assert incus("config", "get", service, "volatile.base_image") == fixture["build_image"](

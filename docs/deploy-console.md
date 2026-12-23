@@ -26,6 +26,14 @@ releases marked verified by the importer for this repository. A missing version
 or conflicting release requires inspection. Explicit rotations can also use
 older pinned service images that pass host provenance and contract checks.
 
+`deploy status` flags a running or failed scheduled sync and reports
+`image_sync` in JSON. Inspect `journalctl -u guest-image-sync.service` on
+the host if a release is missing. Sync and import show downloaded ZIP
+megabytes, measured MB/s and elapsed time. Transient GitHub API reads get
+up to three attempts with one and two seconds of backoff. A later retry
+can reuse a cached ZIP after SHA-256 verification. Authorization failures,
+invalid releases and Incus publication failures require inspection.
+
 Image sync checks for unresolved lifecycle operations and pending captures
 before downloads. Publication checks again under the shared lock. It adds
 retained images and updates catalog metadata without creating a guest
@@ -114,7 +122,9 @@ checks health and completes protection before continuing. Services run
 sequentially. A failed step stops the batch. Inspect `deploy status NAME`
 and reconcile any failed lifecycle operation before planning again from
 the installed version. Closing the terminal stops following the systemd
-job. Each console shows its own jobs for the current boot.
+job. Each console shows its own jobs. Use a unique prefix of six or more
+hex digits with `deploy follow`. Use `--log` for the current boot’s journal
+or `--json` for structured samples. Recent job summaries survive reboot.
 
 ## Restore, retire or recover
 
