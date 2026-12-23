@@ -21,30 +21,5 @@
   nesting = false;
   cpu = "2";
   memory = "2GiB";
-  health = [
-    [
-      "/run/current-system/sw/bin/guest-state"
-      "status"
-    ]
-    [
-      "/run/current-system/sw/bin/systemctl"
-      "is-active"
-      "home-assistant"
-    ]
-    [
-      "/run/current-system/sw/bin/systemctl"
-      "is-active"
-      "mosquitto"
-    ]
-    [
-      "/run/current-system/sw/bin/curl"
-      "--max-time"
-      "10"
-      "--fail"
-      "--silent"
-      "--output"
-      "/dev/null"
-      "http://127.0.0.1:8081/"
-    ]
-  ];
+  health = [ [ "/run/current-system/sw/bin/guest-health" ] ];
 }

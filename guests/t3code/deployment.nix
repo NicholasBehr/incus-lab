@@ -19,25 +19,5 @@
   nesting = true;
   cpu = "2";
   memory = "4GiB";
-  health = [
-    [
-      "/run/current-system/sw/bin/guest-state"
-      "status"
-    ]
-    [
-      "/run/current-system/sw/bin/systemctl"
-      "is-active"
-      "t3code"
-    ]
-    [
-      "/run/current-system/sw/bin/curl"
-      "--max-time"
-      "10"
-      "--fail"
-      "--silent"
-      "--output"
-      "/dev/null"
-      "http://127.0.0.1:3773/"
-    ]
-  ];
+  health = [ [ "/run/current-system/sw/bin/guest-health" ] ];
 }

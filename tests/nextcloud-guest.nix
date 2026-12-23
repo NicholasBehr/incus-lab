@@ -3,6 +3,10 @@ let
   c = guest.config;
   deployment = import ../guests/nextcloud/deployment.nix;
 in
+assert import ./guest-health.nix {
+  inherit guest;
+  kind = "nextcloud";
+};
 assert c.boot.isContainer;
 assert !deployment.nesting;
 assert deployment.cpu == "2";

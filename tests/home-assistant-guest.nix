@@ -15,6 +15,10 @@ let
     project: lib.findFirst (p: p.project == project && p.name == "home-assistant") null profiles;
   findProject = project: lib.findFirst (p: p.name == project) null projects;
 in
+assert import ./guest-health.nix {
+  inherit guest;
+  kind = "home-assistant";
+};
 assert c.boot.isContainer;
 assert h.services.serviceTailscale.tcpForwards."443" == "tcp://127.0.0.1:8443";
 assert builtins.elem "incus-tailscale.service" h.systemd.services.service-tailscale-serve.requires;

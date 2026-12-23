@@ -66,6 +66,7 @@ in
     (modulesPath + "/virtualisation/lxc-container.nix")
     (modulesPath + "/virtualisation/lxc-image-metadata.nix")
     ../../modules/nixos/guest-persistence.nix
+    ../../modules/nixos/guest-health.nix
     ../../modules/nixos/service-tailscale.nix
   ];
 
@@ -119,6 +120,21 @@ in
     interfaces.tailscale0.allowedTCPPorts = [ 443 ];
   };
 
+  services.guestHealth = {
+    units = [ "t3code" ];
+    checks = {
+      application = [
+        "${pkgs.curl}/bin/curl"
+        "--max-time"
+        "10"
+        "--fail"
+        "--silent"
+        "--output"
+        "/dev/null"
+        "http://127.0.0.1:3773/"
+      ];
+    };
+  };
   services.incusGuestPersistence = {
     enable = true;
     identityFromIncus = true;

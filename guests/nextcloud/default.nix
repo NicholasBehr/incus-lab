@@ -15,24 +15,20 @@ let
   officePath = "/office";
   localNextcloud = "http://127.0.0.1:${toString nextcloudPort}";
   localOffice = "http://127.0.0.1:${toString officePort}";
-  healthCheck = pkgs.writeShellApplication {
-    name = "nextcloud-health";
-    runtimeInputs = [
-      pkgs.curl
-      pkgs.jq
-      pkgs.systemd
-    ];
-    text = ''
-      /run/current-system/sw/bin/guest-state status
-      for service in nginx phpfpm-nextcloud postgresql redis-nextcloud redis-nextcloud-office \
-        rabbitmq nextcloud-office-docservice nextcloud-office-converter nextcloud-office-drain; do
-        systemctl is-active --quiet "$service"
-      done
-      curl -fsS --max-time 10 ${localNextcloud}/status.php | jq -e '.installed and (.maintenance | not)'
-      curl -fsS --max-time 10 ${localOffice}/healthcheck | jq -e '. == true'
-      curl -fsS --max-time 10 ${localNextcloud}${officePath}/healthcheck | jq -e '. == true'
-    '';
-  };
+  probe = name: url: predicate: [
+    (lib.getExe (
+      pkgs.writeShellApplication {
+        inherit name;
+        runtimeInputs = [
+          pkgs.curl
+          pkgs.jq
+        ];
+        text = ''
+          curl -fsS --max-time 10 ${lib.escapeShellArg url} | jq -e ${lib.escapeShellArg predicate}
+        '';
+      }
+    ))
+  ];
   guarded = [
     "nextcloud-state"
     "nextcloud-setup"
@@ -68,6 +64,7 @@ in
     (modulesPath + "/virtualisation/lxc-container.nix")
     (modulesPath + "/virtualisation/lxc-image-metadata.nix")
     ../../modules/nixos/guest-persistence.nix
+    ../../modules/nixos/guest-health.nix
     ../../modules/nixos/service-tailscale.nix
     (import ./office.nix { inherit officePath officePort nextcloudPort; })
   ];
@@ -87,9 +84,31 @@ in
   environment.systemPackages = [
     pkgs.curl
     pkgs.jq
-    healthCheck
+    (pkgs.writeShellScriptBin "nextcloud-health" "exec /run/current-system/sw/bin/guest-health")
   ];
 
+  services.guestHealth = {
+    units = [
+      "nginx"
+      "phpfpm-nextcloud"
+      "postgresql"
+      "redis-nextcloud"
+      "redis-nextcloud-office"
+      "rabbitmq"
+      "nextcloud-office-docservice"
+      "nextcloud-office-converter"
+      "nextcloud-office-drain"
+    ];
+    checks = {
+      application =
+        probe "nextcloud-status" "${localNextcloud}/status.php"
+          ".installed and (.maintenance | not)";
+      office = probe "nextcloud-office-health" "${localOffice}/healthcheck" ". == true";
+      office-proxy =
+        probe "nextcloud-office-proxy-health" "${localNextcloud}${officePath}/healthcheck"
+          ". == true";
+    };
+  };
   services.incusGuestPersistence = {
     enable = true;
     identityFromIncus = true;

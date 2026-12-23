@@ -10,6 +10,11 @@ if ! jq -e '.project == "test"' <<< "$identity" >/dev/null; then
   test -f /etc/systemd/system.control/immich-server.service.d/90-hostlab.conf
 fi
 immich-health
+guest-health --json | jq -e '
+  (.status == "healthy" or .status == "degraded") and
+  .checks.database == "healthy" and .checks.queue == "healthy" and
+  .checks.application == "healthy" and .checks.persistence == "healthy"
+' >/dev/null
 accel=disabled
 if test -c /dev/dri/renderD128; then
   accel=qsv

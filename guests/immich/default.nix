@@ -16,46 +16,16 @@ let
   ];
   localUrl = "http://127.0.0.1:2283";
   renderNode = "/dev/dri/renderD128";
-  health = pkgs.writeShellApplication {
-    name = "immich-health";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.curl
-      pkgs.jq
-      pkgs.gnugrep
-      pkgs.systemd
-      pkgs.util-linux
-      pkgs.postgresql_19
-      pkgs.redis
-    ];
-    text = ''
-      /run/current-system/sw/bin/guest-state status
-      for unit in postgresql redis-immich immich-server; do
-        systemctl is-active --quiet "$unit" || { echo "$unit is down" >&2; exit 1; }
-      done
-      if ! timeout 5 runuser -u immich -- psql -XAt -d immich -c "SELECT extname FROM pg_extension WHERE extname = 'vchord'" | grep -qx vchord; then
-        echo "Immich database or VectorChord unavailable" >&2
-        exit 1
-      fi
-      persistence=$(timeout 5 redis-cli -s ${config.services.redis.servers.immich.unixSocket} info persistence | tr -d '\r')
-      if ! grep -qx 'aof_enabled:1' <<< "$persistence" || ! grep -qx 'aof_last_write_status:ok' <<< "$persistence"; then
-        echo "Immich queue persistence unavailable" >&2
-        exit 1
-      fi
-      if ! curl -fsS --max-time 10 ${localUrl}/api/server/ping | jq -e '.res == "pong"' >/dev/null; then
-        echo "Immich API unavailable" >&2
-        exit 1
-      fi
-      curl -fsS --max-time 5 http://127.0.0.1:3003/ping >/dev/null || echo "Machine learning unavailable" >&2
-      df -h /persist /persist-data
-    '';
-  };
+  probe = name: runtimeInputs: text: [
+    (lib.getExe (pkgs.writeShellApplication { inherit name runtimeInputs text; }))
+  ];
 in
 {
   imports = [
     (modulesPath + "/virtualisation/lxc-container.nix")
     (modulesPath + "/virtualisation/lxc-image-metadata.nix")
     ../../modules/nixos/guest-persistence.nix
+    ../../modules/nixos/guest-health.nix
     ../../modules/nixos/service-tailscale.nix
   ];
   boot.isContainer = true;
@@ -70,7 +40,9 @@ in
   networking.hostName = "";
   time.timeZone = "Europe/Zurich";
   environment.systemPackages = [
-    health
+    (pkgs.writeShellScriptBin "immich-health" ''
+      /run/current-system/sw/bin/guest-health && ${pkgs.coreutils}/bin/df -h /persist /persist-data
+    '')
     pkgs.curl
     pkgs.jq
   ];
@@ -78,6 +50,37 @@ in
   networking.firewall = {
     enable = true;
     interfaces.tailscale0.allowedTCPPorts = [ 443 ];
+  };
+  services.guestHealth = {
+    units = [
+      "postgresql"
+      "redis-immich"
+      "immich-server"
+    ];
+    checks = {
+      database =
+        probe "immich-database" [ pkgs.coreutils pkgs.util-linux pkgs.postgresql_19 pkgs.gnugrep ]
+          ''
+            timeout 5 runuser -u immich -- psql -XAt -d immich -c "SELECT extname FROM pg_extension WHERE extname = 'vchord'" | grep -qx vchord
+          '';
+      queue = probe "immich-queue" [ pkgs.coreutils pkgs.redis pkgs.gnugrep ] ''
+        persistence=$(timeout 5 redis-cli -s ${config.services.redis.servers.immich.unixSocket} info persistence | tr -d '\r')
+        grep -qx 'aof_enabled:1' <<< "$persistence"
+        grep -qx 'aof_last_write_status:ok' <<< "$persistence"
+      '';
+      application = probe "immich-api" [ pkgs.curl pkgs.jq ] ''
+        curl -fsS --max-time 10 ${localUrl}/api/server/ping | jq -e '.res == "pong"'
+      '';
+    };
+    optionalChecks = {
+      machine-learning = [
+        "${pkgs.curl}/bin/curl"
+        "-fsS"
+        "--max-time"
+        "5"
+        "http://127.0.0.1:3003/ping"
+      ];
+    };
   };
   services.incusGuestPersistence = {
     enable = true;

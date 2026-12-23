@@ -13,6 +13,10 @@ let
     "tailscaled"
   ];
 in
+assert import ./guest-health.nix {
+  inherit guest;
+  kind = "immich";
+};
 assert c.boot.isContainer && !deployment.nesting;
 assert deployment.intel_render && c.users.groups.render.gid == 303;
 assert deployment.volumes.persist.pool == "fast";

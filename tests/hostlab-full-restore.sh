@@ -35,6 +35,14 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
+wait_for_agent() {
+  for _ in {1..120}; do
+    if incus exec "$name" --project prod -- true 2>/dev/null; then return 0; fi
+    sleep 1
+  done
+  echo "$name agent did not become ready" >&2
+  return 1
+}
 provision() {
   incus init "$image" "$name" --project prod "${vm_args[@]}" -c limits.cpu=1 -c limits.memory="${HOSTLAB_GUEST_MEMORY:-1GiB}" -c user.service.revision=hostlab-fixture-v1 -d root,size=4GiB
   for role in persist persist-data external; do
@@ -45,12 +53,7 @@ provision() {
     incus config device add "$name" "$role" disk pool="$pool" source="$name-$role" path="$path" "${disk_args[@]}" --project prod
   done
   incus start "$name" --project prod
-  ready=false
-  for _ in {1..120}; do
-    if incus exec "$name" --project prod -- true 2>/dev/null; then ready=true; break; fi
-    sleep 1
-  done
-  [[ $ready == true ]]
+  wait_for_agent
   incus exec "$name" --project prod -- sh -ec 'rm -f /etc/resolv.conf; printf "nameserver 1.1.1.1\n" >/etc/resolv.conf; apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 sqlite3 acl'
   incus file push "$probe" "$name/root/probe.py" --project prod
   if [[ $kind == virtual-machine ]]; then
@@ -93,6 +96,8 @@ jq -e --arg image "$image" --arg revision "$revision" '.recovery_metadata |
   (.persistence_devices | keys) == ["persist", "persist-data"] and
   .external_dependencies.external.path == "/data" and
   (.volume_properties | length) == 2' "$work/extracted/manifest.json" >/dev/null
+# Backup resumes the VM before its agent is necessarily ready.
+wait_for_agent
 # An incompatible schema mutation after capture must not appear in recovery.
 incus exec "$name" --project prod -- sqlite3 /persist-data/records.sqlite 'ALTER TABLE records RENAME COLUMN value TO migrated_value; DELETE FROM records WHERE id=999;'
 incus delete "$name" --force --project prod
@@ -111,10 +116,7 @@ for role in persist persist-data; do
   umount "$target"
 done
 incus start "$name" --project prod
-for _ in {1..120}; do
-  if incus exec "$name" --project prod -- true 2>/dev/null; then break; fi
-  sleep 1
-done
+wait_for_agent
 incus exec "$name" --project prod -- python3 /root/probe.py verify
 incus exec "$name" --project prod -- getfacl -n /persist/metadata >"$work/restored-acl"
 cmp "$work/acl" "$work/restored-acl"

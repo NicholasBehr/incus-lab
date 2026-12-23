@@ -94,6 +94,7 @@
       backupPackage = pkgs.callPackage ./packages/backup-guests/package.nix { };
       serviceDeployPackage = pkgs.callPackage ./packages/deploy-guest/package.nix { };
       guestStatePackage = pkgs.callPackage ./packages/guest-state/package.nix { };
+      guestHealthPackage = pkgs.callPackage ./packages/guest-health/package.nix { };
       serviceEnrollPackage = pkgs.callPackage ./packages/enroll-service/package.nix { };
       # Each package already builds and runs its tests as a separate check.
       clippyCheck =
@@ -103,7 +104,7 @@
           nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rustToolchain ];
           buildPhase = ''
             cargo clippy --manifest-path ${
-              old.buildAndTestSubdir or old.cargoRoot
+              if (old.buildAndTestSubdir or null) == null then old.cargoRoot else old.buildAndTestSubdir
             }/Cargo.toml --all-targets --locked --offline -- -D warnings
           '';
           doCheck = false;
@@ -138,6 +139,10 @@
       nextcloud = mkSystem {
         inherit system;
         modules = [ ./guests/nextcloud ];
+      };
+      kafka = mkSystem {
+        inherit system;
+        modules = [ ./guests/kafka ];
       };
       homeAssistant = mkSystem {
         inherit system;
@@ -193,6 +198,7 @@
           immich
           paperless
           nextcloud
+          kafka
           ;
         home-assistant = homeAssistant;
       };
@@ -249,6 +255,7 @@
         deploy = deployConsole system;
         backup = backupConsole system;
         backup-admin = workstation system;
+        event-publisher = pkgs.callPackage ./packages/event-publisher/package.nix { };
         guest-changes = pkgs.writeShellApplication {
           name = "guest-changes";
           runtimeInputs = [
@@ -265,6 +272,7 @@
         backup-guests = backupPackage;
         enroll-service = serviceEnrollPackage;
         guest-state = guestStatePackage;
+        guest-health = guestHealthPackage;
         deploy-guest = serviceDeployPackage;
         immich = immichPackage;
         immich-ml = immichPackage.machine-learning;
@@ -273,6 +281,8 @@
         paperless-ngx = paperlessPackage;
         paperless-container-image = paperless.config.system.build.tarball;
         paperless-container-metadata = paperless.config.system.build.metadata;
+        kafka-container-image = kafka.config.system.build.tarball;
+        kafka-container-metadata = kafka.config.system.build.metadata;
         nextcloud-container-image = nextcloud.config.system.build.tarball;
         nextcloud-container-metadata = nextcloud.config.system.build.metadata;
         home-assistant-container-image = homeAssistant.config.system.build.tarball;
@@ -335,6 +345,7 @@
               paperless
               nextcloud
               homeAssistant
+              kafka
               referenceContainer
               referenceVm
               backupLab
@@ -357,6 +368,10 @@
         nextcloud-guest =
           assert import ./tests/nextcloud-guest.nix { guest = nextcloud; };
           pkgs.runCommand "nextcloud-guest" { } "touch $out";
+        kafka = kafka.config.system.build.toplevel;
+        kafka-guest =
+          assert import ./tests/kafka-guest.nix { guest = kafka; };
+          pkgs.runCommand "kafka-guest" { } "touch $out";
         home-assistant = homeAssistant.config.system.build.toplevel;
         home-assistant-guest =
           assert import ./tests/home-assistant-guest.nix {
@@ -368,6 +383,7 @@
         backup-guests = backupPackage;
         enroll-service = serviceEnrollPackage;
         guest-state = guestStatePackage;
+        guest-health = guestHealthPackage;
         deploy-guest = serviceDeployPackage;
         t3code-server = t3codeServer;
         t3code-codex = t3codeCodex;
@@ -401,6 +417,10 @@
               cargo fmt --all --check
               cd ${./packages/guest-state}
               cargo fmt --check
+              cd ${./packages/guest-health}
+              cargo fmt --check
+              cd ${self.packages.${system}.event-publisher.src}/event-publisher
+              cargo fmt --check
               cd ${./packages/enroll-service}
               cargo fmt --check
               touch "$out"
@@ -431,6 +451,9 @@
         rust-clippy = clippyCheck backupPackage;
         enroll-service-clippy = clippyCheck serviceEnrollPackage;
         guest-state-clippy = clippyCheck guestStatePackage;
+        guest-health-clippy = clippyCheck guestHealthPackage;
+        event-publisher = self.packages.${system}.event-publisher;
+        event-publisher-clippy = clippyCheck self.packages.${system}.event-publisher;
         deploy-guest-clippy = clippyCheck serviceDeployPackage;
         network-policy = import ./tests/network-policy.nix { inherit pkgs; };
         incus-management = import ./tests/incus-management.nix { inherit pkgs; };
