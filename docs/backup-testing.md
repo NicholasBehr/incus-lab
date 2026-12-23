@@ -927,6 +927,33 @@ and verified their empty parent was gone. The disposable replacement VM was
 deleted. Both earlier benchmark guests remain stopped. This cleanup did not
 modify 1Password items or Tailscale device registrations.
 
+### Cloud preparation drill
+
+A fresh-disk run on 2026-12-23 used three sequential outer VMs. The source
+was deleted after revoking the four synthetic writers and confirming denial
+on both SSH ports. A separate filesystem volume carried only the synthetic
+provider, vault and Git bundle. The replacement had a new machine ID and
+different pool GUIDs. DHCP reused the source address. This does not establish
+address-change behavior or test actual Tailscale re-enrollment.
+
+The replacement rejected an ambiguous service name, wrong repository,
+incorrect passphrase and missing image. An interrupted credential import
+resumed with the reserved writer. Recovery including the post-restore
+point took 41.5 seconds for the first container (including the interruption),
+28.1 seconds for the second and 58.5 seconds for the VirtioFS VM. These
+are fixture timings, excluding host installation. All six volume identities,
+owners and ACLs matched. No seeded data was lost relative to the selected
+points. Changes after those points and external data were outside the test.
+
+Run `python3 hostlab-fleet-loss.py` after the schedule step with the new
+workstation binaries on PATH. This separate negative test creates a synthetic
+signed fleet, checks four pairs and requires the missing evidence, reused
+service name and unprotected placement to block acceptance. The restore
+itself uses the single-profile recovery path. An independent third VM with
+the off-site volume mounted read-only verified all four histories, full
+Borg integrity and the three scheduled sentinels. No hosted account,
+real vault or tailnet was involved.
+
 ### Repeat on disposable infrastructure only
 
 Use the [bootstrap procedure](#bootstrap) with two separate VM root disks,

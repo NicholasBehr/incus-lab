@@ -1,5 +1,9 @@
 backup  •  Production guest backups
 
+Workstation fleet selection
+  -H HOST | --host HOST | --profile FILE    before the command
+  Status and jobs span configured hosts. Choose a host for creation, batches and job IDs.
+
 On the host or workstation
   status [NAME] [--details | --json]     health [NAME] [--json]
   doctor [NAME] [--json]                 history [NAME] [--latest | --verify] [--details | --json]

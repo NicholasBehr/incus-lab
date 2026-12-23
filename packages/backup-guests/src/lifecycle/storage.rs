@@ -225,10 +225,12 @@ pub fn dataset(project: &str, pool: &str, name: &str) -> Result<String> {
     Ok(dataset)
 }
 
-pub fn check_create(project: &str, volumes: &BTreeMap<String, Volume>, _root: &str) -> Result<()> {
-    let required = volumes
+pub fn check_create(project: &str, spec: &Spec) -> Result<()> {
+    super::quota::fresh(project, spec)?;
+    let required = spec
+        .volumes
         .values()
-        .map(|volume| (volume.pool.clone(), MIN_HEADROOM))
+        .map(|v| (v.pool.clone(), MIN_HEADROOM))
         .collect();
     check_capacity(capacity(project, required)?)
 }

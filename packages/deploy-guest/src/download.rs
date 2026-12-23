@@ -203,7 +203,7 @@ fn reserve(dir: &Path, incoming: u64, free: u64, budget: u64) -> Result<bool> {
     Ok(free >= incoming + RESERVE)
 }
 
-fn available(dir: &Path) -> Result<u64> {
+pub(super) fn available(dir: &Path) -> Result<u64> {
     let out = String::from_utf8(output(cmd("df").args(["-B1", "--output=avail"]).arg(dir))?)?;
     Ok(out
         .lines()

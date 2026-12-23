@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod quota;
 mod render;
 pub mod restore;
 pub mod storage;
@@ -23,6 +24,41 @@ pub struct Config {
     pub repository: String,
     pub checkout: PathBuf,
     pub fetch_user: String,
+    capabilities: Option<Capabilities>,
+    pub sync_kinds: Option<BTreeSet<String>>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Capabilities {
+    pools: BTreeSet<String>,
+    profiles: BTreeSet<String>,
+    virtual_machines: bool,
+    render: bool,
+    nesting: bool,
+}
+impl Capabilities {
+    fn check(&self, spec: &Spec) -> Result<()> {
+        require(
+            self.virtual_machines || spec.instance_type == "container",
+            "host supports containers only",
+        )?;
+        require(
+            self.render || !spec.intel_render,
+            "host lacks Intel render device",
+        )?;
+        require(self.nesting || !spec.nesting, "host does not allow nesting")?;
+        require(
+            self.profiles.contains(&spec.profile),
+            &format!("host lacks profile {}", spec.profile),
+        )?;
+        for volume in spec.volumes.values() {
+            require(
+                self.pools.contains(&volume.pool),
+                &format!("host lacks pool {}", volume.pool),
+            )?;
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -457,6 +493,9 @@ pub fn as_user(config: &Config, program: &str) -> Result<Command> {
     };
     require(uid != 0, "GitHub/Git fetch account must be unprivileged")?;
     let mut c = cmd(program);
+    // References in the fetch user's checkout must not substitute a different
+    // commit for the exact object ID from the release or recovery pair.
+    c.env("GIT_NO_REPLACE_OBJECTS", "1");
     c.env("HOME", &home)
         .env("GH_CONFIG_DIR", format!("{home}/.config/gh"));
     unsafe {
@@ -506,6 +545,9 @@ pub fn recovery_spec(config: &Config, kind: &str, revision: &str) -> Result<Spec
     spec.validate_render_request(kind)?;
     storage::validate_layout(&spec.volumes)?;
     storage::bytes(&spec.root_size)?;
+    if let Some(capabilities) = &config.capabilities {
+        capabilities.check(&spec)?;
+    }
     require(
         !spec.health.is_empty()
             && spec
@@ -515,6 +557,22 @@ pub fn recovery_spec(config: &Config, kind: &str, revision: &str) -> Result<Spec
         "health commands must be nonempty absolute argv arrays",
     )?;
     Ok(spec)
+}
+// A cloud host normally never downloads an unsupported release. If its
+// alias is absent, give a placement diagnostic from the checkout without
+// ever accepting that checkout as a substitute for a pinned Incus image.
+pub fn placement_diagnostic(config: &Config, reference: &str) -> Result<()> {
+    let Some(kind) = reference.strip_suffix("-latest").filter(|k| name(k)) else {
+        return Ok(());
+    };
+    let revision = String::from_utf8(output(
+        as_user(config, "git")?
+            .arg("-C")
+            .arg(&config.checkout)
+            .args(["rev-parse", "--verify", "HEAD^{commit}"]),
+    )?)?;
+    spec(config, kind, revision.trim())?;
+    Ok(())
 }
 pub fn image_spec(
     config: &Config,
@@ -583,12 +641,6 @@ fn previous_image_spec(
             ))
             .into()
         })
-}
-pub fn pool(project: &str) -> Result<()> {
-    require(
-        query(project, "storage-pools/fast")?["driver"] == "zfs",
-        "fast must use ZFS",
-    )
 }
 pub fn validate_instance(
     instance: &Value,
@@ -795,6 +847,9 @@ fn operation(
         let plan = StoragePlan::new(action, project, name, &old, target, &spec.volumes)?;
         (spec, revision, plan)
     };
+    if let Some(capabilities) = &config.capabilities {
+        capabilities.check(&spec)?;
+    }
     validate_instance(&old, project, name, &spec)?;
     spec.check_render_host(project)?;
     // Use one action name for the plan and its subsequently locked execution.
@@ -808,6 +863,7 @@ fn operation(
             &old,
         )?);
     }
+    quota::replacement(&plan)?;
     Ok(Operation {
         previous: old_spec,
         spec,
@@ -1262,5 +1318,51 @@ mod tests {
         let mut bad = good;
         bad["expanded_devices"]["persist"]["pool"] = json!("bulk");
         assert!(validate_instance(&bad, "test", "demo", &spec).is_err());
+    }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn reject_unavailable_host_resources_before_import_and_restore() {
+        let host: Capabilities = serde_json::from_value(json!({
+            "virtualMachines":false, "render":false, "nesting":false,
+            "profiles":["default"], "pools":["fast"]
+        }))
+        .unwrap();
+        let spec: Spec = serde_json::from_value(json!({
+            "schema":1, "instance_type":"container", "profile":"default", "root_size":"1GiB",
+            "volumes":{"persist":{"pool":"fast","size":"1GiB"}}, "nesting":false,
+            "cpu":"1", "memory":"1GiB", "health":[["/bin/true"]]
+        }))
+        .unwrap();
+        host.check(&spec).unwrap();
+        for unsupported in [
+            Spec {
+                instance_type: "virtual-machine".into(),
+                ..spec.clone()
+            },
+            Spec {
+                profile: "home-assistant".into(),
+                ..spec.clone()
+            },
+            Spec {
+                intel_render: true,
+                ..spec.clone()
+            },
+            Spec {
+                nesting: true,
+                ..spec.clone()
+            },
+        ] {
+            assert!(host.check(&unsupported).is_err());
+        }
+        let mut bulk = spec.volumes["persist"].clone();
+        bulk.pool = "bulk".into();
+        let mut data = spec;
+        data.volumes.insert("persist-data".into(), bulk);
+        assert!(host.check(&data).is_err());
     }
 }

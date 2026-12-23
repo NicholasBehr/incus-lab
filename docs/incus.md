@@ -1,17 +1,17 @@
 # Incus workload defaults
 
-`hosts/incus-lab/core.nix` collects host policy shared by the bare-metal
-configuration and the VM workshop build. `hosts/incus-lab/incus.nix` owns
-storage pools, restricted projects and their default profiles.
+`modules/nixos/incus-host/default.nix` collects host policy shared by the lab,
+workshop and cloud. `modules/nixos/incus-host/projects.nix` generates pools,
+project restrictions and profiles from each site’s capabilities.
 `modules/nixos/networking/incus.nix` owns the shared bridge.
 The project names are `prod` and `test`; reserve `default` for administration.
 Snapshots and backup exports are explicitly allowed in both restricted projects;
-storage access is limited to `fast` and `bulk`. Automation should use credentials
+the lab has `fast` and `bulk`, cloud only has `fast`. Automation should use credentials
 restricted to its project.
 
 ## Container render access
 
-Both `prod` and `test` block Incus `gpu` and `pci` devices, including VM
+On the lab, both `prod` and `test` block Incus `gpu` and `pci` devices, including VM
 passthrough. Neither default profile attaches a render device. Containers
 can opt in through this exact [Incus unix-char device](https://linuxcontainers.org/incus/docs/main/reference/devices_unix_char/).
 

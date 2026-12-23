@@ -94,7 +94,7 @@ Use a reviewed checkout and the [workstation package](backup-admin.md).
 The native 1Password CLI must be authenticated to the selected vault.
 Use a test vault for acceptance before enabling the pilot. Keep the
 administrative recovery kit and both identity backups independently
-recoverable. The [host trust block](../hosts/incus-lab/backup-trust.nix)
+recoverable. The [host trust block](../modules/nixos/incus-host/backup-trust.nix)
 contains only the public subset of the workstation profile.
 
 ## Run the ceremony

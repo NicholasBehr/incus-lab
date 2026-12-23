@@ -1,8 +1,28 @@
 deploy  •  Production service lifecycle
 
+Workstation fleet selection
+  -H HOST | --host HOST | --profile FILE    before the command
+  Status and jobs span configured hosts. Choose a host for creation, batches and job IDs.
+
+Host administration from the workstation
+  hosts [--json]    hosts escrow    hosts import VAULT SIGNER_PUB DIGEST
+  host setup HOST REV                  host doctor HOST
+  host recover HOST --plan             inspect without contacting the host
+  host generations HOST                host pending HOST
+  host upgrade HOST REV [--plan]        host rollback HOST GENERATION [--plan]
+  host confirm HOST ID    host expire HOST ID    host reboot HOST ID
+Use a full reviewed commit for REV. Reconnect independently before confirming.
+
+Workstation host installation
+  host bootstrap incus-cloud --revision REV --release DIR --signer TRUSTED_PUBLIC_KEY
+
 Inspect and import
   status [NAME] [--json | --details]   health NAME
   images [KIND] [--json]               sync    import RUN_ID [KIND]
+
+Preview an offline move on the workstation
+  migrate NAME --from SOURCE --to DESTINATION --plan
+  Checks placement, rollback pair and destination resources. Cutover is unavailable.
 
 Provision and retire
   create [NAME [IMAGE]] [--plan]       remove NAME [--id SERVICE_ID] [--plan]

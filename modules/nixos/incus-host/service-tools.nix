@@ -5,8 +5,8 @@
     pkgs.openssh
   ];
   imports = [
-    ../../modules/nixos/service-enrollment.nix
-    ../../modules/nixos/service-deployment.nix
+    ../service-enrollment.nix
+    ../service-deployment.nix
   ];
   services.serviceEnrollment = {
     enable = true;

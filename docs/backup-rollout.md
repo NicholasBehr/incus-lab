@@ -6,7 +6,7 @@ Pruning stays off. For a new pilot, set `perInstance.scheduling.enable = false`
 before activation. Use the shared configuration at `607096a` for
 the final baseline and rollback. Merging the change does not switch the host.
 
-The [public trust block](../hosts/incus-lab/backup-trust.nix) pins the
+The [public trust block](../modules/nixos/incus-host/backup-trust.nix) pins the
 destination, provider keys, vault and receipt signer. The workstation wizard
 saves the full profile in the administrator vault. For an existing profile,
 run `backup-admin profile escrow` to create or verify that copy. It also identifies

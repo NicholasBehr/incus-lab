@@ -85,7 +85,9 @@ in
               ${lib.concatMapStringsSep "\n" (bridge: ''
                 iifname "${bridge}" oifname "${bridge}" meta l4proto ipv6-icmp icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
               '') (builtins.attrNames cfg.guestBridges)}
-              iifname { ${bridges} } udp dport 41641 accept
+              iifname { ${bridges} } ${
+                lib.optionalString (!cfg.allowGuestLanTransport) "oifname { ${bridges} } "
+              }udp dport 41641 accept
               ${lib.concatMapStringsSep "\n" (exception: ''
                 iifname "${exception.bridge}" oifname != { ${bridges} } ip daddr ${exception.address} tcp dport ${toString exception.port} counter accept
               '') cfg.guestIPv4TCPExceptions}

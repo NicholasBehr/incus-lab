@@ -4,7 +4,7 @@
   boot = {
     zfs = {
       devNodes = "/dev/disk/by-id";
-      extraPools = [ "bulk" ];
+      extraPools = builtins.filter (name: name != "fast") config.lab.incusHost.pools;
       forceImportRoot = false;
       forceImportAll = false;
     };

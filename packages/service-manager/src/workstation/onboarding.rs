@@ -4,7 +4,12 @@ use std::{
     os::unix::fs::{FileTypeExt, MetadataExt},
 };
 
-const DOCUMENT: &str = "backup-admin-profile.json";
+pub(super) fn document_title(cfg: &Value) -> Result<String> {
+    Ok(format!(
+        "backup-admin-profile-{}.json",
+        name(s(&cfg["trust"]["host"])?)?
+    ))
+}
 const ADDRESS: &str = "[A-Za-z0-9][A-Za-z0-9.-]*";
 
 pub fn terminal() -> Result<()> {
@@ -82,7 +87,9 @@ fn agent_requires_both_exact_identities() {
 
 pub fn profile(path: &Path) -> Result<Value> {
     require(path.is_file(),"Profile missing. Supply the reviewed profile path or run backup-admin init on your workstation.")?;
-    let mut cfg = decode(fs::read(path)?)?;
+    validate_profile(decode(fs::read(path)?)?)
+}
+pub(super) fn validate_profile(mut cfg: Value) -> Result<Value> {
     fields(&cfg, "trust hostAddress storageKey maintenanceItem")?;
     let t = &cfg["trust"];
     validate_trust(t)?;
@@ -242,7 +249,7 @@ pub(super) fn pending(address: &str) -> Result<String> {
     )
 }
 
-fn public_profile(cfg: &Value) -> Result<Vec<u8>> {
+pub(super) fn public_profile(cfg: &Value) -> Result<Vec<u8>> {
     let mut v = cfg.clone();
     v.as_object_mut()
         .ok_or("invalid profile")?
@@ -251,18 +258,18 @@ fn public_profile(cfg: &Value) -> Result<Vec<u8>> {
     vault_json(&v)
 }
 
-fn profile_document(vault: &str, rows: &Value) -> Result<Option<String>> {
-    let mut matches = list(rows)?.iter().filter(|r| r["title"] == DOCUMENT);
+fn document_id(vault: &str, rows: &Value, title: &str) -> Result<Option<String>> {
+    let mut matches = list(rows)?.iter().filter(|r| r["title"] == title);
     let Some(row) = matches.next() else {
         return Ok(None);
     };
     require(
         matches.next().is_none(),
-        "Multiple profile items. Reconcile them in 1Password.",
+        "Multiple documents with the same title. Reconcile them in 1Password.",
     )?;
     require(
         row["vault"]["id"] == vault && row["category"] == "DOCUMENT",
-        "Profile name is occupied by an unexpected item. Nothing overwritten.",
+        "Document name is occupied by an unexpected item. Nothing overwritten.",
     )?;
     Ok(Some(item_id(&row["id"])?.to_owned()))
 }
@@ -270,7 +277,14 @@ fn profile_document(vault: &str, rows: &Value) -> Result<Option<String>> {
 pub(super) fn escrow_profile(cfg: &Value) -> Result<()> {
     let vault = s(&cfg["trust"]["vault"])?;
     let bytes = public_profile(cfg)?;
-    let find = || profile_document(vault, &items(vault)?);
+    let title = document_title(cfg)?;
+    store_document(vault, &title, &bytes)
+}
+
+// A profile or signed snapshot is immutable. Existing unqualified lab
+// documents remain available to older workstation versions.
+pub(super) fn store_document(vault: &str, title: &str, bytes: &[u8]) -> Result<()> {
+    let find = || document_id(vault, &items(vault)?, title);
     let id = match find()? {
         Some(id) => id,
         None => {
@@ -282,35 +296,42 @@ pub(super) fn escrow_profile(cfg: &Value) -> Result<()> {
                     "--vault",
                     vault,
                     "--title",
-                    DOCUMENT,
+                    title,
                     "--file-name",
-                    DOCUMENT,
+                    title,
                 ]),
-                &bytes,
+                bytes,
             )?;
             find()?.ok_or("Document not yet visible. Check 1Password before retrying.")?
         }
     };
-    let saved = run(
-        Command::new("op").args(["document", "get", &id, "--vault", vault]),
-        b"",
-    )?;
+    let saved = get_document(vault, &id)?;
     require(
-        decode(saved)? == decode(bytes)?,
-        "The 1Password document differs from this profile. Nothing overwritten.",
+        saved == decode(bytes)?,
+        "The 1Password document differs from the local content. Nothing overwritten.",
     )?;
-    println!("Verified {DOCUMENT} in vault {vault} by independent readback.");
+    println!("Verified {title} in vault {vault} by independent readback.");
     Ok(())
 }
 
+pub(super) fn get_document(vault: &str, id: &str) -> Result<Value> {
+    decode(run(
+        Command::new("op").args(["document", "get", id, "--vault", vault]),
+        b"",
+    )?)
+}
+
 fn save_profile(path: &Path, cfg: &Value) -> Result<()> {
+    save_new(path, &public_profile(cfg)?)
+}
+pub(super) fn save_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     private_dir(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    file.write_all(&public_profile(cfg)?)?;
+    file.write_all(bytes)?;
     file.as_file().sync_all()?;
     file.persist_noclobber(path)?;
     fs::File::open(dir)?.sync_all()?;
@@ -382,8 +403,9 @@ pub(super) fn setup(path: &Path, work: &Path) -> Result<()> {
         println!("Relay unchecked. Verify it after installing the trust configuration.")
     }
     approve(&format!(
-        "Save the public profile for {logical} at {} and in 1Password vault {vault} as {DOCUMENT}?",
-        path.display()
+        "Save the public profile for {logical} at {} and in 1Password vault {vault} as {}?",
+        path.display(),
+        document_title(&cfg)?
     ))?;
     save_profile(path, &cfg)?;
     println!("Saved local profile. {}", path.display());
@@ -402,15 +424,15 @@ mod tests {
     use super::*;
     #[test]
     fn profile_document_must_be_unique_and_in_the_expected_vault() -> Result<()> {
+        let title = document_title(&json!({"trust":{"host":"lab"}}))?;
+        let profile_document = |vault: &str, rows: &Value| document_id(vault, rows, &title);
         let id = "i".repeat(26);
-        let doc = json!({"title":DOCUMENT,"category":"DOCUMENT","id":id,"vault":{"id":"vault"}});
+        let doc = json!({"title":title,"category":"DOCUMENT","id":id,"vault":{"id":"vault"}});
         assert_eq!(profile_document("vault", &json!([]))?, None);
         assert_eq!(profile_document("vault", &json!([doc]))?, Some(id));
         assert!(profile_document("other", &json!([doc])).is_err());
         assert!(profile_document("vault", &json!([doc, doc])).is_err());
-        assert!(
-            profile_document("vault", &json!([{"title":DOCUMENT,"category":"SSH_KEY"}])).is_err()
-        );
+        assert!(profile_document("vault", &json!([{"title":title,"category":"SSH_KEY"}])).is_err());
         Ok(())
     }
 

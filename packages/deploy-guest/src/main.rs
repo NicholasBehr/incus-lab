@@ -47,6 +47,17 @@ fn resolve_image(project: &str, reference: &str) -> Result<String> {
     ));
     Ok(fingerprint.into())
 }
+fn deployment_image(config: &Config, project: &str, reference: &str) -> Result<String> {
+    resolve_image(project, reference).map_err(|error| {
+        match placement_diagnostic(config, reference) {
+            Ok(()) => error,
+            Err(reason) => {
+                format!("{error}. Local deployment contract for {reference}: {reason}").into()
+            }
+        }
+    })
+}
+
 fn sha256(path: &Path) -> Result<String> {
     let bytes = output(cmd("sha256sum").arg(path))?;
     let text = String::from_utf8(bytes)?;
@@ -135,6 +146,24 @@ struct PreparedImport {
     artifact_id: u64,
 }
 
+fn release_contract(config: &Config, kind: &str, revision: &str, version: &str) -> Result<()> {
+    let contract = spec(config, kind, revision)?; // Exact Git definition must already be available locally.
+    let source_version = String::from_utf8(output(
+        as_user(config, "git")?
+            .arg("-C")
+            .arg(&config.checkout)
+            .args(["show", &format!("{revision}:guests/{kind}/VERSION")]),
+    )?)?;
+    require(
+        source_version.strip_suffix('\n').unwrap_or(&source_version) == version,
+        "version differs from Git",
+    )?;
+    require(
+        contract.instance_type == "container",
+        "release artifacts must be container images",
+    )
+}
+
 fn prepare_import(
     config: &Config,
     run: &str,
@@ -191,17 +220,7 @@ fn prepare_import(
         "origin",
         revision,
     ]))?;
-    spec(config, &kind, revision)?; // Exact Git definition must already be available locally.
-    let source_version = String::from_utf8(output(
-        as_user(config, "git")?
-            .arg("-C")
-            .arg(&config.checkout)
-            .args(["show", &format!("{revision}:guests/{kind}/VERSION")]),
-    )?)?;
-    require(
-        source_version.strip_suffix('\n').unwrap_or(&source_version) == version,
-        "version differs from Git",
-    )?;
+    release_contract(config, &kind, revision, version)?;
     let id = artifact["id"].as_u64().ok_or("invalid artifact ID")?;
     let digest = artifact["digest"]
         .as_str()
@@ -290,9 +309,12 @@ fn preflight_create(
     progress(&format!(
         "creating {project}/{name} from {kind} revision {revision}"
     ));
-    pool(project)?;
+    require(
+        query(project, &format!("profiles/{}", spec.profile))?["name"] == spec.profile,
+        "required profile unavailable",
+    )?;
     storage::pools(project, &spec.volumes)?;
-    storage::check_create(project, &spec.volumes, &spec.root_size)?;
+    storage::check_create(project, &spec)?;
     spec.check_render_host(project)?;
     // Listing positively establishes absence; a permission/network error cannot mean "new".
     let instances = query(project, "instances")?;
@@ -656,12 +678,12 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
         );
     }
     require(name(&args[2]), "invalid instance name")?;
+    let config = config()?;
     if !locked && matches!(action.as_str(), "create" | "upgrade") {
-        args[3] = resolve_image(project, &args[3])?;
+        args[3] = deployment_image(&config, project, &args[3])?;
     }
     let action = &args[0];
     let project = &args[1];
-    let config = config()?;
     if !locked {
         let scoped =
             project == "prod" && Path::new("/etc/backup-guests-instances.json").try_exists()?;
@@ -852,7 +874,7 @@ fn machine(args: &[String]) -> Result<(i32, Value)> {
     )?;
     if args.len() == 5 {
         let config = config()?;
-        let image = resolve_image("prod", &args[3])?;
+        let image = deployment_image(&config, "prod", &args[3])?;
         let (spec, kind, revision) = preflight_create(&config, "prod", service, &image)?;
         let policy = spec
             .backup

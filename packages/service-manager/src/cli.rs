@@ -27,6 +27,22 @@ pub fn version(v: &str) -> Result<[u64; 3]> {
     ])
 }
 fn fleet(args: &[&str]) -> Result<Operation> {
+    if let ["host", command, args @ ..] = args {
+        match (*command, args) {
+            ("doctor" | "pending" | "generations", []) => {}
+            ("setup" | "upgrade", [rev]) | ("upgrade", [rev, "--plan"]) => {
+                valid("[0-9a-f]{40}([0-9a-f]{24})?", rev)?;
+            }
+            ("rollback", [generation] | [generation, "--plan"]) => {
+                valid("[1-9][0-9]{0,9}", generation)?
+            }
+            ("confirm" | "expire" | "reboot", [id]) => {
+                hexid(id, 32)?;
+            }
+            _ => return Err(DEPLOY.into()),
+        }
+        return Ok(Operation::Deployment);
+    }
     let (&action, mut tail) = args.split_first().ok_or(DEPLOY)?;
     if matches!(
         (action, tail.last().copied()),
@@ -170,6 +186,11 @@ pub fn validate(args: &[&str]) -> Result<Operation> {
             )?;
             Ok(Restore)
         }
+        ("deploy", ["create", n, image, "--plan", "--json"]) => {
+            name(n)?;
+            hexid(image, 64)?;
+            Ok(Forward)
+        }
         ("deploy", ["create", n, image] | ["create", n, image, "--plan"]) => {
             name(n)?;
             valid("[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", image)?;
@@ -209,6 +230,15 @@ impl Drop for Terminal {
         }
     }
 }
+pub fn read_only(args: &[&str]) -> bool {
+    matches!(
+        args,
+        ["deploy", "create", _, _, "--plan", "--json"]
+            | ["fleet", "images" | "status" | "jobs", ..]
+            | ["jobs" | "health" | "status" | "doctor" | "history", ..]
+    ) && !args.contains(&"--verify")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

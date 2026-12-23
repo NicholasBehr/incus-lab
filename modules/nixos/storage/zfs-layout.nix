@@ -6,17 +6,7 @@
 }:
 { lib, ... }:
 let
-  poolDefaults = {
-    type = "zpool";
-    options.ashift = "12";
-    rootFsOptions = {
-      mountpoint = "none";
-      compression = "zstd";
-      atime = "off";
-      xattr = "sa";
-      acltype = "posixacl";
-    };
-  };
+  poolDefaults = import ../incus-host/pool.nix;
 in
 assert lib.assertMsg (builtins.length nvmeIds == 4) "ZFS layout requires four fast disk paths";
 assert lib.assertMsg (builtins.length hddIds == 3) "ZFS layout requires three bulk disk paths";
@@ -104,33 +94,7 @@ assert lib.assertMsg (builtins.all (path: builtins.isString path && lib.hasPrefi
             }
           ];
         };
-        datasets = {
-          host = {
-            type = "zfs_fs";
-            options.mountpoint = "none";
-          };
-          "host/root" = {
-            type = "zfs_fs";
-            mountpoint = "/";
-            options.mountpoint = "legacy";
-            # Taken before installation; reset only this dataset on boot.
-            postCreateHook = "zfs snapshot fast/host/root@blank";
-          };
-          "host/nix" = {
-            type = "zfs_fs";
-            mountpoint = "/nix";
-            options.mountpoint = "legacy";
-          };
-          "host/persist" = {
-            type = "zfs_fs";
-            mountpoint = "/persist";
-            options.mountpoint = "legacy";
-          };
-          incus = {
-            type = "zfs_fs";
-            options.mountpoint = "none";
-          };
-        };
+        datasets = import ../incus-host/datasets.nix;
       };
       bulk = poolDefaults // {
         mode = "raidz1";

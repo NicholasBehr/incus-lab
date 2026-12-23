@@ -130,12 +130,42 @@ pub(super) fn check(cfg: &Value, sid: &str, root: &Path) -> Result<String> {
     require(
         latest.repository == proof["repository"]
             && latest.item == proof["item"]
-            && latest.profile == digest(encode(cfg))
+            && latest.profile == profile_digest(cfg)
             && latest.writer == digest(encode(&proof["request"]["writer"]))
             && proof["request"]["id"] == sid,
         "audit and enrollment identity differ",
     )?;
     chain.head.ok_or_else(|| "no signed audit".into())
+}
+
+/// Verify a temporary copy only. No new independent digest is trusted or imported.
+pub(crate) fn recovery_evidence(
+    cfg: &Value,
+    sid: &str,
+    item: &str,
+    repository: &str,
+    transaction: i64,
+    archives: &Catalog,
+) -> Result<(String, bool)> {
+    let stage = vault::latest(cfg, sid, &vault::OnePassword)?;
+    let head = check(cfg, sid, stage.path())?;
+    let prior = history(stage.path(), &cfg["trust"], sid)?
+        .prior
+        .ok_or("Missing audit")?;
+    let row = Inventory {
+        item: item.into(),
+        repository: repository.into(),
+        transaction,
+        archives: archives.clone(),
+        time: now(),
+        ..prior.inventory.clone()
+    };
+    let (_, issues) = compare(Some(&prior), &row);
+    require(
+        issues.is_empty(),
+        &format!("Signed evidence drift ({})", issues.join(", ")),
+    )?;
+    Ok((head, row.revoked))
 }
 
 pub fn copy(
@@ -335,6 +365,12 @@ mod tests {
         client.hidden.set(false);
         upload()?;
         assert_eq!(client.docs.borrow().len(), 1);
+        let mut pinned = cfg.clone();
+        pinned["machineId"] = json!("1".repeat(32));
+        let stage = vault::latest(&pinned, &sid, &client)?;
+        assert_eq!(check(&pinned, &sid, stage.path())?, digest(encode(&first)));
+        pinned["storageKey"] = json!("different");
+        assert!(check(&pinned, &sid, stage.path()).is_err());
         let prior = format!("prior-{}.json", row.inventory.writer);
         fs::rename(root.join("receipt.json"), root.join(&prior))?;
         let mut rotated = proof.clone();

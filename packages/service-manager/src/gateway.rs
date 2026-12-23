@@ -1,4 +1,5 @@
 mod dashboard;
+mod machine;
 use crate::{
     cli::{validate, Operation, BIN, DEPLOY, HELP},
     deployment,
@@ -246,8 +247,18 @@ pub fn main(argv: &[String]) -> Result<()> {
         ["_setup", n, uid, fp] | ["_setup", n, uid, fp, _] if root => {
             return deployment::configure(name(n)?, uid, hexid(fp, 64)?, a.get(4).copied())
         }
+        ["_machine", tail @ ..] if root => return machine::internal(tail),
         ["_worker", id] if root => return self::Job(hexid(id, 16)?).worker(),
-        [mode @ ("_remote" | "_plain" | "_mono"), host, tail @ ..] => {
+        [mode @ ("_remote" | "_plain" | "_mono" | "_query"), host, tail @ ..] => {
+            let host = if let Some((logical, id)) = host.split_once(':') {
+                require(
+                    fs::read_to_string("/etc/machine-id")?.trim() == hexid(id, 32)?,
+                    "Unexpected host machine ID",
+                )?;
+                logical
+            } else {
+                *host
+            };
             if *mode == "_plain" {
                 std::env::set_var("BACKUP_PLAIN", "1");
             }
@@ -262,6 +273,23 @@ pub fn main(argv: &[String]) -> Result<()> {
                     == Some(name(host)?),
                 "Wrong logical host",
             )?;
+            if *mode == "_query" {
+                require(
+                    root && crate::cli::read_only(tail),
+                    "Expected a privileged read-only query",
+                )?;
+                validate(tail)?;
+                println!("FLEET/1");
+                io::stdout().flush()?;
+                let (status, out, _) = capture(Command::new(BIN).args(tail), b"", LARGE, 90)?;
+                let data = if tail.contains(&"--json") {
+                    serde_json::from_slice::<Value>(&out)?
+                } else {
+                    json!(text(out)?)
+                };
+                println!("{}", json!({"ok":status==0,"data":data}));
+                return Ok(());
+            }
             (tail, true)
         }
         args => (args, false),
@@ -282,6 +310,9 @@ pub fn main(argv: &[String]) -> Result<()> {
             .args(argv)
             .exec()
             .into());
+    }
+    if let ["fleet", "host", action @ ..] = args {
+        return machine::execute(action);
     }
     let mut c = runner();
     let tail = &args[1..];

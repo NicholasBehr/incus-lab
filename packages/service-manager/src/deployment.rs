@@ -81,6 +81,7 @@ fn enrich(row: &mut Value, instances: &Value, images: &[Value]) -> Result<()> {
         _ => false,
     };
     row["current"] = current;
+    row["instance_uuid"] = props["volatile.uuid"].clone();
     row["kind"] = kind.clone();
     row["root"] = root.clone();
     row["available"] = json!(target.map(|t| &t["version"]));
