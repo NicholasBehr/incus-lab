@@ -56,7 +56,7 @@ impl Session {
             let Some(delay) = delays.next() else {
                 return Err("Borg reader connection interrupted after three attempts".into());
             };
-            eprintln!("backup-guests: retrying Borg reader connection in {delay}s");
+            eprintln!("backup: retrying Borg reader connection in {delay}s");
             pause(Duration::from_secs(delay));
         }
     }

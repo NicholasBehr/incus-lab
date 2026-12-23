@@ -189,7 +189,7 @@ fn acquire(lock: &File, shared: bool, wait: bool) -> Result<(), String> {
         if !wait {
             return Err(format!("backup operation already locked: {error}"));
         }
-        eprintln!("backup-guests: waiting for the backup and lifecycle lock");
+        eprintln!("backup: waiting for the backup and lifecycle lock");
         let start = Instant::now();
         if shared {
             FileExt::lock_shared(lock)
@@ -198,7 +198,7 @@ fn acquire(lock: &File, shared: bool, wait: bool) -> Result<(), String> {
         }
         .map_err(|e| format!("wait for backup operation lock: {e}"))?;
         eprintln!(
-            "backup-guests: acquired lock after {:.1}s",
+            "backup: acquired lock after {:.1}s",
             start.elapsed().as_secs_f64()
         );
     }
@@ -220,7 +220,7 @@ impl Drop for JournalStore {
         let held = self.acquired.elapsed();
         if held.as_secs() > 0 {
             eprintln!(
-                "backup-guests: backup and lifecycle lock held for {:.3}s",
+                "backup: backup and lifecycle lock held for {:.3}s",
                 held.as_secs_f64()
             );
         }

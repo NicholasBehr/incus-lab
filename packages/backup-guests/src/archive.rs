@@ -389,7 +389,7 @@ impl BorgClient {
                 return Ok(None);
             }
             eprintln!(
-                "backup-guests: {}  waiting for repository",
+                "backup: {}  waiting for repository",
                 self.environment
                     .get("INCUS_BACKUP_SERVICE")
                     .map_or("Borg", String::as_str)

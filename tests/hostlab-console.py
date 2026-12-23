@@ -90,14 +90,13 @@ def enroll(service):
     t.read(b"Escrow readback and recovery verified.",240)
     yes(t, b"Running guests briefly stop.")
     t.read(b"3/3  Confirm remote recovery pair",600)
-    sudo(t)
-    t.read(b"First recovery pair")
+    assert "password for admin:" not in t.read(b"First recovery pair")
     t.read(b"Exclusion released.")
     t.read(b"Verified backup-evidence-")
     t.finish()
     inv = client("inventory",service)
     inv.finish()
-    assert b"metadata checked" in inv.buffer and b"drill unrecorded" in inv.buffer
+    assert b"metadata checked" in inv.buffer and b"nothing to reclaim" in inv.buffer
     assert incus("config","get",service,"volatile.uuid") == (root/(service+".uuid")).read_text()
     assert incus("exec",service,"--","cat","/persist-data/marker")=="kept"
     print("Signed onboarding and first host job passed",service,flush=True)
@@ -110,6 +109,7 @@ def jobs(service):
     t.finish()
     job = re.search(rb"Job ([a-f0-9]{16})",t.buffer)[1].decode()
     assert job in run("backup","jobs")
+    assert "DONE" in run("backup","jobs")
     snapshots = [json.loads(line) for line in run("backup","follow",job[:8],"--json").splitlines()]
     assert all(item["schema"] == 1 and item["job"]["id"] == job for item in snapshots)
     finished = snapshots[-1]["job"]
@@ -124,6 +124,8 @@ def jobs(service):
     view = Terminal("env","TERM=xterm","backup","follow",job[:8])
     view.finish()
     assert b"Completed" in view.buffer and b"image cached" in view.buffer, view.buffer
+    report = run("backup","follow",job)
+    assert "Finished 1/1" in report and "Completed" in report and "image cached" in report
     log = run("backup","follow",job,"--log")
     assert "incremental candidate" in log, log[-500:]
     reused = re.search(r"Volume verification read [0-9,]+ bytes, reused ([0-9,]+)",log)
@@ -163,7 +165,9 @@ def evidence(service):
         for tag in (b"Restore drill",b"Free storage",b"Required reserve"):
             t.read(tag)
             t.answer("")
-        t.read(b"Sign the audit")
+        review_text = t.read(b"Sign the audit")
+        assert "Review before signing" in review_text and "Repository check" in review_text
+        assert "Removal approvals" in review_text and '"free_bytes"' not in review_text
         assert not marker.exists()
         return t
 

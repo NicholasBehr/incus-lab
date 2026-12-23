@@ -80,7 +80,9 @@ spellings for existing operators. New procedures use the commands above.
    Reuse the original reservation and local intent after a failed enrollment.
    Stop on identity drift. Preserve any installed writer for inspection.
 5. For fresh enrollment, approval includes signing the first inventory.
-   Authenticate again if sudo prompts. The workstation requires exactly one
+   With matching releases, `backup enroll` reuses the host terminal for the first
+   audit. No sudo password is stored. A separate signed challenge still binds
+   the audit to the service ID. The workstation requires exactly one
    recovery point and its one root image, with no previous audit or adopted
    history. It approves no removals and records no drill or repository scrub.
    It saves the signed chain to 1Password after host exclusion ends. Keep the
@@ -144,7 +146,9 @@ two minutes. An unconfirmed probe leaves readiness unknown. Inspect guest
 health separately. This observation cannot change a backup decision.
 
 Use `--log` for this boot's detailed console worker journal. On the host,
-redirected follow defaults to plain log output. JSON jobs returns a schema 1
+redirected follow prints the same table at phase changes and every 15
+seconds, plus a final summary. The DONE column includes failed services
+that finished. Check STATE for success. JSON jobs returns a schema 1
 object with a jobs array. JSON follow emits one schema 1 job object per line
 including the terminal outcome. Redirecting those commands remotely uses
 noninteractive sudo and requires existing permission. Otherwise use an
@@ -170,7 +174,9 @@ Prune uses the host's interactive preview and signed removal policy.
   The workstation checks access, transaction and archive IDs again under
   exclusion. Inventory integrity and compaction holds are separate. Unknown
   capacity or a missing drill blocks reclaim without invalidating a backup.
-  Keep the resulting digest independently.
+  Keep the resulting digest independently. When no deletion has been observed,
+  inventory shows `nothing to reclaim`. Use `--details` for the recorded check,
+  restore drill, free capacity, reserve and any deletion grace deadline.
 - With matching host and workstation versions, enter `host` to accept a
   repository check only if the reported date is trusted. The command offers
   this only for the exact current catalog. Enter `df` for available GiB only

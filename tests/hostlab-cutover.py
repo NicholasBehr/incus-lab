@@ -188,7 +188,8 @@ def retention():
     for _ in range(2):
         run("backup-guests","run",name,"--yes")
     output=run("backup-guests","prune",name,"--plan")
-    ids=json.loads(re.search(r"Proposed removal IDs  (.*)",output)[1])
+    ids=re.findall(r"^  Remove archive  ([a-f0-9]{64})$",output,re.M)
+    assert f"Proposed archive removals   {len(ids)}" in output
     assert ids
     audit(hold=ids)
     prune=["backup-guests","prune",name,"--yes"]

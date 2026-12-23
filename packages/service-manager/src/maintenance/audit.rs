@@ -42,6 +42,34 @@ pub(super) struct Audit {
 }
 
 impl Review {
+    pub(super) fn summary(&self) -> Result<String> {
+        let date = |t| {
+            if t == 0 {
+                Ok("unrecorded".to_owned())
+            } else {
+                stamp(t).map(|v| format!("{v} UTC"))
+            }
+        };
+        let capacity = |bytes: u64| {
+            if bytes == 0 {
+                "unknown".to_owned()
+            } else if bytes.is_multiple_of(1 << 30) {
+                format!("{} GiB", bytes >> 30)
+            } else {
+                format!("{bytes} bytes")
+            }
+        };
+        let ids = |list: &[String]| {
+            if list.is_empty() {
+                "none".to_owned()
+            } else {
+                list.join("\n                    ")
+            }
+        };
+        Ok(format!("  Repository check  {}\n  Restore drill     {}\n  Storage free      {}   Required reserve  {}\n  Held archive IDs  {}\n  Removal approvals {}",
+            date(self.full_check)?, date(self.drill)?, capacity(self.free_bytes), capacity(self.reserve_bytes), ids(&self.hold), ids(&self.remove)))
+    }
+
     pub fn validate(&self, row: &Inventory) -> Result<()> {
         require(
             (0..=row.time).contains(&self.drill) && (0..=row.time).contains(&self.full_check),

@@ -136,7 +136,9 @@ pub fn validate(args: &[&str]) -> Result<Operation> {
             name(n)?;
             Ok(Forward)
         }
-        ("onboard" | "rotate-writer", [n]) | ("deploy", ["resume", n]) => {
+        ("onboard", [n, "--initial"])
+        | ("onboard" | "rotate-writer", [n])
+        | ("deploy", ["resume", n]) => {
             name(n)?;
             Ok(Approval)
         }

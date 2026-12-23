@@ -23,7 +23,7 @@ pub fn with_service<T>(name: &str, job: impl FnOnce() -> T) -> T {
 pub fn timed<T>(message: &str, operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     SERVICE.with(|s| progress::emit(s.borrow().trim(), progress::Event::Phase(message.into())));
     let message = SERVICE.with(|prefix| format!("{}{message}", prefix.borrow()));
-    eprintln!("backup-guests: {message}");
+    eprintln!("backup: {message}");
     let start = std::time::Instant::now();
     // Long uploads and checks can go minutes without Borg output. Keep
     // non-interactive logs quiet and never guess a percentage or an ETA.
@@ -35,10 +35,7 @@ pub fn timed<T>(message: &str, operation: impl FnOnce() -> Result<T, String>) ->
                 while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
                     wait.recv_timeout(std::time::Duration::from_secs(15))
                 {
-                    eprintln!(
-                        "backup-guests: {label}   {}s elapsed",
-                        start.elapsed().as_secs()
-                    );
+                    eprintln!("backup: {label}   {}s elapsed", start.elapsed().as_secs());
                 }
             });
             let result = operation();
@@ -54,7 +51,7 @@ pub fn timed<T>(message: &str, operation: impl FnOnce() -> Result<T, String>) ->
         "failed"
     };
     eprintln!(
-        "backup-guests: {message} {status} after {:.1}s",
+        "backup: {message} {status} after {:.1}s",
         start.elapsed().as_secs_f64()
     );
     result

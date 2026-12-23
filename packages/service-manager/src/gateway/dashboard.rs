@@ -58,6 +58,17 @@ fn totals(job: &Summary) -> (u64, u64) {
         .values()
         .fold((0, 0), |(tx, rx), r| (tx + r.uploaded, rx + r.downloaded))
 }
+fn completion(job: &Summary) -> String {
+    if job.services.is_empty() {
+        return "—".into();
+    }
+    let done = job
+        .services
+        .values()
+        .filter(|r| r.ended_ms.is_some())
+        .count();
+    format!("{done}/{}", job.services.len())
+}
 fn elapsed(job: &Summary) -> String {
     duration(
         if job.finished_ms == 0 {
@@ -77,13 +88,13 @@ pub(super) fn jobs(fleet: bool, json: bool) -> Result<()> {
     }
     writeln!(
         out,
-        "{:16}  {:12}  {:8}  {:10}  {:10}  COMMAND",
+        "{:16}  {:12}  {:8}  {:10}  {:10}  DONE   COMMAND",
         "JOB", "STATE", "ELAPSED", "SENT", "RECEIVED"
     )?;
     for r in rows {
         let (tx, rx) = totals(&r);
         let bytes = |v| {
-            if r.services.is_empty() {
+            if r.services.is_empty() || (tx == 0 && rx == 0) {
                 "—".into()
             } else {
                 size(v)
@@ -91,12 +102,13 @@ pub(super) fn jobs(fleet: bool, json: bool) -> Result<()> {
         };
         writeln!(
             out,
-            "{}  {:12}  {:8}  {:10}  {:10}  {}",
+            "{}  {:12}  {:8}  {:10}  {:10}  {:5}  {}",
             r.id,
             r.state,
             elapsed(&r),
             bytes(tx),
             bytes(rx),
+            completion(&r),
             r.command.trim_start_matches("fleet ")
         )?;
     }
@@ -193,7 +205,7 @@ fn frame(job: &Summary, active: bool, color: bool) -> Vec<String> {
                 lines.push(format!("  {rates}"));
             }
         }
-        if job.services.len() == 1 || !counter.is_empty() {
+        if !active || job.services.len() == 1 || !counter.is_empty() {
             let cached = if row.image_cached {
                 "   image cached"
             } else {
@@ -228,14 +240,10 @@ fn frame(job: &Summary, active: bool, color: bool) -> Vec<String> {
         }
     }
     lines.push(format!(
-        "Sent {}   Received {}   {} finished / {}",
+        "Sent {}   Received {}   Finished {}",
         size(tx),
         size(rx),
-        job.services
-            .values()
-            .filter(|r| r.ended_ms.is_some())
-            .count(),
-        job.services.len()
+        completion(job)
     ));
     if active {
         lines.push(format!(
@@ -311,11 +319,10 @@ impl Job<'_> {
             && std::env::var_os("BACKUP_PLAIN").is_none()
             && std::env::var("TERM").as_deref() != Ok("dumb");
         let mut screen = Screen::default();
+        let mut last_plain = None;
         loop {
             let job = if self.path().join("command").is_file() {
-                if !self.path().join("schedule").exists()
-                    && (mode == Some("--log") || (!tty && mode.is_none()))
-                {
+                if !self.path().join("schedule").exists() && mode == Some("--log") {
                     return self.log();
                 }
                 self.snapshot(&self.state()?)?
@@ -333,17 +340,23 @@ impl Job<'_> {
                 if tty {
                     screen.draw(lines)?
                 } else {
-                    writeln!(io::stdout().lock(), "{}", lines.join("\n"))?;
+                    let phases = job
+                        .services
+                        .iter()
+                        .map(|(name, row)| (name.clone(), row.phase.clone()))
+                        .collect::<Vec<_>>();
+                    let tick = now() / 15_000;
+                    if !active || last_plain.as_ref() != Some(&(tick, phases.clone())) {
+                        writeln!(io::stdout().lock(), "{}", lines.join("\n"))?;
+                        last_plain = Some((tick, phases));
+                    }
                 }
             }
             if !active {
                 if job.state == "completed" {
                     return Ok(());
                 }
-                if tty
-                    && mode.is_none()
-                    && self.path().exists()
-                    && !self.path().join("schedule").exists()
+                if mode.is_none() && self.path().exists() && !self.path().join("schedule").exists()
                 {
                     return self.log();
                 }

@@ -85,6 +85,7 @@ pub struct Console {
     child: Child,
     buf: Vec<u8>,
     replacement: Option<String>,
+    initial: Option<String>,
 }
 impl Drop for Console {
     fn drop(&mut self) {
@@ -96,7 +97,12 @@ impl Drop for Console {
 }
 impl Console {
     fn open(cfg: &Value, args: &[&str]) -> Result<Self> {
-        println!("Host {}  •  {}", s(&cfg["hostAddress"])?, args.join(" "));
+        let title = match args {
+            ["onboard", n, ..] => format!("enroll {n}"),
+            ["maintenance", action, ..] => (*action).to_owned(),
+            _ => args.join(" "),
+        };
+        println!("Host {}  •  {}", s(&cfg["hostAddress"])?, title);
         io::stdout().flush()?;
         let child = ssh_command(cfg, args)?
             .stdin(Stdio::piped())
@@ -106,6 +112,7 @@ impl Console {
             child,
             buf: vec![],
             replacement: None,
+            initial: None,
         })
     }
     fn marker(&mut self, interactive: bool) -> Result<Option<Vec<String>>> {
@@ -230,11 +237,15 @@ pub(crate) fn audit<T>(
     work: &Path,
     service: &str,
     sid: &str,
+    existing: Option<Console>,
     prepare: impl FnOnce(i64, &str) -> Result<T>,
     exchange: impl FnOnce(&mut Console, &mut BufReader<ChildStdout>, &mut ChildStdin, T) -> Result<()>,
 ) -> Result<()> {
     let args = ["maintenance", "audit", sid];
-    let mut console = Console::open(cfg, &args)?;
+    let mut console = match existing {
+        Some(c) => c,
+        None => Console::open(cfg, &args)?,
+    };
     let event = console.marker(true)?.ok_or("Missing audit preview")?;
     let [mode, id, time, catalog] = event.as_slice() else {
         return Err("Expected a review before exclusion. Check the host version.".into());
@@ -263,10 +274,26 @@ fn drive(
 ) -> Result<()> {
     let mut exchange = Some(exchange);
     let mut edited = false;
+    let mut finished = false;
     while let Some(event) = console.marker(true)? {
         let e = event.iter().map(String::as_str).collect::<Vec<_>>();
         match e.as_slice() {
-            ["ready", n] if *n == service => {
+            ["initial", id] if !finished && args == ["onboard", service, "--initial"] => {
+                finished = true;
+                if let Some(expected) = console.initial.take() {
+                    require(*id == expected, "Enrollment service ID changed")?;
+                    console
+                        .child
+                        .stdin
+                        .as_mut()
+                        .unwrap()
+                        .write_all(b"audit\n")?;
+                    return maintenance::initial(cfg, work, &expected, Some(console));
+                }
+                console.child.stdin.as_mut().unwrap().write_all(b"done\n")?;
+                println!("Existing enrollment. Use backup inventory {service} to check its signed baseline.");
+            }
+            ["ready", n] if !finished && *n == service => {
                 let call = exchange.take().ok_or("Duplicate host session")?;
                 if let Err(err) = api::connect(cfg, service, |r, w| call(&mut console, r, w)) {
                     // Give a failing host a chance to finish reporting diagnostics without forwarding stdin.
@@ -315,6 +342,10 @@ fn drive(
     require(
         status.success(),
         "Host operation failed. Inspect status and lifecycle markers.",
+    )?;
+    require(
+        !args.ends_with(&["--initial"]) || finished,
+        "Missing initial inventory response. Check backup inventory on your workstation.",
     )?;
     require(
         exchange.is_none() || matches!(args[0], "onboard" | "deploy" | "recover-host"),
@@ -476,7 +507,7 @@ fn deploy(cfg: &Value, args: &[&str]) -> Result<()> {
     let pending = result.as_ref().is_err_and(|e| e.is::<SetupPending>());
     if result.is_ok() || pending {
         if let Some(sid) = fresh {
-            maintenance::initial(cfg, work, &sid)?;
+            maintenance::initial(cfg, work, &sid, None)?;
         }
     }
     if pending {
@@ -538,21 +569,17 @@ pub fn main(argv: &[String]) -> Result<()> {
     let work = dir.path();
     api::select_keys(&cfg, work)?;
     match args {
-        ["enroll", n] => {
-            let mut fresh = None;
-            run(&cfg, work, n, &["onboard", n], None, |c, r, w| {
-                fresh = api::session(r, w, &cfg, n, work, Some(c))?;
+        ["enroll", n] => run(
+            &cfg,
+            work,
+            n,
+            &["onboard", n, "--initial"],
+            None,
+            |c, r, w| {
+                c.initial = api::session(r, w, &cfg, n, work, Some(c))?;
                 Ok(())
-            })?;
-            if let Some(sid) = fresh {
-                maintenance::initial(&cfg, work, &sid)?;
-            } else {
-                println!(
-                    "Existing enrollment. Use backup inventory {n} to check its signed baseline."
-                );
-            }
-            Ok(())
-        }
+            },
+        ),
         ["recover-host"] | ["recover-host", "--plan"] => {
             api::recover(&cfg, work, None, None, args.len() == 1, false, true)
         }

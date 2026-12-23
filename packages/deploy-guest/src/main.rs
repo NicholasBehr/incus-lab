@@ -464,7 +464,7 @@ fn finish(name: &str, upgraded: bool) -> Result<()> {
         command.args(["run", name, "--yes", "--wait"]);
     }
     execute(&mut command)
-        .map_err(|e|format!("Deployment exists but its new recovery point is unconfirmed. Inspect backup-guests status {name}, then deploy-guest resume prod {name}. {e}"))?;
+        .map_err(|e|format!("Deployment exists but its new recovery point is unconfirmed. Inspect backup status {name}, then deploy resume {name}. {e}"))?;
     if upgraded {
         emit(name, Event::Phase("Health checks".into()));
     }
@@ -486,7 +486,7 @@ fn finish(name: &str, upgraded: bool) -> Result<()> {
             .status()?
             .success();
         if !ready {
-            println!("Recovery point verified. Guest setup unconfirmed. Check enroll-service status inside {name}. After setup run deploy-guest resume prod {name}.");
+            println!("Recovery point verified. Guest setup unconfirmed. Run deploy setup {name} on your workstation, then deploy resume {name}.");
             return Err(PendingSetup.into());
         }
     }
@@ -694,7 +694,10 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
                     image.into(),
                 ]);
             }
-            require(matches!(row["phase"].as_str(),Some("protected"|"capture")), "deployment cannot resume automatically. Inspect deploy-guest status prod NAME --json")?;
+            require(
+                matches!(row["phase"].as_str(), Some("protected" | "capture")),
+                "deployment cannot resume automatically. Inspect deploy status NAME --json",
+            )?;
             return finish(name, false);
         }
         if action == "create" && (preview || scoped) {
@@ -881,7 +884,7 @@ fn machine(args: &[String]) -> Result<(i32, Value)> {
         row["phase"] = json!("guest_setup");
         row["reason"] = json!("backup verified, guest credentials unconfirmed");
         row["next"] = json!(format!(
-            "run enroll-service status inside {service}, then deploy-guest resume prod {service}"
+            "run deploy setup {service} on your workstation, then deploy resume {service}"
         ));
     }
     row["schema"] = json!(1);
