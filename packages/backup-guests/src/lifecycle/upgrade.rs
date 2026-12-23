@@ -111,7 +111,21 @@ impl Review {
     pub fn new(config: &Config, service: &str, target: &str) -> Result<(Self, String)> {
         let route = path(config, service, target)?;
         let first = route.steps.first().ok_or("empty upgrade route")?;
-        let (token, summary) = review_root_change(config, "prod", service, &first.image, None)?;
+        let (token, mut summary) = review_root_change(config, "prod", service, &first.image, None)?;
+        for pair in route.steps.windows(2) {
+            if pair[0].spec.backup != pair[1].spec.backup {
+                let policy = pair[1]
+                    .spec
+                    .backup
+                    .clone()
+                    .unwrap_or_else(crate::policy::Policy::legacy);
+                summary.push_str(&format!(
+                    "  Backup policy at {}   {}\n",
+                    pair[1].version,
+                    policy.summary()?
+                ));
+            }
+        }
         Ok((
             Self {
                 service: service.into(),

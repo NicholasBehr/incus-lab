@@ -29,18 +29,22 @@ pub fn now() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
+fn valid_job(dir: &Path) -> bool {
+    dir.parent() == Some(Path::new(LIVE))
+        && dir
+            .file_name()
+            .and_then(|id| id.to_str())
+            .is_some_and(valid_id)
+}
+fn valid_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|c| c.is_ascii_hexdigit())
+}
 pub fn emit(service: &str, event: Event) {
     let Some(dir) = std::env::var_os("BACKUP_PROGRESS_DIR") else {
         return;
     };
     let dir = Path::new(&dir);
-    if service.is_empty()
-        || dir.parent() != Some(Path::new("/run/backup-jobs"))
-        || !dir
-            .file_name()
-            .and_then(|id| id.to_str())
-            .is_some_and(|id| id.len() == 16 && id.bytes().all(|c| c.is_ascii_hexdigit()))
-    {
+    if service.is_empty() || !valid_job(dir) {
         return;
     }
     let record = Record {
@@ -105,6 +109,8 @@ pub struct Row {
     pub reused: u64,
     pub remote_reused: u64,
     pub remote_read: u64,
+    #[serde(default)]
+    pub transfer_ms: u64,
     pub active: Option<Transfer>,
 }
 pub type Rows = BTreeMap<String, Row>;
@@ -136,6 +142,7 @@ impl Row {
         }
     }
     fn add(&mut self, t: Transfer) {
+        self.transfer_ms += t.elapsed_ms;
         self.uploaded += t.uploaded;
         self.downloaded += t.downloaded;
         self.hashed += t.hashed;
@@ -155,6 +162,16 @@ impl Row {
             self.active = Some(t)
         }
     }
+    pub fn average_rates(&self) -> Option<String> {
+        let rate = |bytes: u64| size(bytes.saturating_mul(1000) / self.transfer_ms);
+        (self.transfer_ms > 0 && (self.uploaded > 0 || self.downloaded > 0)).then(|| {
+            format!(
+                "Borg average   {}/s sent   {}/s received",
+                rate(self.uploaded),
+                rate(self.downloaded)
+            )
+        })
+    }
     pub fn reuse(&self) -> String {
         let total = self.remote_read + self.remote_reused;
         if total == 0 {
@@ -165,27 +182,44 @@ impl Row {
     }
 }
 pub fn observe(dir: &Path) -> Rows {
-    let mut rows = Rows::new();
-    if let Ok(bytes) = fs::read(dir.join("events")) {
-        for raw in bytes.split(|b| *b == b'\n') {
-            if let Ok(record) = serde_json::from_slice::<Record>(raw) {
-                rows.entry(record.service.clone())
-                    .or_default()
-                    .update(record);
-            }
+    // Deployments have their own events. Include each linked capture once
+    // for the live view, but keep the individual archive summaries separate.
+    let mut sources = vec![dir.to_owned()];
+    if let Ok(ids) = fs::read_to_string(dir.join("captures")) {
+        for id in ids.lines().filter(|id| valid_id(id)) {
+            sources.push(Path::new(LIVE).join(id));
         }
     }
-    if let Ok(entries) = fs::read_dir(dir) {
-        for file in entries.flatten() {
-            let name = file.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with("borg-") && name.ends_with(".json") {
-                if let Some(t) = fs::read(file.path())
-                    .ok()
-                    .and_then(|v| serde_json::from_slice::<Transfer>(&v).ok())
-                {
-                    if !t.service.is_empty() {
-                        rows.entry(t.service.clone()).or_default().add(t);
+    let mut records = Vec::new();
+    for source in &sources {
+        if let Ok(bytes) = fs::read(source.join("events")) {
+            records.extend(
+                bytes
+                    .split(|b| *b == b'\n')
+                    .filter_map(|raw| serde_json::from_slice::<Record>(raw).ok()),
+            );
+        }
+    }
+    records.sort_by_key(|r| r.time);
+    let mut rows = Rows::new();
+    for record in records {
+        rows.entry(record.service.clone())
+            .or_default()
+            .update(record);
+    }
+    for source in sources {
+        if let Ok(entries) = fs::read_dir(source) {
+            for file in entries.flatten() {
+                let name = file.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("borg-") && name.ends_with(".json") {
+                    if let Some(t) = fs::read(file.path())
+                        .ok()
+                        .and_then(|v| serde_json::from_slice::<Transfer>(&v).ok())
+                    {
+                        if !t.service.is_empty() {
+                            rows.entry(t.service.clone()).or_default().add(t);
+                        }
                     }
                 }
             }
@@ -325,8 +359,8 @@ pub fn snapshot(path: &Path, state: &str) -> std::io::Result<Summary> {
     })
 }
 
-/// Only called during single-threaded startup of the dispatch process.
-pub fn scheduled(window: &str, run: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+/// Called during single-threaded startup of a dispatch or rotation worker.
+pub fn record_job(command: &str, run: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     use std::{io::Read, os::unix::fs::DirBuilderExt};
     let start = || -> std::io::Result<_> {
         let mut nonce = [0u8; 8];
@@ -339,16 +373,34 @@ pub fn scheduled(window: &str, run: impl FnOnce() -> Result<(), String>) -> Resu
         fs::DirBuilder::new().mode(0o700).create(&path)?;
         let lease = fs::File::create_new(path.join("schedule"))?;
         lease.try_lock()?;
-        fs::write(path.join("command"), format!("dispatch {window}"))?;
+        fs::write(path.join("command"), command)?;
         Ok((path, lease))
     };
     let (path, _lease) = match start() {
         Ok(job) => job,
         Err(e) => {
-            eprintln!("Scheduled progress unavailable: {e}");
+            eprintln!("Job progress unavailable: {e}");
             return run();
         }
     };
+    if let Some(parent) = std::env::var_os("BACKUP_PROGRESS_DIR") {
+        let parent = Path::new(&parent);
+        if valid_job(parent) {
+            use std::os::unix::fs::OpenOptionsExt;
+            if let Err(e) = fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(parent.join("captures"))
+                .and_then(|mut file| {
+                    writeln!(file, "{}", path.file_name().unwrap().to_string_lossy())
+                })
+            {
+                eprintln!("Could not link capture to deployment: {e}");
+            }
+        }
+    }
     std::env::set_var("BACKUP_PROGRESS_DIR", &path);
     let result = run();
     let (code, state) = if result.is_ok() {
@@ -360,7 +412,7 @@ pub fn scheduled(window: &str, run: impl FnOnce() -> Result<(), String>) -> Resu
         .and_then(|_| snapshot(&path, state))
         .and_then(|summary| persist(&summary))
     {
-        eprintln!("Scheduled summary unavailable: {e}");
+        eprintln!("Job summary unavailable: {e}");
     }
     result
 }
@@ -375,6 +427,7 @@ mod tests {
             phase: "upload data".into(),
             processed: 500,
             uploaded: 100,
+            elapsed_ms: 1000,
             remote_read: 10,
             remote_reused: 90,
             ..Default::default()
@@ -385,6 +438,10 @@ mod tests {
             ..Default::default()
         });
         assert_eq!((r.uploaded, r.downloaded, r.processed), (100, 200, 500));
+        assert_eq!(
+            r.average_rates().unwrap(),
+            "Borg average   100 B/s sent   200 B/s received"
+        );
         assert_eq!(r.reuse(), "90.0%");
         assert_eq!(r.active.unwrap().updated_ms, 10);
         assert_eq!(duration(61400), "1m01s");

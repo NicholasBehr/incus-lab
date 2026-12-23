@@ -1056,8 +1056,8 @@ fn checked_operation(
         if before != after {
             eprintln!(
                 "Backup policy change for {instance}\n  Current  {}\n  Proposed {}",
-                serde_json::to_string(&before)?,
-                serde_json::to_string(&after)?
+                before.summary()?,
+                after.summary()?
             );
         }
     }
@@ -1110,13 +1110,15 @@ pub fn review_root_change(
             .backup
             .clone()
             .unwrap_or_else(crate::policy::Policy::legacy);
-        let flags = policy.retention.flags()?.join(" ").replace("--keep-", "");
-        summary.push_str(&format!(
-            "  Backup policy   {} {}   {}\n",
-            policy.mode,
-            policy.windows.join(", "),
-            flags
-        ));
+        let previous = op
+            .previous
+            .backup
+            .clone()
+            .unwrap_or_else(crate::policy::Policy::legacy);
+        if previous != policy {
+            summary.push_str(&format!("  Current policy  {}\n", previous.summary()?));
+        }
+        summary.push_str(&format!("  Backup policy   {}\n", policy.summary()?));
     }
     if op.previous.health != op.spec.health {
         summary.push_str("  Guest health checks change\n");

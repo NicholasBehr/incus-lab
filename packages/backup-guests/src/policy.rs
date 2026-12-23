@@ -54,6 +54,17 @@ impl Retention {
     }
 }
 impl Policy {
+    pub fn summary(&self) -> Result<String, String> {
+        let schedule = if self.windows.is_empty() {
+            self.mode.clone()
+        } else {
+            format!("{} {}", self.mode, self.windows.join(", "))
+        };
+        Ok(format!(
+            "{schedule}   {}",
+            self.retention.flags()?.join(" ").replace("--keep-", "")
+        ))
+    }
     pub fn legacy() -> Self {
         Self {
             mode: "scheduled".into(),

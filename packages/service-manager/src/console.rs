@@ -427,7 +427,7 @@ fn deploy(cfg: &Value, args: &[&str]) -> Result<()> {
         }
         ["remove", n] | ["remove", n, "--id", _] if !plan => {
             let service = name(n)?;
-            api::agent()?;
+
             api::select_keys(cfg, work)?;
             let sid = if tail.len() == 4 {
                 hexid(tail[3], 32)?.to_owned()
@@ -461,7 +461,7 @@ fn deploy(cfg: &Value, args: &[&str]) -> Result<()> {
         }
     }
     validate(&host)?;
-    api::agent()?;
+
     if image.is_some() {
         api::select_keys(cfg, work)?
     }
@@ -533,7 +533,7 @@ pub fn main(argv: &[String]) -> Result<()> {
         _ => {}
     }
     api::terminal()?;
-    api::agent()?;
+
     let dir = tempfile::tempdir()?;
     let work = dir.path();
     api::select_keys(&cfg, work)?;

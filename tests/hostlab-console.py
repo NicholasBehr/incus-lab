@@ -46,6 +46,7 @@ PidFile {root}/login-pid
 AuthorizedKeysFile {admin}/authorized
 PasswordAuthentication no
 DisableForwarding yes
+SetEnv PATH=/run/current-system/sw/bin:/run/wrappers/bin
 AllowUsers admin
 """)
     run(shutil.which("sshd"),"-f",conf,"-E",root/"login-log")
