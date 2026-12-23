@@ -24,6 +24,7 @@
       enrollment.trust = import ./backup-trust.nix;
       # Observe unattended captures and verification before enabling pruning.
       scheduling.enable = true;
+      incrementalRotation = true;
       workers = 2;
     };
     maintenance = {

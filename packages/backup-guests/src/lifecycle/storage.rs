@@ -388,6 +388,20 @@ impl StoragePlan {
                 }
             }
         }
+        if self.operation == "upgrade"
+            && !self.changed()
+            && self.resources.as_ref().is_none_or(|r| r.changes.is_empty())
+        {
+            summary.push_str("  Resources and persistent volumes unchanged\n");
+            for (pool, space) in capacity {
+                summary.push_str(&format!(
+                    "  {pool}   {:.2} GiB available · {:.2} GiB required (rechecked under lock)\n",
+                    space.available_bytes as f64 / (1u64 << 30) as f64,
+                    space.required_free_bytes as f64 / (1u64 << 30) as f64
+                ));
+            }
+            return Ok(summary);
+        }
         summary.push_str("Pool capacity (estimates; rechecked under the lifecycle lock):\n");
         for (pool, space) in capacity {
             summary.push_str(&format!(

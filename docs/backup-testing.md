@@ -1215,6 +1215,7 @@ python3 tests/hostlab-deploy.py upgrade
 for kind in container virtual-machine; do
   python3 tests/hostlab-deploy.py restore "$kind"
   python3 tests/hostlab-deploy.py explicit "$kind"
+  python3 tests/hostlab-deploy.py expired "$kind"
 done
 for kind in container virtual-machine; do
   python3 tests/hostlab-deploy.py remove "$kind"
@@ -1229,7 +1230,12 @@ python3 tests/hostlab-deploy.py check
 The setup fixture supplies a synthetic declared credential and marks three
 local fixture versions per kind as imported. The workstation uses real sudo,
 OpenSSH and an ephemeral SSH agent with simulated Tailscale and 1Password.
-The batch runs through systemd after the initiating client exits. The third release requires the second. Each
+The fixture compares full and incremental previews, temporarily withdraws
+one prerequisite and checks that a blocked batch still reports the eligible
+peer. The batch runs through systemd after the initiating client exits.
+The third release requires the second. Incremental captures must preserve
+each service's original full verification timestamp. Expiring the synthetic
+receipt forces a full volume read and renews the timestamp. Each
 restore changes both markers after the upgrade and verifies the older data and
 image together. A bad plan digest must fail before the next rotation's safety
 backup. Removal includes restricted writer revocation and signed evidence.
