@@ -24,9 +24,9 @@ fn catalog_lock(root: &Path) -> Result<JournalStore> {
 pub(super) fn release<'a>(artifact: &'a str, revision: &str) -> Result<(&'a str, &'a str)> {
     require(hex(revision, &[40, 64]), "invalid release revision")?;
     let (kind, number) = artifact
-        .strip_suffix(&format!("-{}", &revision[..8]))
+        .strip_suffix(&format!("-{}-attested", &revision[..8]))
         .and_then(|s| s.rsplit_once('-'))
-        .ok_or("expected service-version-shortsha")?;
+        .ok_or("expected service-version-shortsha-attested")?;
     require(name(kind), "invalid service name")?;
     version(number)?;
     Ok((kind, number))
@@ -129,8 +129,7 @@ pub(super) fn import(config: &Config, project: &str, run: &str, kind: Option<&st
     require(
         current.repository == config.repository
             && current.checkout == config.checkout
-            && current.fetch_user == config.fetch_user
-            && current.sync_kinds == config.sync_kinds,
+            && current.fetch_user == config.fetch_user,
         "host release policy changed during import; retry",
     )?;
     release_contract(
@@ -246,6 +245,7 @@ fn publish(config: &Config, project: &str, prepared: PreparedImport) -> Result<(
         "set-property",
         &fingerprint,
         &format!("user.service.artifact-{artifact_id}=verified"),
+        &format!("user.service.attested={revision}"),
     ]))?;
     // An older import must never return a reference to a different release.
     println!(
@@ -282,13 +282,6 @@ pub(super) fn sync(config: &Config) -> Result<()> {
             else {
                 continue;
             };
-            if config
-                .sync_kinds
-                .as_ref()
-                .is_some_and(|kinds| !kinds.contains(kind))
-            {
-                continue;
-            }
             let id = artifact["id"]
                 .as_u64()
                 .ok_or("invalid artifact ID")?
@@ -300,6 +293,7 @@ pub(super) fn sync(config: &Config) -> Result<()> {
                     && p["user.service.version"] == number
                     && p["user.service.revision"] == revision
                     && p[format!("user.service.artifact-{id}")] == "verified"
+                    && p["user.service.attested"] == revision
                     && retained(image).is_ok()
             }) {
                 continue;

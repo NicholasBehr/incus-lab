@@ -1688,6 +1688,7 @@ mod tests {
     fn spec() -> Spec {
         Spec {
             schema: 1,
+            upgrade: Default::default(),
             upgrade_via: vec![],
             backup: None,
             instance_type: "container".into(),

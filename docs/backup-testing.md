@@ -927,7 +927,7 @@ and verified their empty parent was gone. The disposable replacement VM was
 deleted. Both earlier benchmark guests remain stopped. This cleanup did not
 modify 1Password items or Tailscale device registrations.
 
-### Cloud preparation drill
+### Fresh-disk recovery drill
 
 A fresh-disk run on 2026-12-23 used three sequential outer VMs. The source
 was deleted after revoking the four synthetic writers and confirming denial
@@ -945,11 +945,7 @@ are fixture timings, excluding host installation. All six volume identities,
 owners and ACLs matched. No seeded data was lost relative to the selected
 points. Changes after those points and external data were outside the test.
 
-Run `python3 hostlab-fleet-loss.py` after the schedule step with the new
-workstation binaries on PATH. This separate negative test creates a synthetic
-signed fleet, checks four pairs and requires the missing evidence, reused
-service name and unprotected placement to block acceptance. The restore
-itself uses the single-profile recovery path. An independent third VM with
+An independent third VM with
 the off-site volume mounted read-only verified all four histories, full
 Borg integrity and the three scheduled sentinels. No hosted account,
 real vault or tailnet was involved.
@@ -1223,6 +1219,32 @@ service checks. Each cell represents one run.
 One-second samples observed two and four simultaneous checks. Many
 uploads finished between samples. Warm caches and fixed run order can
 influence times. Keep per-provider tuning separate from this rehearsal.
+
+## Automatic guest upgrade acceptance
+
+Use the same fresh signed loopback lab and prerequisites as the deployment
+console test below. Run this sequence separately, starting from an empty lab.
+
+```sh
+set -eu
+python3 tests/hostlab-bootstrap.py setup
+python3 tests/hostlab-console.py setup
+python3 tests/hostlab-deploy.py prepare-automatic
+python3 tests/hostlab-deploy.py create container
+python3 tests/hostlab-deploy.py create virtual-machine
+python3 tests/hostlab-deploy.py automatic
+```
+
+The fixture supplies synthetic attestation properties on local images. Its
+first dispatch must complete both backups and refuse the mismatched
+intermediate revision before changing either root. A new window after
+correcting the properties must produce exactly three new recovery points
+per guest, one on each root. Check the scheduled job's cached root receipt,
+post-upgrade health, catalog and same-window replay. Allow up to one minute
+per dispatch for the next civil minute boundary. On a lab with the stub
+`incus-host-auto@` unit writing `/run/auto-since`, run
+`python3 tests/hostlab-deploy.py stopped-proof` to exercise fleet evidence
+with the VM deliberately stopped.
 
 ## Deployment console acceptance
 

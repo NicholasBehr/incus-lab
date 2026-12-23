@@ -27,56 +27,41 @@ old writer key, journal, machine ID or Borg cache from an untrusted host.
   identities. Back up external data separately. Host-local snapshots and the
   operator's workstation cache must be unnecessary.
 
-## Fleet recovery without contacting a lost host
+## Rebuild incus-lab
 
-On a clean trusted workstation, reestablish the independent 1Password account
-and SSH agent first. Verify the signing public key and fleet digest against
-records stored separately from the vault. Import the last signed placements
-**before** replacing the machine pin.
+1. From a clean trusted workstation, restore the 1Password account and SSH
+   agent. Restore the [reviewed profile](backup-admin.md#workstation-setup)
+   from `backup-admin-profile-incus-lab.json` to `~/.config/backup-admin/profile.json`.
+   If only the earlier `backup-admin-profile.json` exists, independently
+   verify its host and public trust settings before using it.
+   Check the public keys, vault and Storage Box host pins against independent
+   records. Use `backup recover-host --plan` to inspect the escrow and
+   available pairs while the old host is offline. Compare the list with
+   your independent service inventory. A service with no escrow may be
+   absent from this report.
+2. Fence the previous machine. Revoke obsolete Tailscale devices, GitHub
+   tokens, publisher certificates and repository writers. Confirm denial.
+   Keep the offline CA and Storage Box administrator key off the host.
+3. Follow the [installation guide](installation.md) to rebuild `incus-lab`.
+   Verify the new machine ID at the console and check the Tailscale
+   destination before authorizing any remote action. Retain the original
+   logical hostname. Archive the former `profile.json.machine-id` separately.
+   Follow [host setup](host-lifecycle.md#set-up-a-new-host) to pin the replacement.
+4. Import the prior signed evidence per service with
+   `backup evidence import SERVICE_ID --vault` using the independently
+   preserved audit digests. Confirm external mounts and application
+   dependencies. Keep Kafka clients disabled until the broker identity,
+   DNS and trust roots are ready.
+5. Run `backup recover-host` on the workstation. Select one paired recovery
+   point per service. Review the credential imports, new restricted writers
+   and each restore plan separately. Recover dependencies first. Verify
+   guest identity, volume mounts and application health after each restore.
+6. Run a fresh verified backup, renew each signed inventory with
+   `backup audit NAME` and preserve the new independent digest. Inspect the
+   next scheduled point before resuming maintenance. Record any lost writes
+   since the recovery point and restore external data separately.
 
-```sh
-deploy hosts import "$VAULT" "$SIGNER_PUB" "$FLEET_DIGEST"
-deploy host recover incus-cloud --plan
-```
-
-The planner reads the signed fleet history, the selected host's service
-escrow, the latest signed evidence in 1Password and Borg metadata. It does
-not contact either Incus host, import evidence, revoke access or verify
-payload bytes. Compare each reported audit digest with your independent
-copy. A valid signature alone cannot rule out an older vault snapshot.
-Retired or revoked service IDs are listed separately. A missing archive,
-disputed placement, inconsistent evidence or missing escrow blocks a clean
-report. Disabled backups cannot be recovered from Borg. A service with no
-placement and no escrow is invisible after host loss, so record all services
-in the signed fleet, including those with disabled backups.
-
-1. Confirm external mounts from the independent storage inventory and
-   restore dependencies in the recorded order. The manifest lists external
-   disk devices, not application dependencies. Keep Kafka clients disabled
-   until DNS, the broker identity and its trust roots are ready.
-2. Fence the previous machine through the provider console. Revoke obsolete
-   Tailscale nodes, GitHub tokens, publisher certificates and repository
-   writers. Check for unrecognized keys and confirm denial. Reissue the
-   host credentials, leaving the offline CA and maintenance key off-host.
-3. Install a clean replacement with the same logical host name. Verify its
-   new machine ID from the console, update the fleet entry and review
-   `deploy hosts escrow`. Keep the previous digest. If the SSH destination
-   changes, review profile and evidence differences before re-signing.
-4. Import signed evidence with `backup -H incus-cloud evidence import SERVICE_ID --vault`
-   using independently preserved audit digests. Restore active identities
-   using `backup -H incus-cloud recover-host`. Verify each new restricted
-   writer and select a paired point by service ID. Fleet recovery checks
-   for all selected receipts before contacting the replacement and confirms
-   old writer removal before releasing credentials. Never enable the old node.
-5. Check each guest identity, persistent mount and application health. Run
-   a fresh verified backup, renew each signed inventory with
-   `backup -H incus-cloud audit NAME`, preserve the new independent digest
-   and inspect the next scheduled point before
-   resuming maintenance. Record elapsed recovery time and lost writes since
-   the selected capture separately. Missing external data is not covered
-   by a successful Borg restore.
-
-## Interactive recovery
+## Separate-console recovery
 
 Run `nix run path:.#backup-admin -- recover-host PROFILE.json` on the
 trusted workstation. Omitting the path uses
@@ -112,7 +97,7 @@ nix run path:.#backup-admin -- recover-host --plan PROFILE.json SERVICE_ID
 ```
 
 For explicit single-point selection use the complete 32-hex service ID and the full archive name, including
-the host and service prefix. A failed repository makes the fleet command
+the host and service prefix. A failed repository makes the inventory command
 return nonzero. Select a single healthy ID to proceed. Avoid choosing by
 name alone, especially after retirement or recreation.
 

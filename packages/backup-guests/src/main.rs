@@ -1,3 +1,4 @@
+mod automatic;
 mod cli;
 mod credential_recovery;
 mod fleet;
@@ -1862,7 +1863,6 @@ fn rotation_source<'a>(
     let point = instance.identity.get("user.service.backup-point")?;
     journals.iter().find(|j| {
         j.recovery_point == *point
-            && j.window.is_none()
             && j.instance_kind == instance.kind
             && j.binding.as_ref().is_some_and(|prior| {
                 prior.service_id == identity.service_id
@@ -2107,10 +2107,7 @@ fn main() {
             if args.len() != 3 || !backup_guests::policy::WINDOWS.contains(&args[2].as_str()) {
                 return Err("expected dispatch night|morning|afternoon|evening".into());
             }
-            operation_progress::record_job(&format!("dispatch {}", args[2]), || {
-                let store = capture_store(Path::new("/var/lib/incus-backup/journals"), true)?;
-                run_backup_locked(&store, None, None, CaptureMode::Scheduled(&args[2]))
-            })
+            automatic::dispatch(&args[2])
         });
         if let Err(error) = result {
             eprintln!("backup: {error}");
@@ -2227,7 +2224,13 @@ fn main() {
                 && name_is_safe(&args[3])
                 && args[5] == "--";
             let removal = args.len() >= 6 && args[2] == "--backup-stopped" && args[4] == "--";
-            let (command_index, requirement) = if args.len() >= 4 && args[2] == "--" {
+            let fleet = args.len() == 9
+                && args[2] == "--require-fleet"
+                && args[4] == "--"
+                && automatic::machine(&args[5..], "automatic");
+            let (command_index, requirement) = if fleet {
+                (5, None)
+            } else if args.len() >= 4 && args[2] == "--" {
                 (3, None)
             } else if provision {
                 (6, None)
@@ -2259,14 +2262,26 @@ fn main() {
                     return Err(target.violations.join("; "));
                 }
             }
-            let mut store =
-                JournalStore::open_with_wait(Path::new("/var/lib/incus-backup/journals"), wait)?;
+            let root = Path::new("/var/lib/incus-backup/journals");
+            let mut store = if automatic::machine(&args[command_index..], "auto-resume") {
+                JournalStore::host_recovery(root, wait)?
+            } else {
+                JournalStore::open_with_wait(root, wait)?
+            };
             let records = store.pending()?;
             if records
                 .iter()
                 .any(|point| !matches!(point.phase, Phase::Cleaned | Phase::Abandoned))
             {
                 return Err("lifecycle command refused while recovery points are pending".into());
+            }
+            store.require_no_lifecycle()?;
+            if fleet {
+                automatic::verify_fleet(&store, &args[3])?;
+            }
+            if args[command_index] == "scheduled-upgrades" {
+                automatic::locked(&mut store, &args[command_index..])?;
+                return Ok(0);
             }
             let mut recovery_point = if let Some((name, since)) = requirement {
                 let plan = run_plan(Some(name))?;
@@ -2357,7 +2372,11 @@ fn main() {
             let mut command = Command::new(&args[command_index]);
             command
                 .args(&args[command_index + 1..])
-                .env_remove("INCUS_BACKUP_RECOVERY_POINT");
+                .env_remove("INCUS_BACKUP_RECOVERY_POINT")
+                .env_remove("INCUS_FLEET_VERIFIED");
+            if fleet {
+                command.env("INCUS_FLEET_VERIFIED", "1");
+            }
             if let Some(point) = recovery_point {
                 command.env("INCUS_BACKUP_RECOVERY_POINT", point);
             }
@@ -2394,8 +2413,9 @@ fn main() {
         }
     }
     if args.len() == 3 && args[1] == "resolve-lifecycle" {
-        let result = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))
-            .and_then(|store| store.resolve_lifecycle(&args[2]));
+        let result =
+            JournalStore::host_recovery(Path::new("/var/lib/incus-backup/journals"), false)
+                .and_then(|store| store.resolve_lifecycle(&args[2]));
         if let Err(error) = result {
             eprintln!("backup: {error}");
             std::process::exit(1);
@@ -2818,7 +2838,8 @@ mod tests {
         other.repository_id = "f".repeat(64);
         assert!(!source(&record, &other));
         record.window = Some("night".into());
-        assert!(!source(&record, &identity));
+        assert!(source(&record, &identity));
+        assert!(!fresh_backup(&record, "app", "uuid", &volumes, 100));
         record.window = None;
         assert!(fresh_backup(&record, "app", "uuid", &volumes, 100));
         assert!(!fresh_backup(&record, "app", "uuid", &volumes, 101));

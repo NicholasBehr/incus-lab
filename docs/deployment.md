@@ -12,7 +12,7 @@ Agent credentials remain restricted to `test`; production is operator-only.
 Follow the [host install runbook](installation.md) for Tailscale and Incus
 management. Set up [Borg credentials](backup.md#credential-enrollment)
 before production rotation or removal. As `admin`, prepare the persistent
-checkout and enroll GitHub for repository and Actions artifact reads.
+checkout and enroll GitHub for repository contents, Actions and attestation reads.
 
 ```sh
 git clone https://github.com/NicholasBehr/incus-lab.git /home/admin/incus-lab
@@ -46,8 +46,17 @@ using the [release criteria](../AGENTS.md#guest-release-versions). Edit each
 VERSION file, rerun the check and explain the choices in the PR.
 On the first rollout, every new VERSION triggers a build.
 After the main CI checks pass, the release matrix builds bumped guests at the
-exact push revision. Each artifact is named like `immich-1.4.1-37ab912e` and
+exact push revision. Each artifact is named like `immich-1.4.1-37ab912e-attested` and
 retained for 30 days. Retry failed releases from that CI run.
+The GitHub-hosted build attests `SHA256SUMS`, covering the root, metadata,
+release declaration, source revision and flake lock. The importer verifies
+the attestation against the configured repository, exact build workflow,
+main ref, full commit and Actions run. A missing or invalid proof blocks
+publication, including when reusing a cached ZIP. Older artifact names are
+ignored. Existing installed images remain available for recovery.
+The importer writes `user.service.attested` with the full revision only
+after successful publication. Protect Incus administrative access and
+review changes to the release workflows as deployment authorizations.
 
 The physical host enables `services.serviceDeployment.sync`. After enrollment,
 `guest-image-sync.timer` checks for missing successful main CI releases every

@@ -303,9 +303,12 @@ impl Binding {
         Ok(())
     }
     pub fn policy(&self, i: &PlannedInstance) -> Result<Policy> {
-        self.policy_and_version(i).map(|(policy, _)| policy)
+        self.deployment(i).map(|(policy, ..)| policy)
     }
-    fn policy_and_version(&self, i: &PlannedInstance) -> Result<(Policy, Option<String>)> {
+    fn deployment(
+        &self,
+        i: &PlannedInstance,
+    ) -> Result<(Policy, Option<String>, lifecycle::upgrade::Policy)> {
         self.validate_live(i)?;
         let revision = i
             .identity
@@ -340,7 +343,11 @@ impl Binding {
                 !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_digit() || b == b'.')
             })
             .map(str::to_owned);
-        Ok((spec.backup.unwrap_or_else(Policy::legacy), version))
+        Ok((
+            spec.backup.unwrap_or_else(Policy::legacy),
+            version,
+            spec.upgrade,
+        ))
     }
     pub fn authorize_prune(&self, cfg: &Settings, proposed: &BTreeSet<String>) -> Result<()> {
         if proposed.is_empty() || cfg.enrollment.is_none() && !self.signed() {

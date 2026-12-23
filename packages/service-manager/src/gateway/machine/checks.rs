@@ -65,7 +65,9 @@ fn identity(rows: &Value) -> Result<Value> {
             .iter()
             .filter(|(_, v)| v["type"] == "disk")
             .collect::<BTreeMap<_, _>>();
-        result[id] = json!({"uuid":uuid,"status":status,"image":row["config"]["volatile.base_image"],"disks":disks});
+        result[id] = json!({"uuid":uuid,"status":status,"image":row["config"]["volatile.base_image"],
+              "generation":row["config"]["volatile.uuid.generation"],
+              "autostart":row["config"]["boot.autostart"], "disks":disks});
     }
     Ok(result)
 }
@@ -163,7 +165,7 @@ pub(super) fn quiet() -> Result<()> {
     )
 }
 
-pub(super) fn doctor(locked: Option<&str>) -> Result<()> {
+pub(super) fn system_health() -> Result<()> {
     let system = current()?;
     let platform = platform(&system)?;
     println!(
@@ -172,6 +174,7 @@ pub(super) fn doctor(locked: Option<&str>) -> Result<()> {
         system.display(),
         revision_for(&system)
     );
+    transaction::automatic::policy()?;
     disks(&platform)?;
     read("systemctl", &["is-active", "incus.service"])?;
     if system
@@ -182,6 +185,22 @@ pub(super) fn doctor(locked: Option<&str>) -> Result<()> {
         let status = decode(read("tailscale", &["status", "--json"])?)?;
         require(status["BackendState"] == "Running", "Tailscale is offline")?;
     }
+    let timers = system.join("etc/systemd/system/timers.target.wants");
+    for entry in fs::read_dir(timers)? {
+        let entry = entry?;
+        let unit = entry.file_name();
+        let unit = unit.to_str().ok_or("Invalid timer")?;
+        if unit.starts_with("backup-guests") || unit == "guest-image-sync.timer" {
+            read("systemctl", &["is-active", unit])
+                .map_err(|_| format!("Timer inactive {unit}"))?;
+        }
+    }
+    println!("Host boot, storage, Incus and declared timers checked.");
+    Ok(())
+}
+
+pub(super) fn doctor(locked: Option<&str>) -> Result<()> {
+    system_health()?;
     if locked.is_none() {
         require(
             !Path::new("/var/lib/incus-backup/journals/.lifecycle").try_exists()?,
@@ -197,17 +216,6 @@ pub(super) fn doctor(locked: Option<&str>) -> Result<()> {
         }
         checked(&mut cmd)?;
     }
-    let timers = system.join("etc/systemd/system/timers.target.wants");
-    for entry in fs::read_dir(timers)? {
-        let entry = entry?;
-        let unit = entry.file_name();
-        let unit = unit.to_str().ok_or("Invalid timer")?;
-        if unit.starts_with("backup-guests") || unit == "guest-image-sync.timer" {
-            read("systemctl", &["is-active", unit])
-                .map_err(|_| format!("Timer inactive {unit}"))?;
-        }
-    }
-    println!("Host boot, storage, Incus and declared timers checked.");
     Ok(())
 }
 

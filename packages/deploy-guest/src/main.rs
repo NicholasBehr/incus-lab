@@ -47,17 +47,6 @@ fn resolve_image(project: &str, reference: &str) -> Result<String> {
     ));
     Ok(fingerprint.into())
 }
-fn deployment_image(config: &Config, project: &str, reference: &str) -> Result<String> {
-    resolve_image(project, reference).map_err(|error| {
-        match placement_diagnostic(config, reference) {
-            Ok(()) => error,
-            Err(reason) => {
-                format!("{error}. Local deployment contract for {reference}: {reason}").into()
-            }
-        }
-    })
-}
-
 fn sha256(path: &Path) -> Result<String> {
     let bytes = output(cmd("sha256sum").arg(path))?;
     let text = String::from_utf8(bytes)?;
@@ -177,6 +166,13 @@ fn prepare_import(
     progress(&format!("checking GitHub Actions run {run}"));
     let info = download::metadata(config, &format!("actions/runs/{run}"))?;
     let revision = run_revision(&info)?;
+    let run_id = run.parse::<u64>()?;
+    require(
+        info["id"] == run_id
+            && info["repository"]["full_name"] == config.repository
+            && info["head_repository"]["full_name"] == config.repository,
+        "GitHub run identity mismatch",
+    )?;
     progress("locating the run's unexpired service artifact");
     let artifacts = download::metadata(
         config,
@@ -248,7 +244,22 @@ fn prepare_import(
                 .stdout(File::create(temp.0.join(file))?),
         )?;
     }
-    for (file, hash) in checksums(&fs::read_to_string(temp.0.join("SHA256SUMS"))?, &files)? {
+    progress("verifying GitHub attestation for guest checksums");
+    let sums = temp.0.join("SHA256SUMS");
+    require(
+        sums.metadata()?.len() <= 4096,
+        "oversized guest checksum manifest",
+    )?;
+    let sums = fs::read_to_string(sums)?;
+    service_manager::release::guest(
+        &mut as_user(config, "gh")?,
+        &config.repository,
+        revision,
+        run_id,
+        sums.as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
+    for (file, hash) in checksums(&sums, &files)? {
         require(
             sha256(&temp.0.join(file))? == hash,
             "release checksum mismatch",
@@ -680,7 +691,7 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
     require(name(&args[2]), "invalid instance name")?;
     let config = config()?;
     if !locked && matches!(action.as_str(), "create" | "upgrade") {
-        args[3] = deployment_image(&config, project, &args[3])?;
+        args[3] = resolve_image(project, &args[3])?;
     }
     let action = &args[0];
     let project = &args[1];
@@ -874,7 +885,7 @@ fn machine(args: &[String]) -> Result<(i32, Value)> {
     )?;
     if args.len() == 5 {
         let config = config()?;
-        let image = deployment_image(&config, "prod", &args[3])?;
+        let image = resolve_image("prod", &args[3])?;
         let (spec, kind, revision) = preflight_create(&config, "prod", service, &image)?;
         let policy = spec
             .backup
@@ -1121,14 +1132,15 @@ mod tests {
     fn detects_service_from_artifact_name_and_revision() {
         let revision = "a".repeat(40);
         assert_eq!(
-            releases::release("home-assistant-1.4.1-aaaaaaaa", &revision).unwrap(),
+            releases::release("home-assistant-1.4.1-aaaaaaaa-attested", &revision).unwrap(),
             ("home-assistant", "1.4.1")
         );
         for bad in [
-            "bad name-1.2.3-aaaaaaaa",
-            "t3code-1.2.3-bbbbbbbb",
-            "t3code-0.01.0-aaaaaaaa",
-            "t3code-1.2-aaaaaaaa",
+            "t3code-1.2.3-aaaaaaaa",
+            "bad name-1.2.3-aaaaaaaa-attested",
+            "t3code-1.2.3-bbbbbbbb-attested",
+            "t3code-0.01.0-aaaaaaaa-attested",
+            "t3code-1.2-aaaaaaaa-attested",
         ] {
             assert!(releases::release(bad, &revision).is_err());
         }

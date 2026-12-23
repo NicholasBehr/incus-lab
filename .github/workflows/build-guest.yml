@@ -26,6 +26,8 @@ on:
 permissions:
   actions: read
   contents: read
+  id-token: write
+  attestations: write
 
 jobs:
   build:
@@ -81,7 +83,7 @@ jobs:
           esac
           artifact="$GUEST-$SOURCE_REVISION"
           if [[ "$project" == runtime ]]; then
-            artifact="$GUEST-$version-${SOURCE_REVISION:0:8}"
+            artifact="$GUEST-$version-${SOURCE_REVISION:0:8}-attested"
           fi
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
           source_dir="$RUNNER_TEMP/nix-source"
@@ -120,6 +122,10 @@ jobs:
           fi
           cd "$out"
           sha256sum "$payload" "$header" source-revision.txt flake.lock release.txt > SHA256SUMS
+      - name: Attest the checksums of all guest release files
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/guest/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.build.outputs.artifact }}

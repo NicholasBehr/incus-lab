@@ -28,7 +28,7 @@ def execute(*args):
     return t.buffer.decode()
 
 
-def prepare():
+def prepare(automatic=False):
     result = subprocess.run(["backup", "inventory"], text=True, capture_output=True)
     assert result.returncode and "trusted workstation" in result.stderr
     assert len(result.stderr.splitlines()) < 4
@@ -52,6 +52,10 @@ SSH_AUTH_SOCK="$HOME/missing.sock" "$@"
     # The fixture's Debian root has no NixOS activation. Recreate the
     # enrollment stub on every boot during its synthetic health check.
     for spec in checkout.glob("guests/*/deployment.nix"):
+        if automatic:
+            spec.write_text(spec.read_text().replace(
+                "schema = 2;", 'schema = 2; upgrade = { mode = "automatic"; allow = "minor"; };'
+            ))
         command = """mkdir -p /run/current-system/sw/bin
 cat >/run/current-system/sw/bin/enroll-service <<'EOF'
 #!/bin/sh
@@ -88,6 +92,101 @@ chmod 755 /run/current-system/sw/bin/enroll-service"""
         for label in ("one", "two", "three"):
             fixture["build_image"](kind, label)
     assert len(json.loads(run("deploy", "images", "--json"))) == 6
+    if automatic:
+        # Only this synthetic fixture substitutes the importer. The intermediate
+        # revision is deliberately wrong until the first dispatch is rejected.
+        attest(False)
+        Path("/etc/incus-automatic-guests").touch(exist_ok=False)
+
+
+def attest(valid):
+    for image in json.loads(run("deploy", "images", "--json")):
+        revision = image["revision"] if valid or image["version"] != "1.0.2" else "0" * 40
+        run("backup-guests", "with-lock", "--", "incus", "--project", "prod",
+            "image", "set-property", image["image"], "user.service.attested=" + revision)
+
+
+def dispatch():
+    config = Path("/etc/backup-guests-instances.json")
+    settings = json.loads(config.read_text())
+    due = (int(time.time()) // 60 + 1) * 60
+    settings["windows"]["night"] = run("env", "TZ=Europe/Zurich", "date", "-d", f"@{due}", "+%H:%M")
+    settings["incremental_rotation"] = True
+    settings["workers"] = 2
+    config.write_text(json.dumps(settings))
+    time.sleep(max(0, due + 1 - time.time()))
+    result = subprocess.run(["backup-guests", "dispatch", "night"], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+    print(result.stdout, flush=True)
+    return result
+
+
+def automatic():
+    services = json.loads(run("deploy", "status", "--json"))
+    assert len(services) == 2
+    assert all(row["current"] == "1.0.1" and row["upgrade_policy"] == "minor"
+               and row["automatic"] == "candidate" for row in services), services
+
+    def history(service):
+        return {point["archive"]: point["manifest"]["recovery_metadata"]["root_image"]
+                for point in json.loads(run("backup-guests", "history", service, "--json"))}
+
+    before = {row["name"]: history(row["name"]) for row in services}
+    rejected = dispatch()
+    assert rejected.returncode and "attestation" in rejected.stdout, rejected
+    assert not Path("/var/lib/incus-backup/journals/.lifecycle").exists()
+    for row in services:
+        service = row["name"]
+        assert incus("config", "get", service, "volatile.base_image") == row["root"]
+        current = history(service)
+        assert len(current.keys() - before[service].keys()) == 1, current
+        before[service] = current
+    attest(True)
+    result = dispatch()
+    result.check_returncode()
+    jobs = json.loads(run("backup", "jobs", "--json"))["jobs"]
+    for row in services:
+        service = row["name"]
+        target = fixture["build_image"](row["kind"], "three")
+        middle = fixture["build_image"](row["kind"], "two")
+        assert incus("config", "get", service, "volatile.base_image") == target
+        run("deploy", "health", service)
+        run("backup-guests", "doctor", service)
+        current = history(service)
+        fresh = current.keys() - before[service].keys()
+        # The scheduled capture plus one verified point per new root.
+        assert len(fresh) == 3 and {current[a] for a in fresh} == {row["root"], middle, target}, current
+        scheduled, = [a for a in fresh if current[a] == row["root"]]
+        assert "Using scheduled recovery point" in result.stdout
+        assert any(j["command"] == "dispatch night" and
+                   j["services"].get(service, {}).get("archive") == scheduled and
+                   j["services"][service]["image_cached"] for j in jobs), scheduled
+        before[service] = current
+    # A persistent timer replay in the same nominal window must be a no-op.
+    run("backup-guests", "dispatch", "night")
+    assert all(history(service) == points for service, points in before.items())
+
+
+def stopped_proof():
+    # Never ask for a real host installation. Only the test VM has this stub.
+    unit = run("systemctl", "cat", "incus-host-auto@1.service")
+    assert "/run/auto-since" in unit
+    stamp = Path("/run/auto-since")
+    previous = stamp.read_text() if stamp.exists() else ""
+    vm = "hostlab-restore-virtual-machine"
+    if json.loads(incus("list", vm, "--format=json"))[0]["status"] == "Running":
+        run("backup-guests", "with-lock", "--", "incus", "--project", "prod", "stop", vm)
+    Path("/etc/incus-automatic-host").touch()
+    dispatch().check_returncode()
+    states = {i["name"]: i["status"] for i in json.loads(incus("list", "--format=json"))}
+    assert states == {vm: "Stopped", "hostlab-restore-container": "Running"}, states
+    for _ in range(50):
+        if stamp.exists() and stamp.read_text() != previous:
+            break
+        time.sleep(0.1)
+    proof = json.loads(Path("/run/incus-backup/fleet-receipt.json").read_text())
+    assert stamp.read_text() != previous and proof["since"] == stamp.read_text().strip()
+    assert proof["points"].keys() == states.keys()
 
 
 def create(service, kind):
@@ -360,8 +459,12 @@ def check_restored():
 
 if __name__ == "__main__":
     action, *tail = sys.argv[1:]
-    if action == "prepare":
-        prepare()
+    if action in ("prepare", "prepare-automatic"):
+        prepare(action == "prepare-automatic")
+    elif action == "automatic":
+        automatic()
+    elif action == "stopped-proof":
+        stopped_proof()
     elif action == "check":
         check_restored()
     elif action == "upgrade":

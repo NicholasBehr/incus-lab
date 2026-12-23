@@ -275,7 +275,17 @@ fn guest_data(t: Topic, g: &Value, report: &Value) -> Value {
                             ],
                         )
                     } else {
-                        pick(r, &["current", "available", "image_sync", "action"])
+                        pick(
+                            r,
+                            &[
+                                "current",
+                                "available",
+                                "image_sync",
+                                "action",
+                                "upgrade_policy",
+                                "automatic",
+                            ],
+                        )
                     }
                 })
                 .unwrap_or(json!({"status":"unknown"}));

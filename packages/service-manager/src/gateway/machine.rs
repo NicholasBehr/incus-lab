@@ -100,7 +100,7 @@ fn revision(rev: &str) -> Result<()> {
 fn setup(rev: &str) -> Result<()> {
     revision(rev)?;
     require(
-        !transaction::pending_path().try_exists()?,
+        !transaction::busy()?,
         "Inspect deploy host pending before setup.",
     )?;
     checks::doctor(None)?;
@@ -115,11 +115,9 @@ fn setup(rev: &str) -> Result<()> {
 
 fn setup_locked(rev: &str) -> Result<()> {
     revision(rev)?;
-    require(
-        !transaction::pending_path().try_exists()?,
-        "Host transition pending",
-    )?;
+    require(!transaction::busy()?, "Host transition pending")?;
     checked(Command::new("enroll-service").args(["enroll", "github"]))?;
+    crate::release::host(&checks::host()?, Some(rev))?;
     let git = |args: &[&str]| {
         let mut cmd = Command::new("runuser");
         cmd.current_dir("/home/admin")
@@ -152,7 +150,7 @@ fn setup_locked(rev: &str) -> Result<()> {
 // Build from the reviewed commit itself. Never evaluate the mutable admin
 // checkout as root. The out-link keeps the closure alive until we pin the
 // transaction under /nix/var/nix/gcroots.
-fn build(rev: &str, host: &str, link: &Path) -> Result<PathBuf> {
+fn build(rev: &str, host: &str, link: &Path, latest: bool) -> Result<PathBuf> {
     revision(rev)?;
     name(host)?;
     let source = tempfile::tempdir()?;
@@ -171,6 +169,12 @@ fn build(rev: &str, host: &str, link: &Path) -> Result<PathBuf> {
         },
     ]))?;
     checked(&mut git(&["fetch", "--no-tags", REPO, "refs/heads/main"]))?;
+    if latest {
+        require(
+            text(run(&mut git(&["rev-parse", "FETCH_HEAD"]), b"")?)?.trim() == rev,
+            "main moved or has no verified release at its tip. Retry after CI.",
+        )?;
+    }
     checked(&mut git(&[
         "merge-base",
         "--is-ancestor",
@@ -183,7 +187,7 @@ fn build(rev: &str, host: &str, link: &Path) -> Result<PathBuf> {
         "Fetched commit did not match requested revision",
     )?;
     // Use path: for Git SHA-256 worktrees. Keep repository internals out
-    // of the store and the evaluated source, just as for the installer.
+    // of the store and the evaluated source, matching the CI export.
     let metadata = tempfile::tempdir()?;
     fs::rename(
         source.path().join(".git"),
@@ -207,9 +211,30 @@ fn build(rev: &str, host: &str, link: &Path) -> Result<PathBuf> {
     )?;
     Ok(fs::canonicalize(link)?)
 }
+
+fn release(host: &str, selector: Option<&str>, link: &Path) -> Result<(PathBuf, String)> {
+    if let Some(rev) = selector {
+        revision(rev)?;
+    }
+    let (rev, expected) = crate::release::host(host, selector)?;
+    revision(&rev)?;
+    require(
+        selector.is_none_or(|v| v == rev),
+        "Release revision mismatch",
+    )?;
+    println!("Verified host release {host}  {rev}  {expected}");
+    let target = PathBuf::from(expected);
+    if target != current()? {
+        require(
+            build(&rev, host, link, selector.is_none())? == target,
+            "The local Nix system differs from the attested host release.",
+        )?;
+    }
+    Ok((target, rev))
+}
 fn prepare(action: &str, selector: &str, plan: bool) -> Result<()> {
     require(
-        !transaction::pending_path().try_exists()?,
+        !transaction::busy()?,
         "Inspect deploy host pending before another change.",
     )?;
     let from = current()?;
@@ -217,10 +242,11 @@ fn prepare(action: &str, selector: &str, plan: bool) -> Result<()> {
     checks::doctor(None)?;
     let build_dir = tempfile::tempdir()?;
     let (target, rev) = if action == "upgrade" {
-        (
-            build(selector, &host, &build_dir.path().join("result"))?,
-            selector.to_owned(),
-        )
+        release(
+            &host,
+            (!selector.is_empty()).then_some(selector),
+            &build_dir.path().join("result"),
+        )?
     } else {
         valid("[1-9][0-9]*", selector)?;
         let target = generation_paths()?
@@ -271,6 +297,7 @@ pub(super) fn execute(args: &[&str]) -> Result<()> {
         ["doctor"] => checks::doctor(None),
         ["generations"] => generations(),
         ["setup", rev] => setup(rev),
+        ["upgrade"] | ["upgrade", "--plan"] => prepare("upgrade", "", args.len() == 2),
         [op @ ("upgrade" | "rollback"), selector]
         | [op @ ("upgrade" | "rollback"), selector, "--plan"] => {
             prepare(op, selector, args.len() == 3)

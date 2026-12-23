@@ -1,6 +1,10 @@
 # Data only: deploy-guest reads this file from the image's exact Git revision.
 {
   schema = 2;
+  upgrade = {
+    mode = "automatic";
+    allow = "minor";
+  };
   backup = {
     mode = "scheduled";
     windows = [

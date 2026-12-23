@@ -166,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn kafka_fits_cloud_then_a_concurrent_reservation_exhausts_the_pool() {
+    fn kafka_fits_budget_then_a_concurrent_reservation_exhausts_the_pool() {
         let spec: Spec = serde_json::from_value(json!({
             "schema":1, "instance_type":"container", "profile":"default", "root_size":"8GiB",
             "volumes":{"persist":{"pool":"fast","size":"32GiB"}},

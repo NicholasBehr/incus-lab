@@ -112,6 +112,45 @@ reads their prerequisites and skips versions already reached. Carry forward
 any requirements that still apply to later targets. Import missing releases
 before retrying. The planner does not infer migrations from version numbers.
 
+### Scheduled guest upgrades
+
+The installed deployment contract controls unattended changes. All instances
+on the same service release use that contract. Omit `upgrade` or set
+`upgrade.mode = "manual";` for operator approval on every change. To opt in,
+declare scheduled backups and an upgrade scope in the guest's deployment file.
+
+```nix
+upgrade = {
+  mode = "automatic";
+  allow = "minor";
+};
+```
+
+`patch` stays on the current major and minor. `minor` includes patch releases
+within the installed major. Major releases always require manual review.
+The first upgrade to a release declaring this policy also needs approval if
+the installed release lacks it. Inspect `deploy upgrade NAME --plan` before
+applying.
+
+With host scheduling and `lab.incusHost.automaticGuests` enabled, a fresh
+scheduled recovery point can authorize the first step for a running guest.
+The planner selects the highest imported version in scope and checks the
+entire route before rebuilding. Each step needs verified import evidence,
+a GitHub attestation matching its pinned revision and an unchanged service
+contract. Only the list of required intermediate releases may differ.
+Resource drift, new volumes, changed health checks, permissions, backup or
+upgrade policies all require operator review. Each successful rebuild gets
+a verified recovery point before another step can use it.
+
+`deploy status` shows the installed scope under `UPGRADE_POLICY`. In
+`AUTOMATIC`, `candidate` means the target has a matching attestation and is
+within scope. The scheduled planner still checks prerequisites and live
+state. `approval` means the available versions exceed the scope.
+`unattested` warrants inspecting the image import. `AVAILABLE` always shows
+the newest release, even when the automatic candidate is an older version.
+
+### Manual upgrade review
+
 Review the route, contract, volume and resource changes. The fleet preview
 reports blocked services alongside eligible ones. Any blocker prevents
 the entire batch from starting. Use a named plan to review one service
@@ -138,6 +177,26 @@ the installed version. Closing the terminal stops following the systemd
 job. Each console shows its own jobs. Use a unique prefix of six or more
 hex digits with `deploy follow`. Use `--log` for the current boot’s journal
 or `--json` for structured samples. Recent job summaries survive reboot.
+
+### Writes during an upgrade
+
+A verified backup proves what was on disk at capture time. The guest resumes
+during upload and can accept more writes. After the next graceful shutdown,
+the upgrader takes a separate local snapshot of every owned volume before
+rebuilding. This snapshot includes committed writes up to shutdown. A loss
+of the host can also destroy that snapshot.
+
+The rebuilt guest starts before health and post-upgrade backup checks finish.
+Tailscale Serve and background workers can resume during that interval.
+For example, Paperless can accept uploads and consume files. A failed check
+leaves the recovery material in place and requires inspection. It never
+automatically discards later writes. Preserve the current volumes and
+reconcile new data before restoring an older point.
+
+For services that cannot tolerate this gap, use manual upgrades. Quiesce
+all producers, including background ingestion, before the safety backup
+and keep them quiesced until health and the new backup are confirmed.
+Blocking Tailscale alone does not stop local writers.
 
 ## Restore, retire or recover
 

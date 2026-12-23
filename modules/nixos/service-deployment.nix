@@ -16,10 +16,6 @@ in
       default = null;
       internal = true;
     };
-    syncKinds = lib.mkOption {
-      type = lib.types.nullOr (lib.types.listOf lib.types.str);
-      default = null;
-    };
     sync = lib.mkEnableOption "periodic production image imports from GitHub Actions";
     repository = lib.mkOption { type = lib.types.strMatching "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"; };
     checkout = lib.mkOption {
@@ -64,7 +60,6 @@ in
         fetch_user = cfg.fetchUser;
       }
       // lib.optionalAttrs (cfg.capabilities != null) { inherit (cfg) capabilities; }
-      // lib.optionalAttrs (cfg.syncKinds != null) { sync_kinds = cfg.syncKinds; }
     );
   };
 }

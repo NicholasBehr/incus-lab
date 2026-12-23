@@ -87,9 +87,7 @@ fn agent_requires_both_exact_identities() {
 
 pub fn profile(path: &Path) -> Result<Value> {
     require(path.is_file(),"Profile missing. Supply the reviewed profile path or run backup-admin init on your workstation.")?;
-    validate_profile(decode(fs::read(path)?)?)
-}
-pub(super) fn validate_profile(mut cfg: Value) -> Result<Value> {
+    let mut cfg = decode(fs::read(path)?)?;
     fields(&cfg, "trust hostAddress storageKey maintenanceItem")?;
     let t = &cfg["trust"];
     validate_trust(t)?;
@@ -230,6 +228,48 @@ pub(super) fn check_relay(address: &str, host: &str) -> Result<()> {
     )
 }
 
+// The machine pin is local to host administration. A replacement machine
+// must be verified independently and must not alter signed backup evidence.
+pub(crate) fn pin_machine(cfg: &mut Value, profile: &Path, action: &str) -> Result<()> {
+    let mut file = profile.as_os_str().to_owned();
+    file.push(".machine-id");
+    let path = PathBuf::from(file);
+    let id = if path.try_exists()? {
+        require(
+            path.symlink_metadata()?.is_file(),
+            "Expected a regular machine pin file",
+        )?;
+        fs::read_to_string(&path)?.trim().to_owned()
+    } else if action == "setup" {
+        let expected = s(&cfg["trust"]["host"])?;
+        let response = tailscale_query(
+            s(&cfg["hostAddress"])?,
+            &["id -un && hostname -s && cat /etc/machine-id && cat /etc/incus-platform.json"],
+        )?;
+        let mut fields = response.splitn(4, '\n');
+        require(
+            fields.next() == Some("admin") && fields.next() == Some(expected),
+            "Unexpected admin account or logical host.",
+        )?;
+        let id = hexid(fields.next().ok_or("Missing machine ID")?, 32)?;
+        let platform = decode(fields.next().ok_or("Missing host management manifest")?)?;
+        require(
+            platform["protocol"] == 1 && platform["host"] == expected && id != "0".repeat(32),
+            "Host management protocol or platform identity mismatch",
+        )?;
+        println!("Host {expected}    Machine ID {id}");
+        approve("Does this match cat /etc/machine-id on the independent host console?")?;
+        save_new(&path, id.as_bytes())?;
+        id.to_owned()
+    } else if matches!(action, "doctor" | "generations" | "pending") {
+        return Ok(());
+    } else {
+        return Err("Missing machine pin. Run deploy host setup REV first.".into());
+    };
+    cfg["machineId"] = json!(hexid(&id, 32)?);
+    Ok(())
+}
+
 pub(super) fn pending(address: &str) -> Result<String> {
     let result = tailscale_query(address, &[RELAY, "--list"])?;
     let services = result.lines().map(name).collect::<Result<BTreeSet<_>>>()?;
@@ -249,7 +289,7 @@ pub(super) fn pending(address: &str) -> Result<String> {
     )
 }
 
-pub(super) fn public_profile(cfg: &Value) -> Result<Vec<u8>> {
+fn public_profile(cfg: &Value) -> Result<Vec<u8>> {
     let mut v = cfg.clone();
     v.as_object_mut()
         .ok_or("invalid profile")?
@@ -281,9 +321,9 @@ pub(super) fn escrow_profile(cfg: &Value) -> Result<()> {
     store_document(vault, &title, &bytes)
 }
 
-// A profile or signed snapshot is immutable. Existing unqualified lab
+// A profile is immutable. Existing unqualified lab
 // documents remain available to older workstation versions.
-pub(super) fn store_document(vault: &str, title: &str, bytes: &[u8]) -> Result<()> {
+fn store_document(vault: &str, title: &str, bytes: &[u8]) -> Result<()> {
     let find = || document_id(vault, &items(vault)?, title);
     let id = match find()? {
         Some(id) => id,
@@ -314,7 +354,7 @@ pub(super) fn store_document(vault: &str, title: &str, bytes: &[u8]) -> Result<(
     Ok(())
 }
 
-pub(super) fn get_document(vault: &str, id: &str) -> Result<Value> {
+fn get_document(vault: &str, id: &str) -> Result<Value> {
     decode(run(
         Command::new("op").args(["document", "get", id, "--vault", vault]),
         b"",
@@ -324,7 +364,7 @@ pub(super) fn get_document(vault: &str, id: &str) -> Result<Value> {
 fn save_profile(path: &Path, cfg: &Value) -> Result<()> {
     save_new(path, &public_profile(cfg)?)
 }
-pub(super) fn save_new(path: &Path, bytes: &[u8]) -> Result<()> {
+fn save_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())

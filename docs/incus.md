@@ -1,13 +1,12 @@
 # Incus workload defaults
 
-`modules/nixos/incus-host/default.nix` collects host policy shared by the lab,
-workshop and cloud. `modules/nixos/incus-host/projects.nix` generates pools,
-project restrictions and profiles from each site’s capabilities.
-`modules/nixos/networking/incus.nix` owns the shared bridge.
-The project names are `prod` and `test`; reserve `default` for administration.
-Snapshots and backup exports are explicitly allowed in both restricted projects;
-the lab has `fast` and `bulk`, cloud only has `fast`. Automation should use credentials
-restricted to its project.
+`modules/nixos/incus-host/default.nix` collects host policy.
+`modules/nixos/incus-host/projects.nix` defines pools, project restrictions
+and profiles. `modules/nixos/networking/incus.nix` owns the shared bridge.
+Use `prod` for production and `test` for disposable infrastructure. Reserve
+`default` for administration. Both restricted projects allow snapshots
+and backup exports and use `fast` and `bulk`. Restrict each automation
+credential to its project.
 
 ## Container render access
 
@@ -78,17 +77,17 @@ containers or KVM. This is required for a VM used as a NixOS image builder.
 
 | Project | Memory budget | CPU allocation budget | `fast` budget | `bulk` budget |
 | --- | --- | --- | --- | --- |
-| `prod` | 20 GiB | No project cap | 2.5 TiB | 8 TiB |
+| `prod` | 22 GiB | No project cap | 2.5 TiB | 8 TiB |
 | `test` | 6 GiB | 8 | 512 GiB | 1 TiB |
 
 Memory and CPU project limits sum configured instance limits, rather than current
 usage. Every instance must declare the corresponding limit, directly or through
 a profile. Stopped instances still consume these allocation budgets. These limits
-do not reserve physical CPUs or RAM. One T3 guest, Nextcloud, Paperless,
-Home Assistant and the planned Immich guest use the full production allocation. On the 32 GiB
-host, that leaves 12 GiB with no test guests and 6 GiB at the full test
-allocation for the host, ZFS ARC and VM overhead. Monitor memory pressure
-during indexing and backups before increasing either budget.
+do not reserve physical CPUs or RAM. The five application guests use 20 GiB.
+[Kafka](kafka.md) brings production to 22 GiB. On the 32 GiB host that
+leaves 10 GiB with no test guests and 4 GiB at the full test allocation
+for the host, ZFS ARC and VM overhead. Avoid heavy test workloads during
+indexing and backups. Check actual memory pressure before provisioning.
 
 Per-pool project budgets cover instance volumes, custom volumes and images.
 Give custom volumes explicit sizes. The [fast pool layout](../modules/nixos/storage/zfs-layout.nix)

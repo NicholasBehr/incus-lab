@@ -12,7 +12,7 @@
         ...
       }:
       {
-        networking.hostName = lib.mkForce (if variant == "west" then "fleet-west" else "backup-guests-lab");
+        networking.hostName = lib.mkForce "backup-guests-lab";
         boot.extraModprobeConfig = "options zfs zfs_arc_max=100663296";
         swapDevices = [
           {
@@ -28,6 +28,13 @@
           ];
         };
         environment.etc."fleet-generation".text = variant;
+        # Exercise dispatch without contacting a real release service. The
+        # test driver supplies a locally built generation for this receipt.
+        systemd.services."incus-host-auto@" = {
+          serviceConfig.Type = "oneshot";
+          serviceConfig.ExecStart = "${pkgs.bash}/bin/bash -c 'echo %i > /run/auto-since'";
+        };
+        systemd.services.incus-host-resume.after = [ "fleet-fixture.service" ];
         boot.kernelParams =
           lib.optional (builtins.elem variant [
             "boot"
