@@ -1,8 +1,9 @@
 # Moving production backups to per-instance Borg repositories
 
-**Supervised cutover.** Activating this host configuration stops shared
-backups. Automatic capture, monitoring, verification and pruning stay off
-until a follow-up change. Use the shared configuration at `607096a` for
+**Supervised cutover.** The production configuration enables per-instance
+capture, local health checks, remote catalog checks and monthly verification.
+Pruning stays off. For a new pilot, set `perInstance.scheduling.enable = false`
+before activation. Use the shared configuration at `607096a` for
 the final baseline and rollback. Merging the change does not switch the host.
 
 The [public trust block](../hosts/incus-lab/backup-trust.nix) pins the
