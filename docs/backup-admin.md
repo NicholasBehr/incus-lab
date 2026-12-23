@@ -57,7 +57,9 @@ test vault only. Decline it on a production profile.
 
 After confirmation the wizard saves a formatted public profile at
 `~/.config/backup-admin/profile.json` and creates a 1Password Document named
-`backup-admin-profile.json` in the selected vault. It downloads the document
+`backup-admin-profile-HOST.json` in the selected vault, with the logical
+host name replacing `HOST`. The original `backup-admin-profile.json` stays
+untouched. The wizard downloads the new document
 by ID and compares the parsed contents. It never replaces a local file or
 an existing document. Use `init PATH` for another local destination.
 
@@ -166,3 +168,59 @@ no signed-in account. The drill created, read and archived one synthetic
 item. A fresh client imported the recovered key and verified the archive
 ID and bytes. This used local Borg storage. The [live workstation rehearsal](backup-testing.md#live-workstation-rehearsal)
 also exercised SSH agent signing, Tailscale SSH and recovery against Hetzner.
+
+## Fleet profile and placement escrow
+
+For multiple hosts, save each profile beside `~/.config/backup-admin/fleet.json`.
+The existing lab `profile.json` can stay in place. Run `backup-admin init
+~/.config/backup-admin/cloud.json` to add the second profile after creating
+the parent directory. Use a distinct Tailscale address per host. Verify
+machine IDs independently from the console with `cat /etc/machine-id`.
+The following example uses fictitious IDs.
+
+```json
+{
+  "version": 1,
+  "hosts": [
+    {
+      "host": "incus-lab",
+      "aliases": ["lab"],
+      "profile": "profile.json",
+      "machineId": "11111111111111111111111111111111"
+    },
+    {
+      "host": "incus-cloud",
+      "aliases": ["cloud"],
+      "profile": "cloud.json",
+      "machineId": "22222222222222222222222222222222"
+    }
+  ],
+  "placements": {
+    "paperless": "incus-lab",
+    "kafka": "incus-cloud"
+  }
+}
+```
+
+Run `deploy hosts escrow` after reviewing the inventory and whenever a
+placement or identity changes. Each new signed 1Password Document contains
+the complete inventory and public profiles, the sequence and the previous
+digest. All fleet members must share the vault and receipt signer for this
+operation. A repeated export of identical contents verifies the existing
+chain. Keep the printed digest and the trusted signer public key somewhere
+independent of the vault and workstation. Keep the local `.fleet-head`
+checkpoint. If a write is interrupted, verify whether 1Password saved the
+document before reconciling the checkpoint. Never overwrite a conflicting
+document or silently accept a shorter chain.
+
+On a clean workstation, authenticate to 1Password and run
+
+```sh
+deploy hosts import "$VAULT_ID" "$TRUSTED_SIGNER_PUB" "$INDEPENDENT_DIGEST"
+```
+
+This verifies the signatures, sequence, vault, filenames, profile bindings
+and latest digest before asking to write files. It refuses conflicting files.
+Check each machine identity independently before managing a replacement host.
+Service credentials and signed maintenance evidence have separate recovery
+procedures. Fleet import only restores the public configuration.

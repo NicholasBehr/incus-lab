@@ -319,6 +319,20 @@ fn build_plan(
             )?;
         }
     }
+    // A restore keeps the fenced instance and its volumes. Charge the whole
+    // incoming set against live project limits, including archived overrides.
+    let mut incoming = spec.clone();
+    incoming.cpu = effective
+        .get("limits.cpu")
+        .and_then(Value::as_str)
+        .ok_or("missing archived CPU limit")?
+        .to_owned();
+    incoming.memory = effective
+        .get("limits.memory")
+        .and_then(Value::as_str)
+        .ok_or("missing archived memory limit")?
+        .to_owned();
+    incoming.volumes.clear();
     let mut volumes = BTreeMap::new();
     let mut pools = BTreeMap::new();
     for volume in &manifest.volumes {
@@ -366,6 +380,19 @@ fn build_plan(
             .get("size")
             .ok_or("backup volume lacks explicit quota")?;
         require(bytes(size)? > 0, "invalid backup quota")?;
+        require(
+            incoming
+                .volumes
+                .insert(
+                    role.into(),
+                    Volume {
+                        pool: volume.pool.clone(),
+                        size: size.clone(),
+                    },
+                )
+                .is_none(),
+            "duplicate archived volume role",
+        )?;
         if spec.instance_type == "container" {
             require(
                 archived_properties.get("volatile.idmap.last").is_some(),
@@ -382,6 +409,11 @@ fn build_plan(
         manifest.volumes.len() == spec.volumes().len(),
         "backup volume set differs from pinned deployment",
     )?;
+    storage::validate_layout(&incoming.volumes)?;
+    if let Some(capabilities) = &config.capabilities {
+        capabilities.check(&incoming)?;
+    }
+    storage::check_create("prod", &incoming)?;
     // VM mmap is an operator declaration: fail closed if the host wrapper has no exact opt-in.
     if spec.instance_type == "virtual-machine" {
         validate_virtiofs_opt_in(

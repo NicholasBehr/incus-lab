@@ -1,6 +1,5 @@
 # Public trust anchors from backup-admin init. No administrator credentials.
 {
-  host = "incus-lab";
   storage = "u760260@u760260.your-storagebox.de";
   vault = "7gdmrmicvznekooqkcszjigwk4";
   signer = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIE6Lravr3ATtswpk7e7J7yPumn6dkWawSukMmun70AF";

@@ -11,6 +11,17 @@ pub use audit::stamp;
 use audit::*;
 pub use authorization::{check_entry, revoked, update, verify_entry};
 pub use evidence::copy;
+pub(crate) use evidence::recovery_evidence;
+
+// The machine pin belongs to the fleet routing layer. It must not change
+// maintenance evidence when using --profile or replacing a lost host.
+fn profile_digest(cfg: &Value) -> String {
+    let mut profile = cfg.clone();
+    if let Some(object) = profile.as_object_mut() {
+        object.remove("machineId");
+    }
+    digest(encode(&profile))
+}
 pub use fixture::{drill, rehearse};
 
 const DAY: i64 = 86400;
@@ -185,7 +196,7 @@ impl<'a> Service<'a> {
             service: self.sid.into(),
             repository: self.repo.into(),
             item: self.item.into(),
-            profile: digest(encode(self.op.cfg)),
+            profile: profile_digest(self.op.cfg),
             trust: digest(encode(trust)),
             writer: digest(encode(&req["writer"])),
             transaction: before,

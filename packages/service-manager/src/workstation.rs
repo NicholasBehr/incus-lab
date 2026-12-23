@@ -9,13 +9,15 @@ use std::{
     time::Instant,
 };
 mod enrollment;
+mod fleet;
 mod onboarding;
 mod recovery;
 mod storage;
 mod vault;
 pub use enrollment::session;
+pub use fleet::{check_machine, fleet_command, fleet_profiles, reviewed_snapshot};
 pub use onboarding::{profile, select_keys, terminal};
-pub use recovery::{inspect_point, point_time, recover};
+pub use recovery::{inspect_point, migration_snapshot, point_time, recover, recovery_plan};
 pub(crate) use storage::storage_command;
 pub use storage::{check_access, storage_config, transaction};
 use storage::{transport, writer_instructions};
@@ -202,7 +204,8 @@ pub fn main(args: &[String]) -> Result<()> {
                 s(&cfg["trust"]["storage"])?
             );
             approve(&format!(
-                "Save or verify backup-admin-profile.json in 1Password vault {}?",
+                "Save or verify {} in 1Password vault {}?",
+                onboarding::document_title(&cfg)?,
                 s(&cfg["trust"]["vault"])?
             ))?;
             return onboarding::escrow_profile(&cfg);

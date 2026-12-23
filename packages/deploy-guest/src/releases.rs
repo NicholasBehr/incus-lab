@@ -125,7 +125,21 @@ pub(super) fn import(config: &Config, project: &str, run: &str, kind: Option<&st
     // If the supervisor dies during an Incus write, keep the exclusion until
     // that child exits. Fetch helpers never inherit the lock.
     guard.inherit_lock()?;
-    publish(config, project, prepared)
+    let current = backup_guests::lifecycle::config()?;
+    require(
+        current.repository == config.repository
+            && current.checkout == config.checkout
+            && current.fetch_user == config.fetch_user
+            && current.sync_kinds == config.sync_kinds,
+        "host release policy changed during import; retry",
+    )?;
+    release_contract(
+        &current,
+        &prepared.kind,
+        &prepared.revision,
+        &prepared.version,
+    )?;
+    publish(&current, project, prepared)
 }
 
 fn update_alias(project: &str, alias: &str, target: &str) -> Command {
@@ -174,6 +188,17 @@ fn publish(config: &Config, project: &str, prepared: PreparedImport) -> Result<(
         )?;
     }
     if !images.iter().any(|i| i["fingerprint"] == fingerprint) {
+        let size = directory
+            .join(&metadata)
+            .metadata()?
+            .len()
+            .checked_add(directory.join("rootfs.tar.xz").metadata()?.len())
+            .ok_or("image size overflow")?;
+        let free = download::available(Path::new("/var/lib/incus/images"))?;
+        require(
+            free.saturating_sub(2 << 30) >= size,
+            "insufficient Incus image space, preserve 2 GiB headroom",
+        )?;
         execute(
             incus(project)
                 .args(["image", "import"])
@@ -257,6 +282,13 @@ pub(super) fn sync(config: &Config) -> Result<()> {
             else {
                 continue;
             };
+            if config
+                .sync_kinds
+                .as_ref()
+                .is_some_and(|kinds| !kinds.contains(kind))
+            {
+                continue;
+            }
             let id = artifact["id"]
                 .as_u64()
                 .ok_or("invalid artifact ID")?

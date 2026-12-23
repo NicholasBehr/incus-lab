@@ -13,6 +13,11 @@
         }
       );
     };
+    allowGuestLanTransport = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Allow guests to reach LAN Tailscale peers on UDP 41641.";
+    };
     guestIPv4TCPExceptions = lib.mkOption {
       default = [ ];
       description = "Exact outbound IPv4/TCP exceptions from dedicated managed guest bridges.";

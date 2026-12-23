@@ -207,14 +207,18 @@ fn inspect(
         info["catalog"] = json!("failed");
         let client = b.available_client(cfg)?;
         let (repo, inventory) = client.repository_inventory(false)?;
+        let image = format!("incus-image--sha256-{}", id.image);
         if repo != id.repository_id
             || !baseline
                 .as_ref()
                 .is_some_and(|(_, hash)| inventory.get(&archive) == Some(hash))
-            || !inventory.contains_key(&format!("incus-image--sha256-{}", id.image))
+            || !inventory.contains_key(&image)
         {
             return Err("missing or changed recovery pair".into());
         }
+        info["repository_id"] = json!(repo);
+        info["archive_id"] = json!(inventory[&archive]);
+        info["image_archive_id"] = json!(inventory[&image]);
         info["catalog"] = json!("matched");
     }
     if overdue_cutoff.is_some_and(|t| last < t) {
@@ -278,6 +282,46 @@ fn dispatch(row: &Value, timers: &[Value], now: u64) -> Option<u64> {
         .min()
 }
 
+// The detached host activator holds the ordinary lifecycle lock throughout
+// its trial. Only its direct health child may inspect freshness through that
+// exact marker. Other readers still see the block. This never unlocks writes.
+fn own_host_check(marker: &Value) -> bool {
+    let Ok(id) = std::env::var("INCUS_HOST_HEALTH_OWNER") else {
+        return false;
+    };
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let Some(action @ ("apply" | "confirm" | "reboot" | "expire")) = marker["command"][2].as_str()
+    else {
+        return false;
+    };
+    if marker["command"] != json!(["/run/current-system/sw/bin/backup", "_machine", action, id]) {
+        return false;
+    }
+    let parent = |path: &str| {
+        fs::read_to_string(path)
+            .ok()?
+            .lines()
+            .find_map(|line| line.strip_prefix("PPid:")?.trim().parse::<u32>().ok())
+    };
+    let Some(pid) = parent("/proc/self/status") else {
+        return false;
+    };
+    let Some(owner) = parent(&format!("/proc/{pid}/status")) else {
+        return false;
+    };
+    marker["id"]
+        .as_str()
+        .is_some_and(|s| s.ends_with(&format!("-{owner}")))
+        && fs::read_link(format!("/proc/{owner}/exe")).is_ok_and(|exe| {
+            exe.starts_with("/nix/store")
+                && exe
+                    .file_name()
+                    .is_some_and(|name| name == ".backup-guests-wrapped" || name == "backup-guests")
+        })
+}
+
 fn status_attempt(
     cfg: &Settings,
     only: Option<&str>,
@@ -293,7 +337,9 @@ fn status_attempt(
         return Ok(None);
     }
     let (records, journals, marker) = &initial;
-    let blocked = marker.is_some();
+    let blocked = marker
+        .as_ref()
+        .is_some_and(|m| mode != "health" || !own_host_check(m));
     let now = UNIX_EPOCH.elapsed().map_err(|e| e.to_string())?.as_secs();
     let names: BTreeSet<_> = records
         .iter()

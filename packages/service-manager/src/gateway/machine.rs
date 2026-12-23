@@ -1,0 +1,285 @@
+//! Host changes are pinned by store path, serialized by backup-guests, and
+//! activated by a transient system service independent of the SSH session.
+mod checks;
+mod transaction;
+
+use crate::{cli::BIN, protocol::*};
+use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
+
+const CURRENT: &str = "/run/current-system";
+const PROFILE: &str = "/nix/var/nix/profiles/system";
+const ROOT: &str = "/var/lib/incus-backup/host";
+const REPO: &str = "https://github.com/NicholasBehr/incus-lab.git";
+const CHECKOUT: &str = "/home/admin/incus-lab";
+const RUNNER: &str = "/run/current-system/sw/bin/backup-guests";
+
+fn value(path: impl AsRef<Path>) -> Result<Value> {
+    decode(fs::read(path)?)
+}
+fn read(program: &str, args: &[&str]) -> Result<String> {
+    Ok(text(run(Command::new(program).args(args), b"")?)?
+        .trim()
+        .to_owned())
+}
+fn checked(cmd: &mut Command) -> Result<()> {
+    require(
+        cmd.status()?.success(),
+        &format!(
+            "{} failed. Inspect the output above.",
+            cmd.get_program().to_string_lossy()
+        ),
+    )
+}
+fn current() -> Result<PathBuf> {
+    Ok(fs::canonicalize(CURRENT)?)
+}
+fn machine() -> Result<String> {
+    let id = fs::read_to_string("/etc/machine-id")?;
+    Ok(hexid(id.trim(), 32)?.to_owned())
+}
+
+fn generation_paths() -> Result<BTreeMap<u64, PathBuf>> {
+    let mut paths = BTreeMap::new();
+    for entry in fs::read_dir("/nix/var/nix/profiles")? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("system-"))
+            .and_then(|s| s.strip_suffix("-link"))
+        else {
+            continue;
+        };
+        if matches("[1-9][0-9]*", id) {
+            paths.insert(id.parse()?, fs::canonicalize(entry.path())?);
+        }
+    }
+    Ok(paths)
+}
+fn generations() -> Result<()> {
+    let active = current()?;
+    let selected = fs::read_link(PROFILE)?;
+    let selected = selected.file_name().ok_or("Missing boot profile")?;
+    let mut shown = false;
+    println!("GENERATION    RUNNING  BOOT  REVISION  SYSTEM");
+    for (id, path) in generation_paths()?.iter().rev() {
+        let revision = revision_for(path);
+        let running = !shown && *path == active;
+        shown |= running;
+        let boot = selected == std::ffi::OsStr::new(&format!("system-{id}-link"));
+        println!(
+            "{id:<14}{:<9}{:<6}{revision}  {}",
+            if running { "yes" } else { "-" },
+            if boot { "yes" } else { "-" },
+            path.display()
+        );
+    }
+    Ok(())
+}
+fn revision_for(system: &Path) -> String {
+    value(Path::new(ROOT).join("revisions.json"))
+        .ok()
+        .and_then(|v| {
+            v[system.to_string_lossy().as_ref()]
+                .as_str()
+                .map(String::from)
+        })
+        .or_else(|| {
+            value(system.join("etc/incus-platform.json"))
+                .ok()
+                .and_then(|v| v["revision"].as_str().map(String::from))
+        })
+        .unwrap_or_else(|| "unknown".into())
+}
+fn revision(rev: &str) -> Result<()> {
+    require(
+        matches("[a-f0-9]{40}|[a-f0-9]{64}", rev),
+        "Supply a full independently reviewed Git revision.",
+    )
+}
+fn setup(rev: &str) -> Result<()> {
+    revision(rev)?;
+    require(
+        !transaction::pending_path().try_exists()?,
+        "Inspect deploy host pending before setup.",
+    )?;
+    checks::doctor(None)?;
+    approve("Configure the persistent admin checkout and enroll GitHub on this host?")?;
+    checked(Command::new(RUNNER).args(["with-lock", "--", BIN, "_machine", "setup", rev]))?;
+    checks::doctor(None)?;
+    println!(
+        "Checkout ready at {rev}. Backup timers remain under the reviewed host configuration."
+    );
+    Ok(())
+}
+
+fn setup_locked(rev: &str) -> Result<()> {
+    revision(rev)?;
+    require(
+        !transaction::pending_path().try_exists()?,
+        "Host transition pending",
+    )?;
+    checked(Command::new("enroll-service").args(["enroll", "github"]))?;
+    let git = |args: &[&str]| {
+        let mut cmd = Command::new("runuser");
+        cmd.current_dir("/home/admin")
+            .args(["-u", "admin", "--", "git"])
+            .args(args);
+        cmd
+    };
+    if !Path::new(CHECKOUT).try_exists()? {
+        checked(git(&["clone", REPO, CHECKOUT]).env(
+            "GIT_DEFAULT_HASH",
+            if rev.len() == 64 { "sha256" } else { "sha1" },
+        ))?;
+    }
+    let get = |args: &[&str]| text(run(&mut git(&[&["-C", CHECKOUT][..], args].concat()), &[])?);
+    require(
+        get(&["remote", "get-url", "origin"])?.trim() == REPO
+            && get(&["status", "--porcelain"])?.trim().is_empty(),
+        "The admin checkout must be clean and use the canonical origin.",
+    )?;
+    checked(&mut git(&["-C", CHECKOUT, "fetch", "origin", "main"]))?;
+    get(&["merge-base", "--is-ancestor", rev, "FETCH_HEAD"])?;
+    checked(&mut git(&["-C", CHECKOUT, "checkout", "--detach", rev]))?;
+    require(
+        get(&["rev-parse", "HEAD"])?.trim() == rev,
+        "Unexpected checkout revision",
+    )?;
+    checked(Command::new("enroll-service").arg("status"))
+}
+
+// Build from the reviewed commit itself. Never evaluate the mutable admin
+// checkout as root. The out-link keeps the closure alive until we pin the
+// transaction under /nix/var/nix/gcroots.
+fn build(rev: &str, host: &str, link: &Path) -> Result<PathBuf> {
+    revision(rev)?;
+    name(host)?;
+    let source = tempfile::tempdir()?;
+    let git = |args: &[&str]| {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(source.path()).args(args);
+        cmd
+    };
+    checked(&mut git(&[
+        "init",
+        "--quiet",
+        if rev.len() == 64 {
+            "--object-format=sha256"
+        } else {
+            "--object-format=sha1"
+        },
+    ]))?;
+    checked(&mut git(&["fetch", "--no-tags", REPO, "refs/heads/main"]))?;
+    checked(&mut git(&[
+        "merge-base",
+        "--is-ancestor",
+        rev,
+        "FETCH_HEAD",
+    ]))?;
+    checked(&mut git(&["checkout", "--detach", rev]))?;
+    require(
+        text(run(&mut git(&["rev-parse", "HEAD"]), b"")?)?.trim() == rev,
+        "Fetched commit did not match requested revision",
+    )?;
+    // Use path: for Git SHA-256 worktrees. Keep repository internals out
+    // of the store and the evaluated source, just as for the installer.
+    let metadata = tempfile::tempdir()?;
+    fs::rename(
+        source.path().join(".git"),
+        metadata.path().join("repository"),
+    )?;
+    checked(
+        Command::new("nix")
+            .current_dir(source.path())
+            .args([
+                "build",
+                "--no-update-lock-file",
+                "--no-write-lock-file",
+                "--max-jobs",
+                "1",
+                "--cores",
+                "1",
+                &format!("path:.#nixosConfigurations.{host}.config.system.build.toplevel"),
+                "--out-link",
+            ])
+            .arg(link),
+    )?;
+    Ok(fs::canonicalize(link)?)
+}
+fn prepare(action: &str, selector: &str, plan: bool) -> Result<()> {
+    require(
+        !transaction::pending_path().try_exists()?,
+        "Inspect deploy host pending before another change.",
+    )?;
+    let from = current()?;
+    let host = checks::host()?;
+    checks::doctor(None)?;
+    let build_dir = tempfile::tempdir()?;
+    let (target, rev) = if action == "upgrade" {
+        (
+            build(selector, &host, &build_dir.path().join("result"))?,
+            selector.to_owned(),
+        )
+    } else {
+        valid("[1-9][0-9]*", selector)?;
+        let target = generation_paths()?
+            .remove(&selector.parse()?)
+            .ok_or("Unknown local host generation")?;
+        let rev = revision_for(&target);
+        (target, rev)
+    };
+    println!(
+        "Host {host}   {action}\nRunning {}  {}\nTarget  {rev}  {}",
+        revision_for(&from),
+        from.display(),
+        target.display()
+    );
+    if from == target {
+        println!("Already running this system.");
+        return Ok(());
+    }
+    let boot = checks::compatible(&from, &target)?;
+    let guests = checks::guests()?;
+    println!(
+        "Affected production services  {}",
+        guests
+            .as_object()
+            .ok_or("Missing guest inventory")?
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if boot {
+        println!("Boot changes. Stage the generation and reboot separately with console access. All services will stop.");
+    } else {
+        println!("Temporary activation. Units may restart and interrupt access. Reconnect and confirm within five minutes or the previous system will be restored.");
+    }
+    println!(
+        "Recovery  select the previous generation at the console. Persistent data stays in place."
+    );
+    checked(Command::new(target.join("bin/switch-to-configuration")).arg("dry-activate"))?;
+    if plan {
+        return Ok(());
+    }
+    approve("Reviewed this exact target and its migrations, with independent console recovery available?")?;
+    transaction::start(from, target, rev, boot, guests)
+}
+pub(super) fn execute(args: &[&str]) -> Result<()> {
+    match args {
+        ["doctor"] => checks::doctor(None),
+        ["generations"] => generations(),
+        ["setup", rev] => setup(rev),
+        [op @ ("upgrade" | "rollback"), selector]
+        | [op @ ("upgrade" | "rollback"), selector, "--plan"] => {
+            prepare(op, selector, args.len() == 3)
+        }
+        ["pending"] => transaction::pending(),
+        [op @ ("reboot" | "confirm" | "expire"), id] => transaction::signal(op, hexid(id, 32)?),
+        _ => Err("Unknown host operation".into()),
+    }
+}
+pub(super) fn internal(args: &[&str]) -> Result<()> {
+    transaction::worker(args)
+}

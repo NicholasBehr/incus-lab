@@ -1,5 +1,7 @@
 //! Interactive PTY and separate authenticated relay. Only forward input while
 //! the remote terminal owns the screen. Never forward an agent or vault session.
+mod bootstrap;
+mod fleet;
 use crate::{
     cli::{validate, Terminal, BIN, DEPLOY, HELP},
     maintenance,
@@ -16,6 +18,9 @@ use std::{
 use zeroize::Zeroizing;
 
 fn ssh_command(cfg: &Value, args: &[&str]) -> Result<Command> {
+    transport(cfg, args, streaming(args), false)
+}
+fn transport(cfg: &Value, args: &[&str], batch: bool, query: bool) -> Result<Command> {
     validate(args)?;
     let mut cmd = Command::new("tailscale");
     cmd.env_clear().envs(
@@ -26,19 +31,26 @@ fn ssh_command(cfg: &Value, args: &[&str]) -> Result<Command> {
     cmd.args([
         "ssh",
         &format!("admin@{}", s(&cfg["hostAddress"])?),
-        if streaming(args) { "-T" } else { "-tt" },
+        if batch { "-T" } else { "-tt" },
         "-a",
         "-oClearAllForwardings=yes",
         "-oControlPath=none",
         "-oEscapeChar=none",
         "/run/wrappers/bin/sudo",
     ]);
-    if streaming(args) {
+    if batch {
         cmd.arg("-n");
+    }
+    let mut destination = name(s(&cfg["trust"]["host"])?)?.to_owned();
+    if let Some(id) = cfg.get("machineId") {
+        destination.push(':');
+        destination.push_str(hexid(s(id)?, 32)?);
     }
     cmd.args([
         BIN,
-        if !std::io::IsTerminal::is_terminal(&io::stdout())
+        if query {
+            "_query"
+        } else if !std::io::IsTerminal::is_terminal(&io::stdout())
             || std::env::var("TERM").as_deref() == Ok("dumb")
         {
             "_plain"
@@ -47,7 +59,7 @@ fn ssh_command(cfg: &Value, args: &[&str]) -> Result<Command> {
         } else {
             "_remote"
         },
-        name(s(&cfg["trust"]["host"])?)?,
+        &destination,
     ])
     .args(args);
     Ok(cmd)
@@ -526,15 +538,17 @@ pub fn main(argv: &[String]) -> Result<()> {
     let a: Vec<_> = argv.iter().map(String::as_str).collect();
     let deploying = a.first() == Some(&"--deployment");
     let args = &a[usize::from(deploying)..];
+    if let (true, ["host", "bootstrap", rest @ ..]) = (deploying, args) {
+        return bootstrap::bootstrap(rest);
+    }
     let help = if deploying { DEPLOY } else { HELP };
-    let (path, args) = match args {
-        ["--profile", path, rest @ ..] => (std::path::absolute(path)?, rest),
-        _ => (home()?.join(".config/backup-admin/profile.json"), args),
-    };
     if args.is_empty() || args == ["--help"] {
         print!("{help}");
         return Ok(());
     }
+    fleet::route(deploying, args, &home()?.join(".config/backup-admin"))
+}
+fn selected(deploying: bool, args: &[&str], path: &Path, pinned: Option<Value>) -> Result<()> {
     if !deploying {
         let p = path.to_str().ok_or("Invalid profile path")?;
         let call = match args {
@@ -552,7 +566,10 @@ pub fn main(argv: &[String]) -> Result<()> {
         path.is_file(),
         "Missing profile. Run backup init or restore the profile from 1Password.",
     )?;
-    let cfg = api::profile(&path)?;
+    let cfg = match pinned {
+        Some(cfg) => cfg,
+        None => api::profile(path)?,
+    };
     if deploying {
         return deploy(&cfg, args);
     }

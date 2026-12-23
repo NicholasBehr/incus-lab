@@ -191,13 +191,13 @@ def faults(sid):
     file, data = records()[sid]
     assert not registry.exists() and not json.loads(incus("list","--format=json"))
     assert sum(d["service"]==data["service"] for _,d in records().values()) == 2
-    reject(["recover-host","--plan","profile",data["service"]], b"invalid enrollment field")
+    reject(["recover-host","--plan","profile",data["service"]], b"invalid identifier")
     point, image = candidate(data)
     command = ["recover-host","profile",sid,point]
     original = file.read_bytes()
     try:
         for change, message in ((dict(repository="a"*64),b"mismatched escrow"),
-                                (dict(password="b"*64),b"borg list operation failed")):
+                                (dict(password="b"*64),b"Borg list operation failed")):
             item = json.loads(original)
             item["fields"][0]["value"] = json.dumps(dict(data, **change))
             file.write_text(json.dumps(item))

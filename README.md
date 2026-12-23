@@ -6,8 +6,11 @@ Agents use credentials restricted to `test`.
 
 ## Operator guides
 
+See the [cloud installation guide](docs/incus-cloud.md), [Kafka pilot](docs/kafka-pilot.md) and [implementation plan](docs/incus-cloud-plan.md).
+
 | Task | Guide |
 | --- | --- |
+| Select a host, sign placement history or update a host | [Fleet commands](docs/fleet.md), [guarded host lifecycle](docs/host-lifecycle.md) |
 | Install or reinstall the physical host | [Installation, including Secure Boot and the KVM-to-SSH handoff](docs/installation.md) |
 | Update or recover the host, or check HDD standby | [Bare-metal host operations](docs/host-operations.md) |
 | Manage access and storage | [Tailscale and Incus client access](docs/tailscale.md), [network boundaries](docs/networking.md), [Incus projects and pools](docs/incus.md), [Nix store maintenance](docs/nix-maintenance.md) |
@@ -125,7 +128,7 @@ the shared persistence and credential modules. Guest definitions live under
 and `packages/` contains the Rust backup, enrollment and deployment tools.
 
 The flake exposes `incus-lab` for bare metal and `incus-lab-vm` for workshop
-use. Both share [host policy](hosts/incus-lab/core.nix). The
+use. Both share [host policy](modules/nixos/incus-host/default.nix). The
 [VM configuration](hosts/incus-lab/vm.nix) overrides virtual hardware and
 disables off-host backups.
 
