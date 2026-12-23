@@ -18,12 +18,14 @@ On a trusted workstation
   evidence export|import ID DIRECTORY|--vault    profile escrow
 
 Status summarizes local state. Health checks protection deadlines. Doctor also
-checks remote recovery pairs. Restore pairs the exact root and data,
+checks remote pair metadata. Capture baselines support incremental checks. Restore pairs the exact root and data,
 using local ZFS when available. Use deploy for upgrades.
 
 Use --profile FILE before the command to select a different workstation profile.
 Run and verify continue on the host after disconnect. Follow accepts a unique prefix (6+ digits). Use --log for details.
 Run can reuse recently verified chunks. Use run --full to read back the entire
-new capture, or verify to check all retained repository data.
+new capture, or verify to check all retained repository data. Verify --compare
+checks the latest local snapshots against authenticated archive metadata.
+Neither replaces a restore drill. Record completed drills with backup audit.
 Enroll includes the first backup. Running guests briefly stop for capture.
 Interrupted maintenance requires inspection before releasing the lifecycle lock.

@@ -79,6 +79,12 @@ impl Job<'_> {
         .to_owned())
     }
     fn log(&self) -> Result<()> {
+        let cmd = fs::read_to_string(self.path().join("command"))?;
+        let tool = if cmd.starts_with("fleet ") {
+            "deploy"
+        } else {
+            "backup"
+        };
         let cursor = self.path().join(format!("cursor-{}", random(8)?));
         let result = (|| loop {
             let status = self.state()?;
@@ -101,7 +107,7 @@ impl Job<'_> {
                 "completed" => return Ok(()),
                 "failed" | "interrupted" => {
                     return Err(format!(
-                        "Job {} {status}. Inspect backup status before retrying.",
+                        "Job {} {status}. Inspect {tool} status before retrying.",
                         self.0
                     )
                     .into())
@@ -313,7 +319,12 @@ pub fn main(argv: &[String]) -> Result<()> {
             c.env("BACKUP_CONSOLE", "1");
         }
     } else {
-        c.args(runner_args(args));
+        if let ["onboard", service, "--initial"] = args {
+            c.env("BACKUP_INITIAL_AUDIT", "1")
+                .args(["onboard", service]);
+        } else {
+            c.args(runner_args(args));
+        }
     }
     Err(c.exec().into())
 }

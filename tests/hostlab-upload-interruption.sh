@@ -16,13 +16,13 @@ incus exec hostlab-app --project prod -- sh -ec 'test ! -e /persist-data/upload-
 systemctl start --no-block backup-guests.service
 for _ in {1..600}; do
   invocation=$(systemctl show backup-guests.service -p InvocationID --value)
-  if [[ -n $invocation ]] && journalctl "_SYSTEMD_INVOCATION_ID=$invocation" -o cat --no-pager | grep -Fx 'backup-guests: uploading persistence archive'; then
+  if [[ -n $invocation ]] && journalctl "_SYSTEMD_INVOCATION_ID=$invocation" -o cat --no-pager | grep -Fx 'backup: uploading persistence archive'; then
     break
   fi
   sleep 0.1
 done
 [[ -n $invocation ]]
-journalctl "_SYSTEMD_INVOCATION_ID=$invocation" -o cat --no-pager | grep -Fx 'backup-guests: uploading persistence archive'
+journalctl "_SYSTEMD_INVOCATION_ID=$invocation" -o cat --no-pager | grep -Fx 'backup: uploading persistence archive'
 # Wait for the next guest to resume before killing the whole service cgroup.
 for _ in {1..100}; do
   if journalctl "_SYSTEMD_INVOCATION_ID=$invocation" -o cat --no-pager | grep -F 'capturing and resuming prod/hostlab-db completed'; then

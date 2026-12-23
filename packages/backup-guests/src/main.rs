@@ -1213,10 +1213,11 @@ fn show_retention(
     dedicated: bool,
 ) -> Result<(), String> {
     if dedicated {
-        println!(
-            "Proposed removal IDs  {}",
-            serde_json::to_string(&preview.removals()).map_err(|e| e.to_string())?
-        );
+        let removals = preview.removals();
+        println!("Proposed archive removals   {}", removals.len());
+        for id in removals {
+            println!("  Remove archive  {id}");
+        }
     }
     for report in &preview.reports {
         println!("{report}");
@@ -1681,7 +1682,7 @@ fn history(scope: &cli::Scope) -> Result<(), String> {
             if scope.verify {
                 "Successful rows have data verified."
             } else {
-                "Metadata checked, data not verified. Use --details for IDs."
+                "Metadata checked, data not verified by this listing. Use history --verify to read back the selected data and images."
             }
         );
     }
@@ -2001,7 +2002,7 @@ fn main() {
             false,
             "deployment-status",
         ) {
-            eprintln!("backup-guests: {e}");
+            eprintln!("backup: {e}");
             std::process::exit(4)
         }
         return;
@@ -2020,7 +2021,7 @@ fn main() {
             registry::onboard(&args[2], preview)
         };
         if let Err(e) = result {
-            eprintln!("backup-guests: {e}");
+            eprintln!("backup: {e}");
             std::process::exit(1)
         }
         return;
@@ -2034,7 +2035,7 @@ fn main() {
             _ => Err("usage: backup-guests rotate-writer NAME [--plan]".into()),
         };
         if let Err(error) = result {
-            eprintln!("backup-guests: {error}");
+            eprintln!("backup: {error}");
             std::process::exit(1)
         }
         return;
@@ -2112,7 +2113,7 @@ fn main() {
             })
         });
         if let Err(error) = result {
-            eprintln!("backup-guests: {error}");
+            eprintln!("backup: {error}");
             std::process::exit(1)
         }
         return;
@@ -2123,7 +2124,7 @@ fn main() {
             .is_some_and(|s| matches!(s.as_str(), "baseline" | "check"))
     {
         if let Err(e) = registry::migration(&args[2..]) {
-            eprintln!("backup-guests: {e}");
+            eprintln!("backup: {e}");
             std::process::exit(1)
         }
         return;
@@ -2145,7 +2146,7 @@ fn main() {
             .and_then(|a| cli::scope("status", a))
             .and_then(|s| registry::status(s.name.as_deref(), s.json, s.details, mode));
         if let Err(e) = result {
-            eprintln!("backup-guests: {e}");
+            eprintln!("backup: {e}");
             std::process::exit(1)
         }
         return;
@@ -2169,7 +2170,7 @@ fn main() {
         Some("restore" | "--restore-worker" | "--local-restore-worker")
     ) {
         if let Err(error) = registry::restore(&args[1..]) {
-            eprintln!("backup-guests: {error}");
+            eprintln!("backup: {error}");
             std::process::exit(1);
         }
         return;
@@ -2181,21 +2182,21 @@ fn main() {
             Err("usage: backup-guests remove NAME [--yes-data-loss]".into())
         };
         if let Err(error) = result {
-            eprintln!("backup-guests: {error}");
+            eprintln!("backup: {error}");
             std::process::exit(1);
         }
         return;
     }
     if args.len() == 3 && args[1] == "recovery-export" {
         if let Err(e) = load_environment().and_then(|()| registry::export(&args[2])) {
-            eprintln!("backup-guests: {e}");
+            eprintln!("backup: {e}");
             std::process::exit(1)
         }
         return;
     }
     if args.len() == 2 && args[1] == "recovery-export" {
         if let Err(error) = credential_recovery::export() {
-            eprintln!("backup-guests: {error}");
+            eprintln!("backup: {error}");
             std::process::exit(1);
         }
         return;
@@ -2210,7 +2211,7 @@ fn main() {
             _ => maintenance(&scope),
         });
         if let Err(error) = result {
-            eprintln!("backup-guests: {error}");
+            eprintln!("backup: {error}");
             std::process::exit(1);
         }
         return;
@@ -2387,7 +2388,7 @@ fn main() {
         match result {
             Ok(code) => std::process::exit(code),
             Err(error) => {
-                eprintln!("backup-guests: {error}");
+                eprintln!("backup: {error}");
                 std::process::exit(1);
             }
         }
@@ -2396,7 +2397,7 @@ fn main() {
         let result = JournalStore::open(Path::new("/var/lib/incus-backup/journals"))
             .and_then(|store| store.resolve_lifecycle(&args[2]));
         if let Err(error) = result {
-            eprintln!("backup-guests: {error}");
+            eprintln!("backup: {error}");
             std::process::exit(1);
         }
         println!("lifecycle resolved by operator");
@@ -2409,7 +2410,7 @@ fn main() {
             Err("abandon-capture requires NAME POINT".into())
         };
         if let Err(error) = result {
-            eprintln!("backup-guests: {error}");
+            eprintln!("backup: {error}");
             std::process::exit(1);
         }
         return;
@@ -2440,7 +2441,7 @@ fn main() {
             })()
         };
         if let Err(error) = result {
-            eprintln!("backup-guests: {error}");
+            eprintln!("backup: {error}");
             std::process::exit(1);
         }
         return;

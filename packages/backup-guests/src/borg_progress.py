@@ -79,7 +79,7 @@ class Progress:
             # Lost telemetry must not abort an archive commit or recovery.
             os.close(self.job)
             self.job = None
-            print("backup-guests: live transfer display unavailable", file=sys.stderr)
+            print("backup: live transfer display unavailable", file=sys.stderr)
 
     def report(self, *, final=False, heartbeat=False):
         with self.lock:
@@ -111,7 +111,7 @@ class Progress:
             if self.quiet and elapsed < self.interval:
                 return
             self.last_print = now
-            line = f"backup-guests: {PREFIX}{self.label}  {elapsed:.0f}s elapsed"
+            line = f"backup: {PREFIX}{self.label}  {elapsed:.0f}s elapsed"
             if self.source:
                 line += f"  {self.source.read / 1e6:,.1f} MB hashed  {self.source.reused / 1e6:,.1f} MB reused"
             if self.counters and hasattr(self.repository, "rx_bytes"):

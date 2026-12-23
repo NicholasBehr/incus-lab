@@ -82,7 +82,13 @@ services.incusEvents = {
 ```
 
 Use `sudo events sample health` for a local JSON-lines preview and
-`sudo events status --json` for systemd outcomes. A successful write means
+`sudo events status --json` for systemd outcomes. The table includes the timer state, last finish in host time and age.
+An unrun service has an unknown result. With timers stopped, systemd
+may unload successful services and their timestamps, also shown as unknown. A successful run older than its
+topic lifetime is marked stale. A running publisher shows `publishing`.
+These are local execution signals. Consumers must still check each
+observation's timestamp. A failed `events publish` prints the per-topic
+outcomes before returning an error. A successful write means
 Kafka acknowledged the observation. Check the data separately for unhealthy
 services and unavailable inputs. Inspect failures with
 `journalctl -u 'incus-events-*'`. Each timer runs independently with up to

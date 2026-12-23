@@ -90,9 +90,13 @@ def outage():
         ["events", "publish"], check=False, capture_output=True, timeout=40
     )
     assert failed.returncode != 0
+    assert all(f"incus.{topic}.v1".encode() in failed.stdout for topic in topics)
     status = json.loads(run("events", "status", "--json", capture_output=True).stdout)
     assert len(status) == 7 and all(row["result"] == "exit-code" for row in status), (
         status
+    )
+    assert all(
+        row["timer"] == "inactive" and row["age_seconds"] is not None for row in status
     )
     assert not Path("/var/lib/incus-events").exists()
 
@@ -120,6 +124,19 @@ try:
         broker("systemctl kill --signal=SIGCONT kafka.service")
         run("events", "doctor")
         run("events", "publish")
+    # systemd may unload successful oneshots while their timers are stopped.
+    # Reattach the timers before checking the normal scheduled status view.
+    run("systemctl", "start", *(u + ".timer" for u in units))
+    run("events", "publish")
+    recovered = json.loads(
+        run("events", "status", "--json", capture_output=True).stdout
+    )
+    assert len(recovered) == 7 and all(
+        row["timer"] == "active"
+        and row["result"] == "success"
+        and 0 <= row["age_seconds"] < row["ttl_seconds"]
+        for row in recovered
+    )
     tag = uuid.uuid4().hex
     sweep()
     broker("python3 /root/stress-read.py " + tag + " " + str(batch))

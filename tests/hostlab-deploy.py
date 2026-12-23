@@ -189,6 +189,7 @@ def upgrade():
     run("deploy", "follow", job[:8], "--log")
     summary = json.loads(run("deploy","follow",job,"--json"))["job"]
     assert summary["state"]=="completed" and len(summary["services"])==2
+    assert "Finished 2/2" in run("deploy","follow",job)
     assert all(row["phase"]=="Completed" for row in summary["services"].values())
     for kind in ("container", "virtual-machine"):
         service = "hostlab-restore-" + kind

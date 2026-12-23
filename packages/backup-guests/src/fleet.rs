@@ -89,7 +89,10 @@ impl Progress {
         }
         let mb = state.received.values().sum::<u64>() as f64 / 1e6;
         let rate = mb / self.start.elapsed().as_secs_f64().max(0.001);
-        eprintln!("backup-guests: Fleet  {}/{} finished  {} failed  {mb:.1} MB received  {rate:.1} MB/s average", state.finished, self.total, state.failed);
+        eprintln!(
+            "backup: Fleet  {}/{} finished  {} failed  {mb:.1} MB received  {rate:.1} MB/s average",
+            state.finished, self.total, state.failed
+        );
     }
 
     pub fn finish(&self, name: &str, success: bool) {
@@ -97,7 +100,7 @@ impl Progress {
         state.finished += 1;
         state.failed += usize::from(!success);
         eprintln!(
-            "backup-guests: {name}  {}  ({}/{})",
+            "backup: {name}  {}  ({}/{})",
             if success { "verified" } else { "failed" },
             state.finished,
             self.total

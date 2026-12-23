@@ -325,7 +325,7 @@ fn status_attempt(
             _ if blocked => (
                 "blocked",
                 "lifecycle lock or unresolved marker",
-                "backup-guests run --plan".into(),
+                "backup run --plan".into(),
             ),
             (Some(b), None) if b.reserved() => (
                 if b.repo.is_some() {
@@ -334,12 +334,12 @@ fn status_attempt(
                     "escrow"
                 },
                 "reserved deployment",
-                format!("deploy-guest resume prod {name}"),
+                format!("deploy resume {name}"),
             ),
             (Some(b), None) if b.retired => (
                 "restore",
                 "imported identity",
-                format!("backup-guests history {name} --details"),
+                format!("backup history {name} --details"),
             ),
             (Some(_), None) => (
                 "blocked",
@@ -354,7 +354,7 @@ fn status_attempt(
             (None, Some(_)) => (
                 "enroll",
                 "no binding",
-                format!("backup-guests enroll {name}"),
+                format!("backup enroll {name} (workstation)"),
             ),
             (Some(b), Some(_)) if b.reserved() || b.retired => (
                 "blocked",
@@ -364,7 +364,7 @@ fn status_attempt(
             (Some(b), Some(_)) if b.repo.is_none() => (
                 "escrow",
                 "pending enrollment",
-                format!("backup-guests enroll {name}"),
+                format!("backup enroll {name} (workstation)"),
             ),
 
             (Some(b), Some(i)) => match inspect(b, i, journals, cfg, now, remote, &mut info) {
@@ -374,7 +374,7 @@ fn status_attempt(
                         "current" | "due" if info["verification"] == "recent" => (
                             "protected",
                             "local capture completed",
-                            format!("backup-guests status {name} --details"),
+                            format!("backup status {name} --details"),
                         ),
                         "clock_error" => (
                             "blocked",
@@ -384,19 +384,19 @@ fn status_attempt(
                         "pending" => (
                             "capture",
                             "capture pending",
-                            format!("backup-guests run {name} --plan"),
+                            format!("backup run {name} --plan"),
                         ),
                         _ => (
                             "capture",
                             "fresh verified capture required",
-                            format!("backup-guests run {name}"),
+                            format!("backup run {name}"),
                         ),
                     }
                 }
                 Err(_) => (
                     "blocked",
                     "check identity, policy and recovery pair",
-                    format!("backup-guests run {name} --plan"),
+                    format!("backup run {name} --plan"),
                 ),
             },
         };
@@ -562,7 +562,7 @@ fn status_attempt(
                     .unwrap_or_else(|| "unknown".into());
                 println!(
                     "  Repository {}   Catalog {}   Capacity {}
-  Last capture {}   Capture baseline {}   Last full repository check {scrub}
+  Last capture {}   Full capture baseline {}   Last full repository check {scrub}
   {}   Retention {}",
                     text("repository"),
                     text("catalog"),
@@ -638,13 +638,13 @@ fn status_attempt(
             }
         }
         if orphaned > 0 {
-            println!("Unresolved captures without a live service: {orphaned}. Inspect backup-guests run --plan.");
+            println!("Unresolved captures without a live service: {orphaned}. Inspect backup run --plan.");
         }
         if !cfg.scheduling {
             println!("Scheduled capture timers are disabled.")
         }
         if !remote {
-            println!("Local evidence only. Use backup-guests doctor for remote archive and image checks.")
+            println!("Local evidence only. Use backup doctor to check remote archive and image metadata.")
         }
     }
     if mode == "deployment-status" {

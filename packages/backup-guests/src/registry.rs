@@ -512,11 +512,11 @@ pub fn active(records: &[Binding], name: &str) -> Result<usize> {
         .iter()
         .position(|b| !b.retired && b.name == name)
         .ok_or_else(|| {
-            format!("no active enrollment for {name}. Run backup-guests enroll {name}")
+            format!("no active enrollment for {name}. On your workstation run backup enroll {name}")
         })?;
     if records[index].repo.is_none() {
         return Err(format!(
-            "enrollment pending. Resume with backup-guests enroll {name}"
+            "enrollment pending. Resume on your workstation with backup enroll {name}"
         ));
     }
     Ok(index)
@@ -569,7 +569,7 @@ fn deployment(name: &str, image: Option<&str>) -> Result<PlannedInstance> {
         return Ok(selected_plan(Some(name))?.instances.remove(0));
     };
     if !run_plan(Some(name))?.instances.is_empty() {
-        return Err("service already exists. Use deploy-guest resume prod NAME".into());
+        return Err("service already exists. Use deploy resume NAME".into());
     }
     let config = lifecycle::config().map_err(|e| e.to_string())?;
     let (spec, kind, revision) =
@@ -731,7 +731,27 @@ Retention           {}",
         println!("2/3  Existing capture found. Checking before taking any further action.")
     }
     println!("3/3  Confirm remote recovery pair");
-    status(Some(name), false, true, "migration")
+    status(Some(name), false, true, "migration")?;
+    if std::env::var_os("BACKUP_INITIAL_AUDIT").is_some()
+        && std::env::var_os("BACKUP_CONSOLE").is_some()
+    {
+        eprintln!("BACKUP/1 initial {}", binding.id);
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .map_err(|e| e.to_string())?;
+        match answer.as_str() {
+            "audit\n" => return independent_maintenance(&["audit".into(), binding.id.clone()]),
+            "done\n" => (),
+            _ => {
+                return Err(
+                    "First inventory interrupted. Check backup inventory on your workstation."
+                        .into(),
+                )
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Cancel only a local reservation with no possible provider-side effects.
@@ -897,10 +917,10 @@ pub fn enroll(args: &[String], image: Option<&str>) -> Result<EnrollmentOutcome>
     drop(store);
     if !std::io::stdin().is_terminal() && args.len() == 1 {
         if image.is_some() {
-            eprintln!("Reserved {name}. Run deploy-guest resume prod {name} in a private terminal for workstation escrow. No service provisioned.");
+            eprintln!("Reserved {name}. Run deploy resume {name} in a private terminal for workstation escrow. No service provisioned.");
             return Ok(EnrollmentOutcome::Reserved);
         }
-        println!("Reserved. Run backup-guests enroll {name} in a private terminal to provision credentials and escrow the key.");
+        println!("Reserved. On your workstation run backup enroll {name} in a private terminal to provision credentials and escrow the key.");
         return Ok(EnrollmentOutcome::Complete);
     }
     private_terminal()?;
@@ -976,7 +996,11 @@ pub fn enroll(args: &[String], image: Option<&str>) -> Result<EnrollmentOutcome>
     if image.is_some() {
         println!("Escrow verified. Ready to provision {name}.");
     } else {
-        println!("Enrolled. Run backup-guests run {name} for the first verified recovery point.");
+        if std::env::var_os("BACKUP_CONSOLE").is_some() {
+            println!("Enrollment verified.");
+        } else {
+            println!("Enrolled. Run backup run {name} for the first verified recovery point.");
+        }
     }
     Ok(EnrollmentOutcome::Complete)
 }
@@ -1579,9 +1603,7 @@ pub fn rotate_writer(name: &str, plan: bool) -> Result<()> {
         return Err(format!("{e}. {}", store.lifecycle_guidance(&operation)));
     }
     store.resolve_lifecycle(&operation)?;
-    println!(
-        "Replacement activated. Run backup-guests doctor {name} and renew the independent audit."
-    );
+    println!("Replacement activated. Run backup doctor {name} and renew the independent audit.");
     Ok(())
 }
 

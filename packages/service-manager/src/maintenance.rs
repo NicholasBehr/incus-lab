@@ -229,10 +229,10 @@ impl<'a> Service<'a> {
         let holds = row.blockers(inv.time);
         let reclaim = if prior.is_none() || !warnings.is_empty() {
             "audit required".to_owned()
+        } else if row.last_loss == 0 {
+            "nothing to reclaim".into()
         } else if !holds.is_empty() {
             holds.join(", ")
-        } else if row.last_loss == 0 {
-            "no observed deletions".into()
         } else if prior.is_some_and(|a| a.reclaim_ready(inv, inv.time).is_ok()) {
             "eligible for review".into()
         } else {
@@ -254,7 +254,15 @@ impl<'a> Service<'a> {
                 self.repo,
                 row.parent.as_deref().unwrap_or("none")
             )?;
+            if row.last_loss > 0 && inv.time.saturating_sub(row.last_loss) < 30 * DAY {
+                writeln!(
+                    output,
+                    "Deletion grace ends {} UTC",
+                    stamp(row.last_loss.saturating_add(30 * DAY))?
+                )?;
+            }
             if !inv.revoked && self.op.action == Action::Maintenance {
+                writeln!(output, "For compaction, review a repository check within 40 days, a restore drill within 90 days, available storage and reserve. Use backup audit {} to record evidence.", self.name)?;
                 writeln!(
                     output,
                     "Expected port 23 entry. Remove only after retirement or incident fencing.\n{}",
@@ -281,20 +289,9 @@ impl<'a> Service<'a> {
                 }
                 writeln!(
                     output,
-                    "Previous operator review {}",
-                    json!(previous.review)
+                    "Previous signed review\n{}",
+                    previous.review.summary()?
                 )?;
-                for (label, date) in [
-                    ("drill", previous.review.drill),
-                    ("full_check", previous.review.full_check),
-                ] {
-                    let age = if date > 0 {
-                        format!("{} days ago", inv.time.saturating_sub(date) / DAY)
-                    } else {
-                        "unknown".into()
-                    };
-                    writeln!(output, "{label} {age}")?;
-                }
                 let loss = if last_loss > 0 {
                     format!("{} UTC", stamp(last_loss)?)
                 } else {
@@ -398,12 +395,12 @@ impl<'a> Service<'a> {
             approve("Release these recovery holds?")?;
         }
         row.review = review;
-        println!("Operator review {}", json!(row.review));
+        println!("Review before signing\n{}", row.review.summary()?);
         let blockers = row.blockers(row.inventory.time);
         println!(
-            "Reclaim holds {}",
+            "Compaction prerequisites   {}",
             if blockers.is_empty() {
-                "none recorded".into()
+                "review complete".into()
             } else {
                 blockers.join(", ")
             }
@@ -527,7 +524,7 @@ impl<'a> Service<'a> {
         )
     }
 
-    fn operate(&self) -> Result<()> {
+    fn operate(&self, existing: Option<console::Console>) -> Result<()> {
         if self.op.console {
             if self.op.action == Action::Compact {
                 self.confirm_reclaim(
@@ -545,6 +542,7 @@ impl<'a> Service<'a> {
                     self.op.work,
                     self.name,
                     self.sid,
+                    existing,
                     |time, catalog| self.prepare(Some((time, catalog))),
                     |console, r, w, row| self.exchange(r, w, Some(console), Some(row)),
                 );
@@ -565,9 +563,14 @@ impl<'a> Service<'a> {
     }
 }
 
-pub(crate) fn initial(cfg: &Value, work: &Path, sid: &str) -> Result<()> {
-    println!("Signing the first inventory. Authenticate to the host again if prompted.");
-    operate(cfg, work, "initial", Some(sid), None, true).inspect_err(|_| {
+pub(crate) fn initial(
+    cfg: &Value,
+    work: &Path,
+    sid: &str,
+    existing: Option<console::Console>,
+) -> Result<()> {
+    println!("Checking the first recovery pair before signing.");
+    execute(cfg, work, "initial", Some(sid), None, true, existing).inspect_err(|_| {
         eprintln!("Enrollment completed. Check backup inventory {sid} before retrying. If the baseline is missing, use backup audit {sid}.");
     })
 }
@@ -579,6 +582,18 @@ pub fn operate(
     sid: Option<&str>,
     file: Option<&Path>,
     console: bool,
+) -> Result<()> {
+    execute(cfg, work, action, sid, file, console, None)
+}
+
+fn execute(
+    cfg: &Value,
+    work: &Path,
+    action: &str,
+    sid: Option<&str>,
+    file: Option<&Path>,
+    console: bool,
+    existing: Option<console::Console>,
 ) -> Result<()> {
     let action = Action::parse(action)?;
     require(
@@ -633,7 +648,7 @@ pub fn operate(
         let [record] = records.as_slice() else {
             return Err("Expected one service".into());
         };
-        Service::open(&op, record)?.operate()?;
+        Service::open(&op, record)?.operate(existing)?;
         if console {
             let sid = s(&record.1["id"])?;
             evidence::escrow(cfg, sid).map_err(|e| format!("Signed locally and released the host. 1Password evidence unconfirmed ({e}). Retry with backup evidence export {sid} --vault"))?;
