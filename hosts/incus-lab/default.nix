@@ -22,8 +22,8 @@
       # pass signed enrollment against the pinned account before activation.
       appendOnlyConfirmed = true;
       enrollment.trust = import ./backup-trust.nix;
-      # Supervised cutover. Enable timers only after checking fleet coverage.
-      scheduling.enable = false;
+      # Observe unattended captures and verification before enabling pruning.
+      scheduling.enable = true;
       workers = 2;
     };
     maintenance = {
