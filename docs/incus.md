@@ -77,7 +77,7 @@ containers or KVM. This is required for a VM used as a NixOS image builder.
 
 | Project | Memory budget | CPU allocation budget | `fast` budget | `bulk` budget |
 | --- | --- | --- | --- | --- |
-| `prod` | 22 GiB | No project cap | 2.5 TiB | 8 TiB |
+| `prod` | 22 GiB | No project cap | Per volume | Per volume |
 | `test` | 6 GiB | 8 | 512 GiB | 1 TiB |
 
 Memory and CPU project limits sum configured instance limits, rather than current
@@ -89,12 +89,19 @@ leaves 10 GiB with no test guests and 4 GiB at the full test allocation
 for the host, ZFS ARC and VM overhead. Avoid heavy test workloads during
 indexing and backups. Check actual memory pressure before provisioning.
 
-Per-pool project budgets cover instance volumes, custom volumes and images.
-Give custom volumes explicit sizes. The [fast pool layout](../modules/nixos/storage/zfs-layout.nix)
-uses two mirrored pairs. On a 3.5 TiB pool the two project caps leave about
-512 GiB for the host, snapshots and free space. Check both project limits
-and actual ZFS usage before [retaining an old service during recovery](restore.md).
-Allow space and memory quota for both the stopped original and its replacement.
+Only test has aggregate disk limits. Incus charges the full configured
+size of each retained volume even when ZFS clones share almost all their
+blocks. Keep explicit sizes on production roots and custom volumes.
+The host preseed clears the former production limits on both pools.
+Verify with `incus project show prod` after activation.
+
+Before an isolated upgrade, each affected pool must have 20% free plus
+a write allowance per volume and step of 5% of the live logical data
+or 64 MiB, whichever is larger. The scheduler checks the combined batch
+and rechecks before each trial. These estimates cannot reserve space
+or predict a database rewrite. Monitor actual pool usage, especially
+when retaining clones. For [recovery](restore.md) also allow memory
+quota for the stopped original and its replacement.
 
 Use `fast` for root disks and each production service's required `/persist`
 filesystem volume. An optional, service-owned `/persist-data` volume may live

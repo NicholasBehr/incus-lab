@@ -106,7 +106,7 @@ while other guests are active. Keep uploads and browsing responsive. Reduce
 background concurrency if pressure causes stalls or out-of-memory kills.
 
 Before provisioning, verify that the host has the updated production limits
-of 22 GiB RAM and 2560 GiB on `fast`. One T3 instance, Nextcloud, Paperless,
+of 22 GiB RAM and per-volume disk quotas. One T3 instance, Nextcloud, Paperless,
 Home Assistant and Kafka total 16 GiB in declared limits. Immich uses the
 remaining 6 GiB. With the full test budget, that leaves a nominal 4 GiB for
 the host and ZFS on a 32 GiB machine. An in-place restore retains the stopped
@@ -116,12 +116,10 @@ of that recovery window.
 
 Check [project budgets](incus.md#resource-budgets) before deployment.
 The six deployment definitions request 2 TB plus 412 GiB on `fast` for
-roots and custom volumes. That leaves about 285 GiB of the 2560 GiB
-production cap for images and growth. Retaining the original Immich guest
-and volumes during recovery adds another 1 TB plus 64 GiB in quotas.
-Before an in-place restore, check physical space and arrange temporary
-project capacity for both copies and images. Stopping a guest alone does
-not free project quota. Use smaller synthetic volumes in the test project.
+roots and custom volumes. Incus counts stopped instances against project
+memory. Production has no aggregate disk cap. Check physical free space on
+each pool before recovery and account for retained data and ongoing writes.
+Use smaller synthetic volumes in the test project.
 
 Follow the [deployment runbook](deployment.md#build-import-and-create) with
 guest kind `immich`. The operator must create the first administrator over

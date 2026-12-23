@@ -21,7 +21,7 @@ let
         type = types.nullOr types.ints.positive;
         default = null;
       };
-      disk = mkOption { type = types.attrsOf size; };
+      disk = mkOption { type = types.attrsOf (types.nullOr size); };
     };
   };
 in
@@ -66,10 +66,11 @@ in
       {
         assertion =
           builtins.elem "fast" cfg.pools
+          && lib.all (v: v != null) (builtins.attrValues cfg.budgets.test.disk)
           && lib.all (b: builtins.attrNames b.disk == lib.sort builtins.lessThan cfg.pools) (
             builtins.attrValues cfg.budgets
           );
-        message = "Every project needs exactly one quota per declared pool, including fast.";
+        message = "Declare every pool including fast. Only prod can omit a disk cap with null.";
       }
     ];
     services.serviceDeployment.capabilities = capabilities;

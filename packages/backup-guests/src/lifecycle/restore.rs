@@ -1146,7 +1146,7 @@ fn local_point(value: &str) -> bool {
 }
 fn local_points(project: &str, selected: Option<&str>) -> Result<Vec<Point>> {
     // This read-only maintenance inventory includes detached/retained copies;
-    // only a complete set on canonical devices can be selected for local use.
+    // only complete canonical sets or proven trial ancestors are selectable.
     let snapshots = crate::local::snapshots(project, None)?;
     let instances = query(project, "instances?recursion=1")?;
     let instances = instances.as_array().ok_or("invalid instance inventory")?;
@@ -1190,7 +1190,7 @@ fn local_points(project: &str, selected: Option<&str>) -> Result<Vec<Point>> {
             })
             .and_then(|i| storage::read(project, &name, i).ok())
             .and_then(|volumes| storage::recovery(project, &name, &record.point, &volumes).ok())
-            .is_some();
+            .is_some_and(|resolved| resolved == record);
         points.push(Point::Local {
             host: host.clone(),
             instance: name,

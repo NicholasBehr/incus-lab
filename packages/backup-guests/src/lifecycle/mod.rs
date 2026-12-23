@@ -10,10 +10,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod failed;
+mod isolation;
 mod quota;
 mod render;
 pub mod restore;
 pub mod storage;
+pub mod trial;
 pub mod upgrade;
 use storage::{Recovery, StoragePlan, Volume};
 
@@ -739,11 +742,23 @@ pub fn instance(project: &str, name: &str, spec: &Spec) -> Result<Value> {
     Ok(value)
 }
 pub fn healthy(project: &str, name: &str, spec: &Spec) -> Result<()> {
-    for _ in 0..60 {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(120) {
         let mut ok = true;
         for argv in &spec.health {
-            let result = incus(project)
-                .args(["exec", name, "--"])
+            let result = cmd("timeout")
+                .args([
+                    "-k",
+                    "3",
+                    "30",
+                    "incus",
+                    "--force-local",
+                    "--project",
+                    project,
+                    "exec",
+                    name,
+                    "--",
+                ])
                 .args(argv)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -852,6 +867,9 @@ fn operation(
             &old,
         )?);
     }
+    if project == "prod" && action == "upgrade" {
+        isolation::preflight(&plan)?;
+    }
     quota::replacement(&plan)?;
     Ok(Operation {
         previous: old_spec,
@@ -958,6 +976,9 @@ pub fn apply_with_point(
         &format!("snapshotting persistence for {project}/{name}"),
         || storage::snapshot(project, name, &point, &recovery),
     )?;
+    if project == "prod" && action == "upgrade" {
+        return isolation::run(&op, &recovery);
+    }
     if action == "rollback" {
         // Re-read every immutable member after quiescing, before changing any
         // device. An incomplete or altered set must never be restored.

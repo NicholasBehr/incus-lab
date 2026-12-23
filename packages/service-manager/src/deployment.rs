@@ -317,7 +317,7 @@ fn review_service(row: &Value, images: &[Value], requested: Option<&str>) -> Res
     println!("  Volume checks   {mode}");
     println!("  Root images     full verification before and after rebuild");
     println!(
-        "  Downtime        two captures and one rebuild per step. Allow for shutdown and startup."
+        "  Downtime        two brief captures plus an offline rebuild, health check and normal boot per step."
     );
     println!("  Recovery        backup restore {service} --list   (paired root and data)");
     print!("{}", s(&response["summary"])?);

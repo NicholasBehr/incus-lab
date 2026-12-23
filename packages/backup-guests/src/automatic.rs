@@ -103,6 +103,14 @@ pub fn dispatch(window: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn verified_upgrade(store: &JournalStore, name: &str) -> Result<Value, String> {
+    let start = lifecycle::stamp().map_err(err)?;
+    run_backup_locked(store, Some(name), None, CaptureMode::AfterRotation)?;
+    receipts(store, &selected_plan(Some(name))?, start, None)?
+        .remove(name)
+        .ok_or_else(|| "missing verified post-upgrade capture".into())
+}
+
 fn upgrade_one(
     store: &JournalStore,
     config: &lifecycle::Config,
@@ -149,11 +157,8 @@ fn upgrade_one(
             .lock()
             .map_err(|_| "post-upgrade capture interrupted")?;
         registry::refresh(name)?;
-        let start = lifecycle::stamp()?;
-        run_backup_locked(store, Some(name), None, CaptureMode::AfterRotation)?;
-        receipt = receipts(store, &selected_plan(Some(name))?, start, None)?
-            .remove(name)
-            .ok_or("missing verified post-upgrade capture")?;
+        receipt = verified_upgrade(store, name)?;
+        lifecycle::failed::cleanup(name, &receipt["identity"])?;
         Ok(())
     })
 }
@@ -179,7 +184,13 @@ pub fn locked(store: &mut JournalStore, args: &[String]) -> Result<(), String> {
         let config = lifecycle::config().map_err(err)?;
         for name in batch.keys() {
             match upgrade::automatic(&config, name) {
-                Ok(Some(review)) => reviews.push(review),
+                Ok(Some(review)) => {
+                    reviews.push(review);
+                    if let Err(e) = lifecycle::trial::budget(&reviews) {
+                        reviews.pop();
+                        errors.push(format!("{name}: isolated upgrade deferred: {e}"));
+                    }
+                }
                 Ok(None) => (),
                 Err(e) => errors.push(format!("{name}: {e}")),
             }

@@ -1229,14 +1229,25 @@ console test below. Run this sequence separately, starting from an empty lab.
 set -eu
 python3 tests/hostlab-bootstrap.py setup
 python3 tests/hostlab-console.py setup
+bash tests/hostlab-clone-quota.sh
 python3 tests/hostlab-deploy.py prepare-automatic
 python3 tests/hostlab-deploy.py create container
 python3 tests/hostlab-deploy.py create virtual-machine
+python3 tests/hostlab-deploy.py automatic-failure
 python3 tests/hostlab-deploy.py automatic
 ```
 
-The fixture supplies synthetic attestation properties on local images. Its
-first dispatch must complete both backups and refuse the mismatched
+The quota probe checks that Incus bills a native ZFS clone at its configured
+size and verifies clearing just the disk limit. The failure test writes
+to both volumes after backup, injects migration failures on offline clones
+and checks that the original dataset GUIDs, new writes and older images
+survive. It inspects the failed clones and reconciles the synthetic marker.
+The rejected release must leave their records and datasets intact. After
+the subsequent successful upgrade, verify the records and datasets are
+gone while both generations of live clone ancestry remain traceable.
+
+The fixture supplies synthetic attestation properties on local images. The
+first dispatch of `automatic` must complete both backups and refuse the mismatched
 intermediate revision before changing either root. A new window after
 correcting the properties must produce exactly three new recovery points
 per guest, one on each root. Check the scheduled job's cached root receipt,

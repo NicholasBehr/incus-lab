@@ -227,14 +227,13 @@ impl Review {
                 ));
             }
         }
-        Ok((
-            Self {
-                service: service.into(),
-                route,
-                token,
-            },
-            summary,
-        ))
+        let review = Self {
+            service: service.into(),
+            route,
+            token,
+        };
+        trial::budget(std::slice::from_ref(&review))?;
+        Ok((review, summary))
     }
 
     // Rebind each approved step to the current service before the safety
@@ -387,6 +386,10 @@ fn path(config: &Config, service: &str, target: Option<&str>) -> Result<Option<R
                 contract.upgrade.permits(current, v),
                 "release exceeds installed automatic upgrade scope",
             )?;
+            if instance["config"]["user.service.failed-upgrade"] == fp {
+                eprintln!("{service}: deferring previously failed release {fp}. Review before a manual retry.");
+                return Ok(None);
+            }
             validate_step(&contract, &spec, &image["properties"], &revision)?;
         }
         pending.extend(stops(current, v, &spec.upgrade_via)?);

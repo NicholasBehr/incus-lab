@@ -183,13 +183,57 @@ fn capacity(project: &str, required: BTreeMap<String, u64>) -> Result<BTreeMap<S
 fn check_capacity(capacity: BTreeMap<String, Capacity>) -> Result<()> {
     for (pool, capacity) in capacity {
         require(capacity.available_bytes >= capacity.required_free_bytes,
-            &format!("insufficient free space on {pool}: {} available, {} required; plan budgets cross-pool logical data and 64 MiB free headroom per pool", capacity.available_bytes, capacity.required_free_bytes))?;
+            &format!("insufficient free space on {pool}: {} available, {} required including safety headroom", capacity.available_bytes, capacity.required_free_bytes))?;
     }
     Ok(())
 }
 
 // These are filesystem volumes: quotas are limits, not allocated copies.
 const MIN_HEADROOM: u64 = 64 * 1024 * 1024;
+
+fn trial_free(total: u64, delta: u64) -> Result<u64> {
+    require(total > 0, "unknown pool size")?;
+    total
+        .div_ceil(5)
+        .checked_add(delta)
+        .ok_or_else(|| "trial space overflow".into())
+}
+
+// An admission threshold, not a reservation. Allow 5% of live logical
+// data to diverge per step, with a 64 MiB minimum per volume.
+#[derive(Default)]
+pub(super) struct TrialSpace(BTreeMap<String, u64>);
+impl TrialSpace {
+    pub(super) fn add(
+        &mut self,
+        name: &str,
+        volumes: &BTreeMap<String, Volume>,
+        steps: usize,
+    ) -> Result<()> {
+        for (role, vol) in volumes {
+            let ds = dataset("prod", &vol.pool, &format!("{name}-{role}"))?;
+            let live = crate::local::zfs("logicalreferenced", &ds)?.parse::<u64>()?;
+            let delta = live
+                .div_ceil(20)
+                .max(MIN_HEADROOM)
+                .checked_mul(steps.try_into()?)
+                .ok_or("trial space overflow")?;
+            let pool = self.0.entry(vol.pool.clone()).or_default();
+            *pool = pool.checked_add(delta).ok_or("trial space overflow")?;
+        }
+        Ok(())
+    }
+    fn estimate(self) -> Result<BTreeMap<String, Capacity>> {
+        let mut pools = capacity("prod", self.0)?;
+        for space in pools.values_mut() {
+            space.required_free_bytes = trial_free(space.total_bytes, space.required_free_bytes)?;
+        }
+        Ok(pools)
+    }
+    pub(super) fn check(self) -> Result<()> {
+        check_capacity(self.estimate()?)
+    }
+}
 
 pub fn dataset(project: &str, pool: &str, name: &str) -> Result<String> {
     let info = query(project, &format!("storage-pools/{pool}"))?;
@@ -235,6 +279,14 @@ pub fn check_create(project: &str, spec: &Spec) -> Result<()> {
     check_capacity(capacity(project, required)?)
 }
 
+pub(super) fn require_clone(project: &str, pool: &str) -> Result<()> {
+    let pool = query(project, &format!("storage-pools/{pool}"))?;
+    require(
+        pool["config"]["zfs.clone_copy"].as_str().unwrap_or("true") == "true",
+        "same-pool recovery requires native ZFS clone copies",
+    )
+}
+
 impl StoragePlan {
     fn required_space(&self) -> Result<BTreeMap<String, u64>> {
         let mut required = BTreeMap::<String, u64>::new();
@@ -260,11 +312,7 @@ impl StoragePlan {
                 .parse::<u64>()?
             } else {
                 if self.operation == "rollback" {
-                    let pool = query(&self.project, &format!("storage-pools/{}", to.pool))?;
-                    require(
-                        pool["config"]["zfs.clone_copy"].as_str().unwrap_or("true") == "true",
-                        "same-pool rollback requires native ZFS clone copies",
-                    )?;
+                    require_clone(&self.project, &to.pool)?;
                 }
                 0 // In-place quota changes and ZFS clones allocate no full copy.
             };
@@ -296,6 +344,11 @@ impl StoragePlan {
     }
 
     fn capacity(&self) -> Result<BTreeMap<String, Capacity>> {
+        if self.project == "prod" && self.operation == "upgrade" && !self.changed() {
+            let mut space = TrialSpace::default();
+            space.add(&self.instance, &self.from, 1)?;
+            return space.estimate();
+        }
         capacity(&self.project, self.required_space()?)
     }
 
@@ -579,6 +632,10 @@ fn verify_replica(project: &str, from: &str, to: &str, name: &str, point: &str) 
         guid(&source_snapshot)? == guid(&destination_snapshot)?,
         "copied recovery snapshot has a different ZFS identity",
     )?;
+    check_head(&destination, &destination_snapshot)
+}
+
+pub(super) fn check_head(destination: &str, destination_snapshot: &str) -> Result<()> {
     // zfs diff needs a mounted filesystem. The destination is unattached and
     // the guest is stopped; mount it read-only solely for this native check.
     let temporary = Temp::new()?;
@@ -587,7 +644,7 @@ fn verify_replica(project: &str, from: &str, to: &str, name: &str, point: &str) 
     execute(
         cmd("mount")
             .args(["-t", "zfs", "-o", "ro,nosuid,nodev,noexec"])
-            .arg(&destination)
+            .arg(destination)
             .arg(&mountpoint),
     )?;
     struct Mount(Option<PathBuf>);
@@ -599,18 +656,136 @@ fn verify_replica(project: &str, from: &str, to: &str, name: &str, point: &str) 
         }
     }
     let mut mount = Mount(Some(mountpoint.clone()));
-    let verification = output(cmd("zfs").args([
-        "diff",
-        "-H",
-        &destination_snapshot,
-        &destination,
-    ]))
-    .and_then(|diff| require(diff.is_empty(),
-        "moved volume contents/metadata differ from the quiesced source; original remains attached and service stopped"));
+    let verification = output(cmd("zfs").args(["diff", "-H", destination_snapshot, destination]))
+        .and_then(|diff| {
+            require(
+                diff.is_empty(),
+                "volume differs from its quiesced snapshot; service remains stopped",
+            )
+        });
     // Cutover must wait for successful cleanup on both verification paths.
     execute(cmd("umount").arg(&mountpoint))?;
     mount.0 = None;
     verification
+}
+
+// After an isolated upgrade the installed volume is a clone. Follow only
+// exact, role-specific trial origins, including intermediate upgrade steps.
+pub(crate) fn find_trial_ancestor(
+    mut dataset: String,
+    prefix: &str,
+    mut matches: impl FnMut(&str) -> Result<bool>,
+    origin: impl Fn(&str) -> Result<String>,
+) -> Result<bool> {
+    let mut seen = BTreeSet::new();
+    loop {
+        let value = origin(&dataset)?;
+        if value == "-" {
+            return Ok(false);
+        }
+        let (parent, id) = value
+            .rsplit_once("@snapshot-pre-upgrade-")
+            .ok_or("retained snapshot is not an ancestor of this volume")?;
+        require(
+            !id.is_empty()
+                && id.len() <= 20
+                && id.bytes().all(|c| c.is_ascii_digit())
+                && parent == format!("{prefix}{id}")
+                && seen.insert(id.to_owned()),
+            "invalid pre-upgrade clone lineage",
+        )?;
+        if matches(id)? {
+            return Ok(true);
+        }
+        dataset = parent.to_owned();
+    }
+}
+
+fn trial_ancestor(
+    dataset: String,
+    prefix: &str,
+    stamp: &str,
+    origin: impl Fn(&str) -> Result<String>,
+) -> Result<()> {
+    require(
+        find_trial_ancestor(dataset, prefix, |id| Ok(id == stamp), origin)?,
+        "retained snapshot is not an ancestor of this volume",
+    )
+}
+
+fn snapshot_sources(
+    project: &str,
+    name: &str,
+    point: &str,
+    volumes: &BTreeMap<String, Volume>,
+) -> Result<BTreeMap<String, String>> {
+    let mut names: BTreeMap<_, _> = volumes
+        .keys()
+        .map(|role| (role.clone(), format!("{name}-{role}")))
+        .collect();
+    let Some(stamp) = point.strip_prefix("pre-upgrade-").filter(|id| {
+        project == "prod"
+            && !id.is_empty()
+            && id.len() <= 20
+            && id.bytes().all(|b| b.is_ascii_digit())
+    }) else {
+        return Ok(names);
+    };
+    let mut originals = 0;
+    for (role, canonical) in &mut names {
+        let pool = &volumes[role].pool;
+        let base = format!("storage-pools/{pool}/volumes/custom");
+        let original = format!(
+            "{}-{role}-retained-{stamp}",
+            crate::local::retention_prefix(name)
+        );
+        let list = query(project, &format!("{base}?recursion=1"))?;
+        let mut matches = list
+            .as_array()
+            .ok_or("invalid volume list")?
+            .iter()
+            .filter(|v| v["name"] == original);
+        let Some(volume) = matches.next() else {
+            continue;
+        };
+        require(
+            matches.next().is_none()
+                && volume["project"] == project
+                && volume["content_type"] == "filesystem"
+                && volume["config"]["zfs.block_mode"] != "true"
+                && volume.get("used_by").is_some_and(|owners| {
+                    owners.is_null() || owners.as_array().is_some_and(Vec::is_empty)
+                }),
+            "expected one detached original filesystem for this upgrade",
+        )?;
+        let snapshots = query(
+            project,
+            &format!("{base}/{canonical}/snapshots?recursion=1"),
+        )?;
+        for snapshot in snapshots.as_array().ok_or("invalid snapshot list")? {
+            let full_name = snapshot["name"].as_str().ok_or("missing snapshot name")?;
+            require(
+                full_name.rsplit('/').next() != Some(point),
+                "ambiguous pre-upgrade snapshot",
+            )?;
+        }
+        let original_dataset = dataset(project, pool, &original)?;
+        trial_ancestor(
+            dataset(project, pool, canonical)?,
+            original_dataset
+                .strip_suffix(stamp)
+                .ok_or("invalid retained volume")?,
+            stamp,
+            |d| Ok(crate::local::zfs("origin", d)?),
+        )?;
+        *canonical = original;
+        originals += 1;
+    }
+    require(
+        originals == 0 || originals == volumes.len(),
+        "incomplete retained original set",
+    )?;
+    Ok(names)
 }
 
 pub fn recovery(
@@ -638,13 +813,14 @@ pub fn recovery(
             .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
         "invalid recovery point",
     )?;
+    let sources = snapshot_sources(project, name, point, volumes)?;
     let mut recovery = None;
     for (role, volume) in volumes {
         let snapshot = query(
             project,
             &format!(
-                "storage-pools/{}/volumes/custom/{name}-{role}/snapshots/{point}",
-                volume.pool
+                "storage-pools/{}/volumes/custom/{}/snapshots/{point}",
+                volume.pool, sources[role]
             ),
         )?;
         let record: Recovery = serde_json::from_str(
@@ -674,9 +850,10 @@ pub fn recovery(
 pub fn restore(plan: &StoragePlan, point: &str, retention: &str, virtiofs: bool) -> Result<()> {
     // Prepare every recovered volume before switching any device. Snapshot copy
     // avoids destructive ZFS rollback and retains all subsequent writes.
+    let sources = snapshot_sources(&plan.project, &plan.instance, point, &plan.from)?;
     for (role, to) in &plan.to {
         let from = &plan.from[role];
-        let name = format!("{}-{role}", plan.instance);
+        let name = &sources[role];
         let temporary = format!(
             "{}-{role}-restore-{retention}",
             crate::local::retention_prefix(&plan.instance)
@@ -690,7 +867,7 @@ pub fn restore(plan: &StoragePlan, point: &str, retention: &str, virtiofs: bool)
             &format!("{}/{temporary}", to.pool),
         ]))?;
         if from.pool == to.pool {
-            let source_dataset = dataset(&plan.project, &from.pool, &name)?;
+            let source_dataset = dataset(&plan.project, &from.pool, name)?;
             let dataset = dataset(&plan.project, &to.pool, &temporary)?;
             let origin = String::from_utf8(output(
                 cmd("zfs").args(["get", "-H", "-o", "value", "origin", &dataset]),
@@ -709,6 +886,25 @@ pub fn restore(plan: &StoragePlan, point: &str, retention: &str, virtiofs: bool)
             &format!("size={}", to.size),
         ]))?;
     }
+    switch(plan, retention, virtiofs, Switch::Restore)
+}
+
+pub(super) enum Switch {
+    Restore,
+    ReturnToOriginal,
+}
+
+pub(super) fn switch(
+    plan: &StoragePlan,
+    retention: &str,
+    virtiofs: bool,
+    mode: Switch,
+) -> Result<()> {
+    let prefix = crate::local::retention_prefix(&plan.instance);
+    let (outgoing, incoming) = match mode {
+        Switch::Restore => ("retained", "restore"),
+        Switch::ReturnToOriginal => ("failed", "retained"),
+    };
     for (role, to) in &plan.to {
         let from = &plan.from[role];
         let name = format!("{}-{role}", plan.instance);
@@ -719,20 +915,14 @@ pub fn restore(plan: &StoragePlan, point: &str, retention: &str, virtiofs: bool)
             "rename",
             &from.pool,
             &name,
-            &format!(
-                "{}-{role}-retained-{retention}",
-                crate::local::retention_prefix(&plan.instance)
-            ),
+            &format!("{prefix}-{role}-{outgoing}-{retention}"),
         ]))?;
         execute(incus(&plan.project).args([
             "storage",
             "volume",
             "rename",
             &to.pool,
-            &format!(
-                "{}-{role}-restore-{retention}",
-                crate::local::retention_prefix(&plan.instance)
-            ),
+            &format!("{prefix}-{role}-{incoming}-{retention}"),
             &name,
         ]))?;
         let mut attach = incus(&plan.project);
@@ -758,6 +948,23 @@ pub fn restore(plan: &StoragePlan, point: &str, retention: &str, virtiofs: bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_origin_requires_exact_chain_to_the_selected_shutdown() {
+        let prefix = "fast/custom/prod_app-persist-retained-";
+        let origin = |name: &str| -> Result<String> {
+            let id = if name == "live" { "23" } else { "12" };
+            Ok(format!("{prefix}{id}@snapshot-pre-upgrade-{id}"))
+        };
+        trial_ancestor("live".into(), prefix, "23", origin).unwrap();
+        trial_ancestor("live".into(), prefix, "12", origin).unwrap();
+        assert!(trial_ancestor("live".into(), prefix, "1", origin).is_err());
+        assert!(trial_ancestor("live".into(), "foreign-", "23", origin).is_err());
+        assert!(trial_ancestor("live".into(), prefix, "23", |_| Ok(format!(
+            "{prefix}12@snapshot-pre-upgrade-23"
+        )))
+        .is_err());
+    }
 
     fn layout() -> BTreeMap<String, Volume> {
         BTreeMap::from([
@@ -828,6 +1035,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn trial_reserves_a_fifth_of_each_pool_plus_the_whole_batch() {
+        assert_eq!(trial_free(1001, 17).unwrap(), 218);
+        assert!(trial_free(0, 17).is_err());
+        assert!(trial_free(100, u64::MAX).is_err());
+    }
     #[test]
     fn capacity_refuses_insufficient_available_space() {
         let capacity = |available, required| {

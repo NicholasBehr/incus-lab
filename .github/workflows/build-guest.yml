@@ -122,6 +122,24 @@ jobs:
           fi
           cd "$out"
           sha256sum "$payload" "$header" source-revision.txt flake.lock release.txt > SHA256SUMS
+      - name: Boot the release offline in disposable Incus and verify application health
+        if: inputs.guest != 'reference-container' && inputs.guest != 'reference-vm' && inputs.guest != 'backup-lab'
+        timeout-minutes: 45
+        env:
+          GUEST: ${{ inputs.guest }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/nix-source"
+          export RELEASE="$RUNNER_TEMP/guest"
+          nix build --impure --no-link --print-build-logs --expr '
+            let flake = builtins.getFlake ("path:" + toString ./.);
+            in import ./tests/guest-offline.nix {
+              pkgs = flake.inputs.nixpkgs.legacyPackages.x86_64-linux;
+              guest = builtins.getEnv "GUEST";
+              release = builtins.toPath (builtins.getEnv "RELEASE");
+            }'
+          cd "$RELEASE"
+          sha256sum -c SHA256SUMS
       - name: Attest the checksums of all guest release files
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:

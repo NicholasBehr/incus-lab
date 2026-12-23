@@ -2090,18 +2090,23 @@ fn main() {
                     Path::new("/var/lib/incus-backup/journals"),
                     true,
                 )?;
-                let mode = if args[1] == "rotation-capture" {
-                    CaptureMode::Rotation
-                } else {
-                    CaptureMode::AfterRotation
-                };
-                let phase = if args[1] == "rotation-capture" {
-                    "pre-upgrade"
-                } else {
-                    "post-upgrade"
-                };
-                return operation_progress::record_job(&format!("{phase} {}", args[2]), || {
-                    run_backup_locked(&store, Some(&args[2]), None, mode)
+                let service = &args[2];
+                if args[1] == "rotation-capture" {
+                    return operation_progress::record_job(
+                        &format!("pre-upgrade {service}"),
+                        || run_backup_locked(&store, Some(service), None, CaptureMode::Rotation),
+                    );
+                }
+                return operation_progress::record_job(&format!("post-upgrade {service}"), || {
+                    let receipt = automatic::verified_upgrade(&store, service)?;
+                    let id = format!(
+                        "lifecycle-cleanup-{}",
+                        backup_guests::lifecycle::stamp().map_err(|e| e.to_string())?
+                    );
+                    store.begin_lifecycle(&id, &args)?;
+                    backup_guests::lifecycle::failed::cleanup(service, &receipt["identity"])
+                        .map_err(|e| format!("{e}\n{}", store.lifecycle_guidance(&id)))?;
+                    store.resolve_lifecycle(&id)
                 });
             }
             if args.len() != 3 || !backup_guests::policy::WINDOWS.contains(&args[2].as_str()) {

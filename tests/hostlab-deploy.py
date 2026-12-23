@@ -72,6 +72,28 @@ chmod 755 /run/current-system/sw/bin/enroll-service"""
             "cat >/run/current-system/sw/bin/enroll-service",
             "ln -sf /usr/local/bin/enroll-service /run/current-system/sw/bin/enroll-service\ncat >/usr/local/bin/enroll-service",
         )
+        if automatic:
+            # Only the isolated trial may simulate a failed data migration.
+            # The same contract runs on the original and promoted roots.
+            command += """
+if [ "$(ls /sys/class/net)" = lo ]; then
+    case "$(systemctl is-system-running 2>/dev/null || true)" in
+        running|degraded) ;;
+        *) exit 1 ;;
+    esac
+    if [ -f /persist/after-capture ]; then
+        if [ -f /run/fail-candidate ]; then
+            echo failed-primary >/persist/after-capture
+            echo failed-secondary >/persist-data/after-capture
+            exit 1
+        fi
+        test -f /run/check-original
+        touch /persist/rollback-checked
+    elif [ ! -f /run/trial-checked ]; then
+        echo isolated >>/persist/trial-checks
+        touch /run/trial-checked
+    fi
+fi"""
         spec.write_text(
             spec.read_text().replace(
                 "health = [", 'health = [ [ "/bin/sh" "-ec" ' + json.dumps(command) + " ]"
@@ -106,7 +128,7 @@ def attest(valid):
             "image", "set-property", image["image"], "user.service.attested=" + revision)
 
 
-def dispatch():
+def dispatch(inject=None):
     config = Path("/etc/backup-guests-instances.json")
     settings = json.loads(config.read_text())
     due = (int(time.time()) // 60 + 1) * 60
@@ -115,10 +137,152 @@ def dispatch():
     settings["workers"] = 2
     config.write_text(json.dumps(settings))
     time.sleep(max(0, due + 1 - time.time()))
-    result = subprocess.run(["backup-guests", "dispatch", "night"], stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True)
+    cmd = ["backup-guests", "dispatch", "night"]
+    with tempfile.TemporaryFile(mode="w+") as output:
+        with subprocess.Popen(cmd, stdout=output, stderr=subprocess.STDOUT) as job:
+            if inject:
+                while job.poll() is None:
+                    inject()
+                    time.sleep(1)
+            job.wait()
+        output.seek(0)
+        result = subprocess.CompletedProcess(cmd, job.returncode, output.read())
     print(result.stdout, flush=True)
     return result
+
+
+def retained_file(dataset, filename):
+    with tempfile.TemporaryDirectory() as mount:
+        run("mount", "-t", "zfs", "-o", "ro", dataset, mount)
+        try:
+            path = Path(mount) / filename
+            return path.read_text().strip() if path.exists() else None
+        finally:
+            run("umount", mount)
+
+
+def zfs(dataset, key):
+    return run("zfs", "get", "-H", "-o", "value", key, dataset)
+
+
+def datasets(service):
+    for pool, role, label in (("fast", "persist", "primary"), ("bulk", "persist-data", "secondary")):
+        yield f"{pool}/custom/prod_{service}-{role}", f"{pool}/custom/prod_{service[:22]}-{role}", role, label
+
+
+def automatic_failure():
+    marker = Path("/var/lib/incus-backup/journals/.lifecycle")
+    assert not marker.exists()
+    services = json.loads(run("deploy", "status", "--json"))
+    assert {row["name"] for row in services} == {
+        "hostlab-restore-container", "hostlab-restore-virtual-machine"
+    }
+
+    def identity(name):
+        item, = json.loads(incus("list", name, "--format=json"))
+        assert item["status"] == "Running"
+        config = item["config"]
+        nic, = [v for v in item["expanded_devices"].values() if v["type"] == "nic"]
+        assert "user.service.isolation" not in config and "user.service.network-release" not in config
+        return (config["volatile.uuid"], config["volatile.base_image"], config["user.service.revision"],
+                nic, config.get("boot.autostart"))
+
+    attest(True)
+    before = {}
+    guids = {}
+    candidates = {}
+    for row in services:
+        service = row["name"]
+        assert row["current"] == "1.0.1"
+        before[service] = identity(service)
+        candidates[service] = fixture["build_image"](row["kind"], "two")
+        for dataset, *_ in datasets(service):
+            guids[dataset] = zfs(dataset, "guid")
+        # Enable without starting. The first boot after the scheduled snapshot
+        # writes to both mounts before the upgrade shutdown. Rebuild replaces
+        # this temporary root, so recovery cannot silently recreate the writes.
+        incus("exec", service, "--", "/bin/sh", "-ec", """
+test ! -e /persist/after-capture
+test ! -e /persist-data/after-capture
+cat >/etc/systemd/system/late-write.service <<'EOF'
+[Unit]
+Description=Write after the scheduled snapshot
+[Service]
+Type=oneshot
+TimeoutStartSec=40
+ExecStart=/bin/sh -ec 'until test -f /persist/marker && test -f /persist-data/marker; do sleep 1; done; echo late-primary >/persist/after-capture; echo late-secondary >/persist-data/after-capture'
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl enable late-write.service
+""")
+    # The two Debian releases share their health contract. Supply a volatile
+    # flag inside the isolated boot only, never through either guest volume.
+    injected = set()
+
+    def inject():
+        for guest in json.loads(incus("list", "--format=json")):
+            service = guest["name"]
+            if guest["status"] != "Running" or any(
+                d["type"] == "nic" for d in guest["expanded_devices"].values()
+            ):
+                continue
+            image = guest["config"]["volatile.base_image"]
+            assert guest["expanded_config"]["boot.autostart"] == "false"
+            if (service, image) in injected:
+                continue
+            if image == candidates[service]:
+                flag = "fail-candidate"
+            else:
+                assert image == before[service][1]
+                flag = "check-original"
+            result = subprocess.run(
+                ["timeout", "4", "incus", "--project", "prod", "exec", service, "--",
+                 "/bin/sh", "-ec", f'test "$(ls /sys/class/net)" = lo && touch /run/{flag}'],
+                capture_output=True,
+            )
+            if result.returncode == 0:
+                injected.add((service, image))
+
+    failed = dispatch(inject)
+    assert failed.returncode, failed.stdout
+    assert failed.stdout.count("paired rollback completed") >= len(before), failed.stdout
+    operation = json.loads(marker.read_text())["id"]
+    assert operation.startswith("scheduled-")
+    for service, original in before.items():
+        scheduled, = re.findall(
+            rf"archived backup-guests-lab--prod--{service}--(backup-guests-[0-9]+-[0-9]+)",
+            failed.stdout,
+        )
+        assert identity(service) == original
+        assert (service, original[1]) in injected and (service, candidates[service]) in injected
+        assert incus("config", "get", service, "user.service.failed-upgrade") == candidates[service]
+        run("deploy", "health", service)
+        incus("exec", service, "--", "test", "!", "-e", "/etc/systemd/system/late-write.service")
+        incus("exec", service, "--", "test", "-f", "/persist/rollback-checked")
+        point = incus("config", "get", service, "user.service.recovery-point")
+        assert point.startswith("pre-upgrade-"), point
+        for dataset, prefix, role, label in datasets(service):
+            path = f"/{role}/after-capture"
+            assert incus("exec", service, "--", "cat", path) == "late-" + label
+            # The original stays intact. Only the failed clone has migration writes.
+            assert zfs(dataset, "guid") == guids[dataset]
+            retained = prefix + "-failed-" + point.removeprefix("pre-upgrade-")
+            origin = zfs(retained, "origin")
+            assert origin == f"{dataset}@snapshot-{point}", origin
+            assert zfs(retained, "mounted") == "no"
+            assert retained_file(f"{dataset}@snapshot-{scheduled}", "after-capture") is None
+            assert retained_file(origin, "after-capture") == "late-" + label
+            assert retained_file(retained, "after-capture") == "failed-" + label
+    # Resolve only this synthetic operation, after inspecting both guests.
+    run("backup-guests", "resolve-lifecycle", operation)
+    assert not marker.exists()
+    for service in before:
+        run("backup-guests", "with-lock", "--", "incus", "--project", "prod",
+            "config", "unset", service, "user.service.failed-upgrade")
+        incus("exec", service, "--", "rm", "/persist/after-capture", "/persist-data/after-capture",
+              "/persist/rollback-checked")
+    attest(False)
 
 
 def automatic():
@@ -132,6 +296,11 @@ def automatic():
                 for point in json.loads(run("backup-guests", "history", service, "--json"))}
 
     before = {row["name"]: history(row["name"]) for row in services}
+    failed = {}
+    for service in before:
+        stamp = incus("config", "get", service, "user.service.recovery-point").removeprefix("pre-upgrade-")
+        if stamp:
+            failed[service] = (stamp, {prefix + "-failed-" + stamp for _, prefix, *_ in datasets(service)})
     rejected = dispatch()
     assert rejected.returncode and "attestation" in rejected.stdout, rejected
     assert not Path("/var/lib/incus-backup/journals/.lifecycle").exists()
@@ -141,7 +310,11 @@ def automatic():
         current = history(service)
         assert len(current.keys() - before[service].keys()) == 1, current
         before[service] = current
+    for service, (stamp, paths) in failed.items():
+        assert incus("config", "get", service, "user.service.failed-clones-" + stamp)
+        assert all(zfs(path, "mounted") == "no" for path in paths)
     attest(True)
+    guids = {dataset: zfs(dataset, "guid") for service in before for dataset, *_ in datasets(service)}
     result = dispatch()
     result.check_returncode()
     jobs = json.loads(run("backup", "jobs", "--json"))["jobs"]
@@ -151,6 +324,28 @@ def automatic():
         middle = fixture["build_image"](row["kind"], "two")
         assert incus("config", "get", service, "volatile.base_image") == target
         run("deploy", "health", service)
+        assert incus("exec", service, "--", "cat", "/persist/trial-checks").splitlines() == [
+            "isolated", "isolated"
+        ]
+        if service in failed:
+            stamp, paths = failed[service]
+            assert not incus("config", "get", service, "user.service.failed-clones-" + stamp)
+            assert paths.isdisjoint(run("zfs", "list", "-H", "-o", "name").splitlines())
+        # Each step promotes its tested clone. Trace the two immutable origins
+        # back to the original volume and require the same shutdown pair.
+        routes = set()
+        for dataset, prefix, _, _ in datasets(service):
+            active = dataset
+            steps = []
+            for _ in range(2):
+                origin = zfs(active, "origin")
+                active, stamp = origin.split("@snapshot-pre-upgrade-")
+                assert active == prefix + "-retained-" + stamp, origin
+                assert zfs(active, "mounted") == "no"
+                steps.append(stamp)
+            assert zfs(active, "guid") == guids[dataset]
+            routes.add(tuple(steps))
+        assert len(routes) == 1, routes
         run("backup-guests", "doctor", service)
         current = history(service)
         fresh = current.keys() - before[service].keys()
@@ -337,12 +532,7 @@ def check_retained(service):
     ):
         dataset = f"{pool}/custom/prod_{service[:22]}-{role}-retained-{suffix}"
         assert run("zfs", "get", "-H", "-o", "value", "mounted", dataset) == "no"
-        with tempfile.TemporaryDirectory() as path:
-            run("mount", "-t", "zfs", "-o", "ro", dataset, path)
-            try:
-                assert (Path(path) / "marker").read_text().strip() == expected
-            finally:
-                run("umount", path)
+        assert retained_file(dataset, "marker") == expected
 
 
 def restore(service, kind):
@@ -405,6 +595,13 @@ def explicit(service, kind):
     t.finish(600)
     assert incus("config", "get", service, "volatile.base_image") == image
     run("backup-guests", "doctor", service)
+    # A verified successor releases the routine snapshot on the renamed
+    # parent. The exact shutdown pair remains the live clone's origin.
+    for dataset, *_ in datasets(service):
+        origin = zfs(dataset, "origin")
+        parent, _ = origin.split("@snapshot-pre-upgrade-")
+        snapshots = run("zfs", "list", "-H", "-r", "-o", "name", "-t", "snapshot", parent).splitlines()
+        assert origin in snapshots and not any("@snapshot-backup-guests-" in s for s in snapshots), snapshots
 
 
 def remove(service):
@@ -463,6 +660,8 @@ if __name__ == "__main__":
         prepare(action == "prepare-automatic")
     elif action == "automatic":
         automatic()
+    elif action == "automatic-failure":
+        automatic_failure()
     elif action == "stopped-proof":
         stopped_proof()
     elif action == "check":

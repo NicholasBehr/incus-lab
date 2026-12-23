@@ -3,7 +3,7 @@
 use crate::{
     archive::Manifest,
     incus_backend::IncusCli,
-    journal::{Journal, Phase},
+    journal::{Journal, Phase, SnapshotIntent},
     lifecycle::{storage, Result},
     local::{BackupSource, Recovery},
     snapshot::SnapshotBackend,
@@ -204,16 +204,24 @@ pub fn evict(j: &Journal) -> Result<()> {
             return Err("clock did not advance, preserving both recovery points".into());
         }
         let mut remove = Vec::new();
-        for v in &old.snapshots {
-            if !backend.snapshot_exists("prod", v)? {
-                continue;
-            }
-            let (dataset, guid) = backing_snapshot(old, v)?;
-            if !prior
+        for original in &old.snapshots {
+            let expected = prior
                 .manifest
                 .volumes
                 .iter()
-                .any(|m| m.source == v.volume && m.dataset == dataset && m.snapshot_guid == guid)
+                .find(|m| m.source == original.volume && m.pool == original.pool)
+                .ok_or("missing prior snapshot identity")?;
+            let mut v = original.clone();
+            if !backend.snapshot_exists("prod", &v)? {
+                // Promotion moves the previous rolling point with its volume.
+                // Only follow real shutdown origins, never a matching suffix alone.
+                if !locate_previous(&backend, old, &mut v, &expected.dataset)? {
+                    continue;
+                }
+            }
+            let (dataset, guid) = backing_snapshot(old, &v)?;
+            if (v.volume == original.volume && dataset != expected.dataset)
+                || expected.snapshot_guid != guid
             {
                 return Err("previous local snapshot identity changed".into());
             }
@@ -227,10 +235,43 @@ pub fn evict(j: &Journal) -> Result<()> {
             remove.push(v);
         }
         for v in remove {
-            backend.delete_snapshot("prod", v)?;
+            backend.delete_snapshot("prod", &v)?;
         }
         fs::remove_file(entry.path())?;
         File::open(entry.path().parent().unwrap())?.sync_all()?;
     }
     Ok(())
+}
+
+fn locate_previous(
+    backend: &IncusCli,
+    old: &Journal,
+    v: &mut SnapshotIntent,
+    expected: &str,
+) -> Result<bool> {
+    let role = v
+        .volume
+        .strip_prefix(&format!("{}-", old.instance))
+        .filter(|r| matches!(*r, "persist" | "persist-data"))
+        .ok_or("unknown prior volume role")?;
+    let prefix = format!(
+        "{}-{role}-retained-",
+        crate::local::retention_prefix(&old.instance)
+    );
+    let base = expected
+        .strip_suffix(&format!("/custom/prod_{}", v.volume))
+        .ok_or("prior volume path changed")?;
+    let current = storage::dataset("prod", &v.pool, &v.volume)?;
+    if current != expected {
+        return Err("prior pool changed".into());
+    }
+    storage::find_trial_ancestor(
+        current,
+        &format!("{base}/custom/prod_{prefix}"),
+        |id| {
+            v.volume = format!("{prefix}{id}");
+            Ok(backend.snapshot_exists("prod", v)?)
+        },
+        |d| Ok(crate::local::zfs("origin", d)?),
+    )
 }

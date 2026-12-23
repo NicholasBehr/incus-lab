@@ -499,7 +499,8 @@ fn finish(name: &str, upgraded: bool) -> Result<()> {
     execute(&mut command)
         .map_err(|e|format!("Deployment exists but its new recovery point is unconfirmed. Inspect backup status {name}, then deploy resume {name}. {e}"))?;
     if upgraded {
-        emit(name, Event::Phase("Health checks".into()));
+        println!("Recovery point verified for {name}.");
+        return Ok(());
     }
     let current = query("prod", &format!("instances/{name}"))?;
     if current["status"] == "Running" {

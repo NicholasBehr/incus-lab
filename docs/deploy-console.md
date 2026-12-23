@@ -157,7 +157,7 @@ the entire batch from starting. Use a named plan to review one service
 independently. A missing installed version requires operator inspection.
 
 Budget for three interruptions per step. The two captures each stop the
-guest briefly, and the rebuild requires a separate shutdown and startup.
+guest briefly. The rebuild includes an isolated boot and normal restart.
 An incremental candidate can reuse verified persistence chunks from a
 matching signed backup. The live check can still require full readback.
 Both root images receive full checks. Keep monthly repository verification
@@ -186,17 +186,20 @@ the upgrader takes a separate local snapshot of every owned volume before
 rebuilding. This snapshot includes committed writes up to shutdown. A loss
 of the host can also destroy that snapshot.
 
-The rebuilt guest starts before health and post-upgrade backup checks finish.
-Tailscale Serve and background workers can resume during that interval.
-For example, Paperless can accept uploads and consume files. A failed check
-leaves the recovery material in place and requires inspection. It never
-automatically discards later writes. Preserve the current volumes and
-reconcile new data before restoring an older point.
+The host disconnects the NIC, disables autostart and boots the new root
+on writable ZFS clones. A failed offline check triggers paired rollback to
+the original root and original volumes. Inspect the retained candidate,
+review the service and resolve the lifecycle marker. The failed fingerprint
+is skipped automatically. A manual retry after correction can clear it.
+Save diagnostic data before retrying. The next successful upgrade with a
+verified post-upgrade backup removes all recorded detached failed clones
+of this instance. It preserves shutdown recovery pairs and live ancestors.
 
-For services that cannot tolerate this gap, use manual upgrades. Quiesce
-all producers, including background ingestion, before the safety backup
-and keep them quiesced until health and the new backup are confirmed.
-Blocking Tailscale alone does not stop local writers.
+The host restores networking only after isolated health passes. Once it
+begins reconnecting, even a failed normal restart requires inspection.
+Never roll back automatically after this point. Continuous monitoring
+covers external reachability. See [offline upgrades](service-contract.md#offline-upgrades-and-recovery)
+and [pool safeguards](incus.md#resource-budgets).
 
 ## Restore, retire or recover
 

@@ -13,8 +13,8 @@
       # Five application guests (20 GiB) and the local Kafka broker (2 GiB).
       memory = "22GiB";
       disk = {
-        fast = "2560GiB";
-        bulk = "8TiB";
+        fast = null;
+        bulk = null;
       };
     };
     test = {

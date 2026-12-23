@@ -508,6 +508,24 @@
           touch "$out"
         '';
       }
+      // nixpkgs.lib.mapAttrs' (guest: _: {
+        name = "${guest}-offline";
+        value = import ./tests/guest-offline.nix {
+          inherit pkgs guest;
+          # PRs test the same payload before the release workflow adds the Git pin.
+          release = pkgs.runCommand "${guest}-offline-inputs" { } ''
+            mkdir -p "$out"
+            ln -s ${
+              self.packages.${system}."${guest}-container-image"
+            }/tarball/rootfs.tar.xz "$out/rootfs.tar.xz"
+            ln -s ${
+              self.packages.${system}."${guest}-container-metadata"
+            }/tarball/*.tar.xz "$out/metadata.tar.xz"
+            cd "$out"
+            sha256sum rootfs.tar.xz metadata.tar.xz > SHA256SUMS
+          '';
+        };
+      }) self.lib.guestReleases
       // nixpkgs.lib.mapAttrs' (name: host: {
         name = "host-${name}";
         value = host.config.system.build.toplevel;
