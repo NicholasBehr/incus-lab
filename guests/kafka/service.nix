@@ -164,7 +164,7 @@ in
     environment = {
       KAFKA_HEAP_OPTS = "-Xms256m -Xmx768m";
       LOG_DIR = "/run/kafka";
-      KAFKA_JVM_PERFORMANCE_OPTS = "-XX:ActiveProcessorCount=2 -XX:+UseG1GC";
+      KAFKA_JVM_PERFORMANCE_OPTS = "-XX:ActiveProcessorCount=${(import ./deployment.nix).cpu} -XX:+UseG1GC";
     };
     serviceConfig = {
       User = "broker";

@@ -4,6 +4,10 @@ let
   deployment = import ../guests/kafka/deployment.nix;
 in
 assert c.boot.isContainer;
+assert deployment.cpu == "1" && deployment.memory == "2GiB";
+assert
+  builtins.match ".*ActiveProcessorCount=1 .*" c.systemd.services.kafka.environment.KAFKA_JVM_PERFORMANCE_OPTS
+  != null;
 assert !deployment.nesting;
 assert builtins.attrNames deployment.volumes == [ "persist" ];
 assert deployment.volumes.persist.pool == "fast";

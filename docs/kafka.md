@@ -1,7 +1,7 @@
 # Incus event broker
 
 The Kafka guest runs a single combined KRaft controller and broker. The Incus
-container gets two CPUs, 3 GiB of memory and one 32 GiB native ZFS volume on
+container gets one CPU, 2 GiB of memory and one 32 GiB native ZFS volume on
 `fast`. KRaft metadata, partition logs, the server identity and Tailscale state
 live on `/persist`. The backup contract requests seven daily points at night.
 

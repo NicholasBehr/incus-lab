@@ -7,6 +7,7 @@ let
   policies = cfg: map (p: p.config) (seed cfg).projects;
   bridge = cfg: cfg.lab.network.guestBridges.incusbr0;
   requires = cfg: cfg.systemd.services.incus.requires;
+  prod = (lib.findFirst (p: p.name == "prod") null (seed cloud).projects).config;
   testProfile = lib.findFirst (p: p.project == "test") null (seed cloud).profiles;
   manifest = cfg: builtins.fromJSON cfg.environment.etc."incus-host.json".text;
 in
@@ -25,8 +26,11 @@ assert (manifest lab).render && (manifest lab).virtualMachines;
 assert lib.all (
   p: p."restricted.storage-pools.access" == "fast,bulk" && p ? "limits.disk.pool.bulk"
 ) (policies lab);
+assert prod."limits.memory" == "4GiB";
+assert prod."limits.disk.pool.fast" == "80GiB";
+assert lib.hasInfix "zfs_arc_max=402653184" cloud.boot.extraModprobeConfig;
 assert testProfile.config."limits.cpu" == "1";
-assert testProfile.config."limits.memory" == "1GiB";
+assert testProfile.config."limits.memory" == "512MiB";
 assert testProfile.devices.root.size == "4GiB";
 assert (pools cloud) == [ "fast" ];
 assert (manifest cloud).profiles == [ "default" ];

@@ -15,8 +15,8 @@ def validate(devices, root_uuid):
     disk = disks[0]
     if (disk["name"], disk["type"], disk["pttype"]) != ("sda", "disk", "gpt"):
         raise ValueError("expected GPT on /dev/sda")
-    if disk["size"] < 160_000_000_000 or disk["ro"] or disk["fstype"]:
-        raise ValueError("expected a writable 160 GB or larger system disk")
+    if disk["size"] < 80_000_000_000 or disk["ro"] or disk["fstype"]:
+        raise ValueError("expected a writable 80 GB or larger system disk")
     if not re.fullmatch("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", root_uuid):
         raise ValueError("missing Debian root UUID")
     root = False

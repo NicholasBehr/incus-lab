@@ -11,7 +11,6 @@ sed -e 's|^\. /etc/os-release|ID=debian|' \
     -e "s/@sha256@/$(printf good | sha256sum | cut -d' ' -f1)/g" "$1" >bootstrap
 sed -e "s|/run/|$workdir/run/|g" -e '/^export PATH=/d' \
     -e 's|/proc/meminfo|memory|' "$2" >wizard
-echo 'MemTotal: 16000000 kB' >memory
 findmnt() { echo a41de13f-3fc1-4ae1-9067-52b8aa341438; }
 systemctl() { echo "$1" >>"$workdir/actions"; }
 curl() {
@@ -28,14 +27,14 @@ sync() { :; }
 udevadm() { :; }
 lsblk() { :; }
 zpool() { :; }
-nproc() { echo 4; }
+nproc() { echo "${cpus:-2}"; }
 python3() { :; }
 nix-store() { :; }
 # shellcheck disable=SC2016
 mkpasswd() { cat >/dev/null; echo '$y$fixture'; }
 interrupt() { echo partition >>actions; return 77; }
 export -f findmnt systemctl curl tar kexec sync udevadm lsblk zpool nproc python3 nix-store mkpasswd interrupt
-export workdir revision=fixture target=fixture partition=interrupt guard=fixture minimumKiB=15000000
+export workdir revision=fixture target=fixture partition=interrupt guard=fixture
 for scenario in offline corrupt truncated intact; do
   : >actions
   rc=0
@@ -48,10 +47,14 @@ for scenario in offline corrupt truncated intact; do
 done
 : >actions
 confirm='ERASE incus-cloud /dev/sda'
-for choice in cancel mismatch interrupted replay; do
+for choice in cpu ram cancel mismatch interrupted replay; do
+  export cpus=2
+  echo "MemTotal: 3700000 kB" >memory
   reply=$confirm
   repeat=example-password
   case "$choice" in
+    cpu) cpus=1 ;;
+    ram) echo "MemTotal: 3699999 kB" >memory ;;
     cancel) reply=cancel ;;
     mismatch) repeat=wrong ;;
   esac
@@ -63,7 +66,7 @@ $repeat" || rc=$?
   [[ $rc != 0 ]]
   ! grep -q example-password log || exit 1
   case "$choice" in
-    cancel|mismatch) [[ ! -s actions && ! -f run/partitioning-started ]] ;;
+    cpu|ram|cancel|mismatch) [[ ! -s actions && ! -f run/partitioning-started ]] ;;
     interrupted) [[ $rc == 77 && -f run/partitioning-started && $(cat actions) == partition ]] ;;
     replay) [[ $rc == 1 && $(cat actions) == partition ]] ;;
   esac
