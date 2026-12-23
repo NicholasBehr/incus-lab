@@ -585,7 +585,13 @@ pub fn operate(
         action.readonly() || sid.is_some(),
         "Select exactly one service",
     )?;
-    let records = workstation::vault_records(cfg, sid)?;
+    let mut records = workstation::vault_records(cfg, sid)?;
+    records.sort_by(|a, b| {
+        a.1["name"]
+            .as_str()
+            .cmp(&b.1["name"].as_str())
+            .then_with(|| a.0.cmp(&b.0))
+    });
     let mut failed = false;
     if sid.is_none() {
         let local = evidence::state(cfg)?;
@@ -635,7 +641,7 @@ pub fn operate(
         return Ok(());
     }
     // Only read-only work is concurrent. Each worker owns one repository lock,
-    // independent SSH pins and Borg state. Render complete reports in vault order.
+    // independent SSH pins and Borg state. Render complete reports in service order.
     let reports = workstation::parallel(&records, |record| {
         let (_, issues, report) = Service::open(&op, record)?.inspect()?;
         Ok((report, !issues.is_empty()))

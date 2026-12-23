@@ -29,6 +29,25 @@ def execute(*args):
 
 
 def prepare():
+    result = subprocess.run(["backup", "inventory"], text=True, capture_output=True)
+    assert result.returncode and "trusted workstation" in result.stderr
+    assert len(result.stderr.splitlines()) < 4
+    # Emulate a new terminal pointing at an unavailable system agent.
+    # The user's alternate socket belongs to a real ephemeral OpenSSH agent.
+    start = admin / "start"
+    original = start.read_text()
+    try:
+        start.write_text(original.replace('\n"$@"', """
+mkdir -p "$HOME/.1password"
+ln -s "$SSH_AUTH_SOCK" "$HOME/.1password/agent.sock"
+SSH_AUTH_SOCK="$HOME/missing.sock" "$@"
+"""))
+        probe = c["client"]("check-profile")
+        probe.finish(60)
+        assert b"Selected 1Password" in probe.buffer
+    finally:
+        start.write_text(original)
+        (admin / ".1password/agent.sock").unlink(missing_ok=True)
     checkout = root / "checkout"
     # The fixture's Debian root has no NixOS activation. Recreate the
     # enrollment stub on every boot during its synthetic health check.
@@ -95,7 +114,27 @@ def create(service, kind):
     assert "1.0.3" in execute("status", service)
 
 
+def check_dispatch_time():
+    # The isolated host has no window timers. Give it one randomized
+    # calendar timer and compare the CLI against the actual queue.
+    name = "backup-guests-window@night.timer"
+    timer = Path("/run/systemd/system") / name
+    assert not timer.exists() and not json.loads(run("systemctl", "list-timers", "--all", "--output=json", name))
+    timer.write_text("[Timer]\nOnCalendar=*-*-* 03:15:00\nRandomizedDelaySec=3600\nUnit=basic.target\n")
+    try:
+        run("systemctl", "daemon-reload")
+        run("systemctl", "start", name)
+        queued, = json.loads(run("systemctl", "list-timers", "--all", "--output=json", name))
+        rows = json.loads(run("backup", "status", "--json"))["services"]
+        assert rows and all(r["next_dispatch"] == queued["next"] // 1_000_000 for r in rows)
+    finally:
+        run("systemctl", "stop", name)
+        timer.unlink()
+        run("systemctl", "daemon-reload")
+
+
 def upgrade():
+    check_dispatch_time()
     for kind in ("container", "virtual-machine"):
         service = "hostlab-restore-" + kind
         skipped = subprocess.run(
@@ -157,6 +196,14 @@ def upgrade():
             kind, "three"
         )
         execute("health", service)
+        jobs = json.loads(run("backup", "jobs", "--json"))["jobs"]
+        for phase in ("pre-upgrade", "post-upgrade"):
+            captures = [j["services"][service] for j in jobs if j["command"] == f"{phase} {service}"]
+            assert len(captures) == 2 and len({row["archive"] for row in captures}) == 2
+            assert all(row["transfer_ms"] > 0 and row["phase"] == "Completed" for row in captures)
+        detail = run("backup", "history", service, "--latest", "--details")
+        assert "post-upgrade " + service in detail and "Borg average" in detail
+        assert "post-upgrade " + service in run("backup", "doctor", service)
     assert baselines() == before, "incremental upgrade unexpectedly renewed full readback"
     assert "No newer" in execute("upgrade", "--all", "--plan")
 

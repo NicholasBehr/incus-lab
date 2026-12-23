@@ -43,9 +43,10 @@ impl<'a> JobIndex<'a> {
         for summary in saved {
             for (service, row) in &summary.services {
                 let job = Job { summary, row };
-                if !summary.command.starts_with("fleet ") {
-                    index.latest.entry(service).or_insert(job);
+                if summary.command.starts_with("fleet ") {
+                    continue;
                 }
+                index.latest.entry(service).or_insert(job);
                 if let Some(archive) = row.archive.as_deref() {
                     index.captures.entry(archive).or_insert(job);
                 }
@@ -178,6 +179,7 @@ fn inspect(
         i.name,
         point.recovery_point
     );
+    info["archive"] = json!(archive);
     let baseline = backup_guests::archive::verification_baseline(&id.repository_id, &archive);
     if let Some((full, _)) = &baseline {
         info["full_read"] = json!(full);
@@ -242,6 +244,40 @@ pub fn status(only: Option<&str>, json_output: bool, details: bool, mode: &str) 
     Err("backup state is changing. Retry status".into())
 }
 
+// The timer queue is display-only. Protection deadlines use the contract.
+fn queued_timers() -> Vec<Value> {
+    Command::new("systemctl")
+        .args([
+            "list-timers",
+            "--all",
+            "--output=json",
+            "backup-guests-window@*.timer",
+        ])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| serde_json::from_slice(&out.stdout).ok())
+        .unwrap_or_default()
+}
+
+fn dispatch(row: &Value, timers: &[Value], now: u64) -> Option<u64> {
+    let windows = row["windows"].as_array()?;
+    timers
+        .iter()
+        .filter_map(|timer| {
+            let window = timer["unit"]
+                .as_str()?
+                .strip_prefix("backup-guests-window@")?
+                .strip_suffix(".timer")?;
+            let time = timer["next"].as_u64()? / 1_000_000;
+            (time >= now
+                && time <= now.saturating_add(26 * 3600)
+                && windows.iter().any(|w| w == window))
+            .then_some(time)
+        })
+        .min()
+}
+
 fn status_attempt(
     cfg: &Settings,
     only: Option<&str>,
@@ -266,6 +302,11 @@ fn status_attempt(
         .filter(|n| only.is_none_or(|s| s == n.as_str()))
         .collect();
     let names = names.into_iter().collect::<Vec<_>>();
+    let timers = if cfg.scheduling {
+        queued_timers()
+    } else {
+        Vec::new()
+    };
     let rows = fleet::map(&names, cfg.read_workers, |&name| {
         let live = plan.instances.iter().find(|i| i.name == *name);
         let b = records
@@ -414,6 +455,7 @@ fn status_attempt(
         };
         info["retryable"] = json!(!matches!(phase, "blocked" | "retired"));
         info["next"] = json!(next);
+        info["next_dispatch"] = json!(dispatch(&info, &timers, now));
         info["healthy"] = json!(
             phase == "retired"
                 || (phase == "protected"
@@ -475,7 +517,13 @@ fn status_attempt(
                     .map(lifecycle::restore::capture_time)
                     .unwrap_or_else(|| "-".into())
             };
-            let job = jobs.latest.get(text("name")).copied();
+            let job = jobs.latest.get(text("name")).copied().filter(|j| {
+                j.row
+                    .archive
+                    .as_deref()
+                    .is_none_or(|archive| archive == text("archive"))
+                    || j.outcome() != "completed"
+            });
             let local = |key: &str| {
                 r[key]
                     .as_u64()
@@ -515,13 +563,22 @@ fn status_attempt(
                 println!(
                     "  Repository {}   Catalog {}   Capacity {}
   Last capture {}   Capture baseline {}   Last full repository check {scrub}
-  Next window {} host time   Retention {}",
+  {}   Retention {}",
                     text("repository"),
                     text("catalog"),
                     text("capacity"),
                     time("last_capture"),
                     time("full_read"),
-                    local("next_window"),
+                    if !cfg.scheduling {
+                        "Scheduling disabled".into()
+                    } else if r["next_dispatch"].is_u64() {
+                        format!("Next dispatch {} host time", local("next_dispatch"))
+                    } else {
+                        format!(
+                            "Next window opens {} host time (timer unavailable)",
+                            local("next_window")
+                        )
+                    },
                     text("retention")
                 );
                 if let Some(job) = job {
@@ -617,6 +674,18 @@ fn status_attempt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pending_dispatch_wins_over_next_nominal_window() {
+        let row = json!({"windows":["night","afternoon"],"next_window":9000});
+        let timers = json!([
+            {"unit":"backup-guests-window@morning.timer","next":1500000000},
+            {"unit":"backup-guests-window@night.timer","next":9_000_000_000_u64},
+            {"unit":"backup-guests-window@afternoon.timer","next":2000000000}
+        ]);
+        assert_eq!(dispatch(&row, timers.as_array().unwrap(), 1000), Some(2000));
+        assert_eq!(dispatch(&row, timers.as_array().unwrap(), 2100), Some(9000));
+        assert_eq!(dispatch(&row, &[], 1000), None);
+    }
     #[test]
     fn history_follows_the_archive_while_status_follows_the_latest_attempt() {
         let job = |id: &str, command: &str, phase: &str, archive: Option<&str>| Summary {

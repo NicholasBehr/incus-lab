@@ -14,7 +14,7 @@ mod recovery;
 mod storage;
 mod vault;
 pub use enrollment::session;
-pub use onboarding::{agent, profile, select_keys, terminal};
+pub use onboarding::{profile, select_keys, terminal};
 pub use recovery::{inspect_point, point_time, recover};
 pub(crate) use storage::storage_command;
 pub use storage::{check_access, storage_config, transaction};
@@ -183,7 +183,7 @@ pub fn main(args: &[String]) -> Result<()> {
     if action == "compact" && rest == ["--rehearse"] {
         return maintenance::rehearse();
     }
-    agent()?;
+
     let default = home()?.join(".config/backup-admin/profile.json");
     let temp = tempfile::tempdir()?;
     let work = temp.path();

@@ -1,5 +1,8 @@
 use super::*;
-use std::{io::IsTerminal, os::unix::fs::FileTypeExt};
+use std::{
+    io::IsTerminal,
+    os::unix::fs::{FileTypeExt, MetadataExt},
+};
 
 const DOCUMENT: &str = "backup-admin-profile.json";
 const ADDRESS: &str = "[A-Za-z0-9][A-Za-z0-9.-]*";
@@ -17,24 +20,64 @@ pub fn terminal() -> Result<()> {
     )
 }
 
-// Called at program startup before creating any worker threads.
-pub fn agent() -> Result<()> {
-    if env::var_os("SSH_AUTH_SOCK").is_none_or(|v| v.is_empty()) {
-        for path in [
-            "Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock",
-            ".1password/agent.sock",
-        ] {
-            let candidate = home()?.join(path);
-            if candidate
-                .metadata()
-                .is_ok_and(|m| m.file_type().is_socket())
-            {
-                env::set_var("SSH_AUTH_SOCK", candidate);
-                break;
-            }
+fn lists_keys(list: &str, keys: [&str; 2]) -> bool {
+    keys.iter().all(|key| {
+        list.lines()
+            .any(|line| line.split_whitespace().take(2).eq(key.split_whitespace()))
+    })
+}
+
+// During single-threaded setup only. Never retry a refused signature on
+// another agent. Public identity discovery precedes both possession proofs.
+fn choose_agent(keys: [&str; 2]) -> Result<()> {
+    let offers = |socket: &Path| {
+        capture(
+            Command::new("ssh-add")
+                .arg("-L")
+                .env("SSH_AUTH_SOCK", socket),
+            b"",
+            1024 * 1024,
+            10,
+        )
+        .is_ok_and(|(status, out, _)| {
+            status == 0 && lists_keys(&String::from_utf8_lossy(&out), keys)
+        })
+    };
+    let current = env::var_os("SSH_AUTH_SOCK").filter(|v| !v.is_empty());
+    if current.as_deref().is_some_and(|v| offers(Path::new(v))) {
+        return Ok(());
+    }
+    for relative in [
+        "Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock",
+        ".1password/agent.sock",
+    ] {
+        let candidate = home()?.join(relative);
+        if candidate
+            .metadata()
+            .is_ok_and(|m| m.file_type().is_socket() && m.uid() == unsafe { libc::geteuid() })
+            && offers(&candidate)
+        {
+            env::set_var("SSH_AUTH_SOCK", candidate);
+            println!("SSH agent   Selected 1Password for both profile keys");
+            return Ok(());
         }
     }
-    Ok(())
+    // Explicit agents can support signing without listing public keys.
+    require(
+        current.is_some(),
+        "Enable the vault in the 1Password SSH agent or set SSH_AUTH_SOCK.",
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn agent_requires_both_exact_identities() {
+    let keys = ["ssh-ed25519 one", "ssh-ed25519 two"];
+    assert!(lists_keys(
+        "ssh-ed25519 two signer\nssh-ed25519 one storage",
+        keys
+    ));
+    assert!(!lists_keys("ssh-ed25519 one\nssh-ed25519 twoX", keys));
 }
 
 pub fn profile(path: &Path) -> Result<Value> {
@@ -70,10 +113,6 @@ fn public_field(vault: &str, item: &str) -> Result<String> {
 
 pub fn select_keys(cfg: &Value, work: &Path) -> Result<()> {
     terminal()?;
-    require(
-        env::var_os("SSH_AUTH_SOCK").is_some_and(|v| !v.is_empty()),
-        "supply a dedicated SSH agent for this session",
-    )?;
     let t = &cfg["trust"];
     let stored=public_field(s(&t["vault"])?,s(&cfg["maintenanceItem"])?).map_err(|_|"Cannot read the pinned 1Password SSH item's public key. Check the vault, item and desktop approval.")?;
     require(stored==cfg["storageKey"],"Storage key mismatch between 1Password and the trusted profile. Stop and check the key rotation.")?;
@@ -81,6 +120,7 @@ pub fn select_keys(cfg: &Value, work: &Path) -> Result<()> {
         "Storage     {}  (1Password public key matches profile)",
         t["storage"].as_str().unwrap_or("administrator")
     );
+    choose_agent([s(&cfg["storageKey"])?, s(&cfg["signingKey"])?])?;
     for (key, label) in [
         ("storageKey", "storage administrator"),
         ("signingKey", "receipt signer"),

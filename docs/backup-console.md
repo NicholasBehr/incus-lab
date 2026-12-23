@@ -12,12 +12,22 @@ backup enroll paperless --plan
 backup enroll paperless
 ```
 
+To make both consoles available across terminal sessions, run
+`nix profile add path:.#backup` from the reviewed checkout instead of defining
+the shell function. Reinstall from the matching checkout after host upgrades.
+
 Run `backup init` once if there is no profile. For a replacement workstation,
 restore the reviewed profile from the vault and verify its pins independently.
 The default is `~/.config/backup-admin/profile.json`. To select a different
 profile use `backup --profile FILE COMMAND ...`. The host installs its own
 `backup` executable. Never copy the workstation profile, agent or vault
 credentials onto the host to run it.
+
+For operations that require the two administrative keys, the CLI checks the
+current SSH agent first. If it does not list both keys, the CLI looks for a
+user-owned 1Password agent socket on macOS or Linux that lists both. It
+still requires both signature proofs. A refused signature ends the operation.
+The selection applies only to the current command.
 
 ## Choosing the command
 
@@ -200,3 +210,18 @@ The original host and workstation commands remain available for diagnosis
 and separate-console recovery. A failed remote command never authorizes
 automatic release of an exclusion, rollback, credential replacement or a
 second destructive operation.
+
+## Reading timing and transfer details
+
+`backup doctor` shows the next systemd dispatch in host time, including
+randomized delay. The nominal window in `next_window` still determines
+freshness. The optional `next_dispatch` field comes from the systemd queue.
+If the queue cannot be read, check the timer on the host before assuming a
+capture will run.
+
+`backup jobs` includes scheduled runs and separate pre-upgrade and
+post-upgrade captures. Use `backup history NAME --details` to match timings
+and transfer totals to each archive. Old captures without measurements
+show a dash. The Borg averages divide protocol bytes by the sum of sampled
+Borg operation durations, including verification. They exclude guest
+shutdown and rebuild time. A deployment can include several captures.

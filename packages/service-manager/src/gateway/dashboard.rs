@@ -82,14 +82,21 @@ pub(super) fn jobs(fleet: bool, json: bool) -> Result<()> {
     )?;
     for r in rows {
         let (tx, rx) = totals(&r);
+        let bytes = |v| {
+            if r.services.is_empty() {
+                "—".into()
+            } else {
+                size(v)
+            }
+        };
         writeln!(
             out,
             "{}  {:12}  {:8}  {:10}  {:10}  {}",
             r.id,
             r.state,
             elapsed(&r),
-            size(tx),
-            size(rx),
+            bytes(tx),
+            bytes(rx),
             r.command.trim_start_matches("fleet ")
         )?;
     }
@@ -181,6 +188,11 @@ fn frame(job: &Summary, active: bool, color: bool) -> Vec<String> {
         lines.push(format!(
             "{name:name_width$}  {label}  {up:>11}  {down:>11}  {time:>8}"
         ));
+        if !active {
+            if let Some(rates) = row.average_rates() {
+                lines.push(format!("  {rates}"));
+            }
+        }
         if job.services.len() == 1 || !counter.is_empty() {
             let cached = if row.image_cached {
                 "   image cached"

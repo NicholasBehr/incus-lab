@@ -1645,10 +1645,14 @@ fn history(scope: &cli::Scope) -> Result<(), String> {
                 println!("  Captured  {}", capture_time(meta.capture_timestamp_unix));
                 if let Some(job) = job {
                     println!(
-                        "  Job       {}   Root image receipt reused   {}",
+                        "  Job       {}   {}   Root image receipt reused   {}",
                         job.summary.id,
+                        job.summary.command,
                         if job.row.image_cached { "yes" } else { "no" }
                     );
+                }
+                if let Some(rates) = job.and_then(|j| j.row.average_rates()) {
+                    println!("  {rates}");
                 }
                 if let Some(b) = &m.binding {
                     println!(
@@ -2090,12 +2094,19 @@ fn main() {
                 } else {
                     CaptureMode::AfterRotation
                 };
-                return run_backup_locked(&store, Some(&args[2]), None, mode);
+                let phase = if args[1] == "rotation-capture" {
+                    "pre-upgrade"
+                } else {
+                    "post-upgrade"
+                };
+                return operation_progress::record_job(&format!("{phase} {}", args[2]), || {
+                    run_backup_locked(&store, Some(&args[2]), None, mode)
+                });
             }
             if args.len() != 3 || !backup_guests::policy::WINDOWS.contains(&args[2].as_str()) {
                 return Err("expected dispatch night|morning|afternoon|evening".into());
             }
-            operation_progress::scheduled(&args[2], || {
+            operation_progress::record_job(&format!("dispatch {}", args[2]), || {
                 let store = capture_store(Path::new("/var/lib/incus-backup/journals"), true)?;
                 run_backup_locked(&store, None, None, CaptureMode::Scheduled(&args[2]))
             })
