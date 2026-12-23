@@ -466,7 +466,9 @@ def offline(count=2):
         point,=[p for p in json.loads(run(backup,"history",name,"--json")) if p["archive"] not in before]
         sid=point["manifest"]["binding"]["service_id"]
         binding=json.loads((registry/(sid+".json")).read_text())
-        base=Path("/var/lib/incus-backup-credentials")/sid/binding["generation"]
+        base=Path("/var/lib/incus-backup-credentials")/sid
+        if binding.get("generation"):
+            base /= binding["generation"]
         env=dict(PATH=os.environ["PATH"],HOME="/root",BORG_REMOTE_PATH="borg-1.4",
                  BORG_RSH=f"ssh -F /dev/null -i {base}/ssh-key -oIdentityAgent=none -oIdentitiesOnly=yes -oStrictHostKeyChecking=yes -oUserKnownHostsFile={base}/known-hosts",
                  BORG_PASSCOMMAND=f"cat {base}/passphrase")
