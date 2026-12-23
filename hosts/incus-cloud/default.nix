@@ -16,11 +16,12 @@
     workers = 1;
     budgets = {
       prod = {
-        memory = "10GiB";
-        disk.fast = "88GiB";
+        # Allow one fenced recovery copy alongside the active Kafka guest.
+        memory = "4GiB";
+        disk.fast = "80GiB";
       };
       test = {
-        memory = "1GiB";
+        memory = "512MiB";
         cpu = 1;
         disk.fast = "4GiB";
       };
@@ -59,7 +60,7 @@
     configurationLimit = 4;
   };
   boot.zfs.devNodes = lib.mkForce "/dev/disk/by-partuuid";
-  boot.extraModprobeConfig = "options zfs zfs_arc_max=1610612736";
+  boot.extraModprobeConfig = "options zfs zfs_arc_max=402653184";
   systemd.services.incus.unitConfig.RequiresMountsFor = [
     "/persist"
     "/var/lib/incus"

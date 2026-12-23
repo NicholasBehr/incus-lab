@@ -18,7 +18,7 @@ class Guard(unittest.TestCase):
             "name": "sda",
             "type": "disk",
             "pttype": "gpt",
-            "size": 160_000_000_000,
+            "size": 80_000_000_000,
             "fstype": None,
             "ro": False,
             "children": [
@@ -57,7 +57,7 @@ class Guard(unittest.TestCase):
             {"ro": True},
             {"name": "sdb"},
             {"fstype": "zfs_member"},
-            {"size": 159_999_999_999},
+            {"size": 79_999_999_999},
             {"pttype": "dos"},
             {"children": []},
             {"children": self.disk["children"] * 2},

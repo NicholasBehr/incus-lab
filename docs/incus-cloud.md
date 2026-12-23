@@ -68,8 +68,8 @@ including `cloud-init.yml`. An existing kit is never reused. Keep the tar
 and your independently trusted public key separately. A test build or
 an unpublished Git checkout cannot produce an approved kit.
 
-For a first trial look for the x86 CX43 in Germany on the
-[provider sizing page](https://www.hetzner.com/cloud/cost-optimized/).
+For a first trial look for the x86 CPX22 in Germany on the
+[provider sizing page](https://www.hetzner.com/cloud/).
 Confirm availability, actual local disk size, price including IPv4 and the
 server location in the console. Choose a larger x86 plan if needed. Do not
 substitute an Arm server or a smaller root plus an attached Volume.
@@ -80,7 +80,7 @@ rules empty for the pilot and verify the firewall is attached at creation.
 ## Fresh machine
 
 1. In the Hetzner Console create one new Debian x86_64 server with at least
-   four vCPUs, 16 GiB RAM and a writable GPT disk of at least 160,000,000,000
+   two vCPUs, 4 GB RAM and a writable GPT disk of at least 80,000,000,000
    bytes. Use IPv4 and optionally IPv6. Attach no Volumes. Apply a deny-inbound
    cloud firewall at creation. Permit outbound DNS, HTTPS, package repositories
    and Tailscale. Keep public SSH closed, even during installation. No SSH key
@@ -110,9 +110,16 @@ rules empty for the pilot and verify the firewall is attached at creation.
    admin login and machine identity survive, and Incus preseed is idempotent.
 
 This is a single-device pool. Keep space for /nix, generations, imports,
-snapshots and restores. The 88 GiB prod and 4 GiB test limits are admission
-ceilings. Only the fast pool is present. The cloud rejects unsupported release
-contracts. Automatic image synchronization stays off until GitHub enrollment.
+snapshots and restores. Run one Kafka container (1 CPU, 2 GiB RAM, 8 GiB
+root and 32 GiB persistence). Production allows 4 GiB RAM and 80 GiB of
+logical disk quotas so a stopped, fenced predecessor can coexist with its
+replacement during restore. These quotas exceed physical capacity. Before
+restoring, verify actual free space covers the incoming data, root and
+working space while retaining the old copy. Resize first if necessary.
+Keep test guests stopped during recovery. The test project allows 512 MiB
+and 4 GiB disk. ZFS ARC is capped at 384 MiB. Only the fast pool is present.
+The cloud rejects unsupported release contracts.
+Automatic image synchronization stays off until GitHub enrollment.
 Manual sync selects Kafka. Backup scheduling, recurring verification, incremental
 rotation and event publishing stay off during bootstrap. Do not create real
 workloads until workstation trust, enrollment, recovery and timers are ready.
@@ -145,7 +152,8 @@ inspection first. Do not force ZFS imports. For a bad generation use the
 previous GRUB entry. A generation rollback does not undo data migrations.
 
 The restricted Incus fixture uses `incus-cloud-test-installer`, serial console,
-a smaller memory threshold, the Incus VM agent and disabled backup integration.
+the Incus VM agent and disabled backup integration. Both installers require
+at least 3,700,000 KiB of kernel-visible memory to allow for reserved RAM.
 Never publish this artifact. Test user data with a synthetic signer and a
 local HTTPS mirror. Verify refused corrupt inputs, installation, two boots,
 storage and networking. Provider acceptance additionally requires a disposable
@@ -159,7 +167,8 @@ Run these checks separately on x86_64 Linux. Use the one-job procedure in
 the repository instructions when memory is limited.
 
 - Build `checks.x86_64-linux.cloud-host` to compare site invariants, run disk
-  and address refusal tests and simulate a truncated, corrupted or unavailable
+  and address refusal tests, reject insufficient CPU or memory and simulate
+  a truncated, corrupted or unavailable
   download. The Nix sandbox also simulates console cancellation, mismatched
   passwords and an interrupted partitioner followed by a repeat attempt.
 - Build `incus-cloud-test-installer` and generate a throwaway manifest with
@@ -168,8 +177,8 @@ the repository instructions when memory is limited.
   the signed manifest and require the renderer to fail with empty stdout.
   Restore the original manifest and render again.
 - Create a disposable x86_64 Debian VM in the restricted test project with
-  a serial console, four vCPUs, at least 5 GiB RAM, Secure Boot off and one
-  160 GiB SCSI root disk. Check disk identity before continuing. Validate
+  a serial console, two vCPUs, 4 GiB RAM, Secure Boot off and one
+  80 GB SCSI root disk. Check disk identity before continuing. Validate
   user data using `cloud-init schema`. For offline release testing, serve
   only the test tar from a loopback HTTPS server inside Debian with a
   temporary trusted localhost certificate. Change the download URL in the
@@ -182,8 +191,17 @@ the repository instructions when memory is limited.
   in the root dataset and one in /persist. Reboot and verify only the latter
   survives and the ID matches. Test an unprivileged container on both address
   families, check the metadata drop counter and require VM and nesting
-  requests to fail. On a disposable fixture only, rename the pristine root
-  snapshot under the lifecycle lock and check that normal boot is blocked.
+  requests to fail.
+- To exercise Kafka on this disposable VM, record the default test limits
+  first. In the nested test project only, mirror the production disk and
+  memory ceilings and allow two CPUs for the restore pair. Import the Kafka
+  guest with synthetic TLS credentials, check the single CPU and 2 GiB
+  cgroup limit, then write and read records on all seven topics. Stop the
+  broker before taking a persistence snapshot. Start a fresh container with
+  a copy of that snapshot and the matching test volume marker. Verify the
+  original cluster ID and every record while the predecessor stays stopped.
+- Finally, on a disposable fixture only, rename the pristine root snapshot
+  under the lifecycle lock and check that normal boot is blocked.
 - Separately boot the seven-disk lab workshop and check both pools, preseed
   and failed units. Repeat the [backup integration tests](backup-testing.md)
   on the nested backup fixture with synthetic repositories for both guest

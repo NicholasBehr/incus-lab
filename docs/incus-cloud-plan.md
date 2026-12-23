@@ -11,7 +11,7 @@ No cloud server has been provisioned.
 
 Run two independent Incus installations from one pinned flake. The lab must boot, deploy, back up and recover without the cloud, and vice versa. The workstation coordinates them over Tailscale. Neither host needs administrative access to the other. Loss of Kafka must never block a lifecycle operation.
 
-Start with one manually purchased Hetzner Cloud x86_64 server in Germany, one local disk, native ZFS and unprivileged containers. Target 4–8 vCPUs, 16 GiB RAM and at least 160 GB advertised disk for the pilot. Validate actual usable bytes before purchase and installation. Kafka is the first workload. Keep the lab's existing five services in place.
+Start with one manually purchased Hetzner Cloud x86_64 server in Germany, one local disk, native ZFS and unprivileged containers. Target the CPX22 with 2 vCPUs, 4 GB RAM and at least 80 GB advertised disk for the pilot. Validate actual usable bytes before purchase and installation. Kafka is the first workload. Keep the lab's existing five services in place.
 
 Use the Hetzner Console for purchase, firewall attachment, emergency console, rescue and deletion. Use cloud-init only to launch a pinned RAM installer. Use Nix, Disko and the existing Rust tools from there. No Terraform, provider API token, permanent bootstrap key, public SSH, Incus cluster, external Volume, second broker, dashboard or automated failover in this release. A single cloud host is a single point of failure for the broker. Both sites still depend on the same backup provider.
 

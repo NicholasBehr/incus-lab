@@ -10,8 +10,8 @@ udevadm settle
 lsblk -o NAME,SIZE,TYPE,MODEL,SERIAL,FSTYPE
 python3 "$guard" disk
 test "$(uname -m)" = x86_64
-test "$(nproc)" -ge 4
-test "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)" -ge "$minimumKiB"
+test "$(nproc)" -ge 2
+test "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)" -ge 3700000
 test -z "$(zpool list -H -o name)"
 test ! -e /run/partitioning-started
 test ! -e /mnt/etc/NIXOS

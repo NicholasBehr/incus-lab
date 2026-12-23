@@ -13,7 +13,7 @@
     size = "32GiB";
   };
   nesting = false;
-  cpu = "2";
-  memory = "3GiB";
+  cpu = "1";
+  memory = "2GiB";
   health = [ [ "/run/current-system/sw/bin/kafka-deployment-health" ] ];
 }

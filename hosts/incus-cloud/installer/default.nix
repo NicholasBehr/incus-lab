@@ -17,7 +17,6 @@ let
     target=${build.toplevel}
     partition=${build.diskoScript}
     guard=${./guard.py}
-    minimumKiB=${if fixture then "4800000" else "15000000"}
     ${builtins.readFile ./install.sh}
   '';
 in
