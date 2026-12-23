@@ -104,7 +104,9 @@ fn inventory(selected: &[&str], images: &[Value]) -> Result<Vec<Value>> {
 }
 fn next(row: &Value) -> &'static str {
     match row["phase"].as_str().unwrap_or_default() {
-        "protected" if !row["upgrade"].is_null() && row["instance"] == "Running" => "upgrade",
+        "protected" if row["instance"] != "Running" || row["available"].is_null() => "inspect",
+        "protected" if !row["upgrade"].is_null() => "upgrade",
+        "protected" if row["current"].is_null() => "inspect",
         "protected" | "retired" => "-",
         "escrow" if row["instance"].as_str().is_some_and(|v| !v.is_empty()) => "backup enroll",
         "enroll" => "backup enroll",
@@ -187,85 +189,136 @@ fn review(values: &[&str]) -> Result<Vec<Value>> {
     } else {
         &values[..1]
     };
+    let mut blocked = 0;
+    let mut unchanged = 0;
     for row in inventory(selected, &images)? {
-        let service = name(s(&row["name"])?)?;
-        let fp = if let Some(v) = values.get(1) {
-            require(
-                version(v)? > version(s(&row["current"])?)?,
-                "Choose a newer release. Use backup restore to go back with matching data.",
-            )?;
-            &images
-                .iter()
-                .find(|i| i["kind"] == row["kind"] && i["version"] == *v)
-                .ok_or(
-                    "Release unavailable. Check deploy images and import the verified release.",
-                )?["image"]
-        } else {
-            &row["upgrade"]
-        };
-        if fp.is_null() {
-            require(
-                row["phase"] == "retired"
-                    || (!row["root"].is_null()
-                        && !row["current"].is_null()
-                        && !row["available"].is_null()),
-                &format!("{service} has no comparable release. Inspect deploy images and status."),
-            )?;
-            continue;
-        }
-        require(
-            row["phase"] == "protected" && row["instance"] == "Running",
-            &format!("{service} is not running and protected. Inspect deploy status."),
-        )?;
-        let response = read(Command::new(DEPLOY_BIN).args([
-            "upgrade-path",
-            "prod",
-            service,
-            hexid(s(fp)?, 64)?,
-        ]))?;
-        let reviewed = &response["review"];
-        let plan = &reviewed["route"];
-        let steps = list(&plan["steps"])?;
-        require(
-            reviewed["service"] == service
-                && plan["from"] == row["root"]
-                && steps.last().is_some_and(|i| i["image"] == *fp),
-            "Release changed. Review again.",
-        )?;
-        print!("{service} {}", s(&row["current"])?);
-        for step in steps {
-            print!(" → {}", s(&step["version"])?)
-        }
-        println!();
-        print!("{}", s(&response["summary"])?);
-        for pair in steps.windows(2) {
-            let step = &pair[1];
-            println!(
-                "Then {}   root {:.12}   revision {:.12}",
-                s(&step["version"])?,
-                s(&step["image"])?,
-                s(&step["revision"])?
-            );
-            for field in [
-                "cpu",
-                "memory",
-                "root_size",
-                "volumes",
-                "profile",
-                "nesting",
-                "intel_render",
-                "backup",
-            ] {
-                let a = &pair[0]["spec"][field];
-                let b = &step["spec"][field];
-                if a != b {
-                    println!("  {field}   {a} → {b}")
-                }
+        match review_service(&row, &images, values.get(1).copied()) {
+            Ok(Some(plan)) => plans.push(plan),
+            Ok(None) => unchanged += 1,
+            Err(error) => {
+                println!("{}   BLOCKED   {error}", cell(&row, "name"));
+                blocked += 1;
             }
         }
-        plans.push(reviewed.clone());
     }
+    println!(
+        "{} eligible · {unchanged} unchanged or retired · {blocked} blocked",
+        plans.len()
+    );
+    require(
+        blocked == 0,
+        "No upgrades started. Resolve blockers or plan an eligible service by name.",
+    )?;
     Ok(plans)
+}
+
+fn review_service(row: &Value, images: &[Value], requested: Option<&str>) -> Result<Option<Value>> {
+    let service = name(s(&row["name"])?)?;
+    let fp = if let Some(v) = requested {
+        require(
+            !row["current"].is_null(),
+            "Installed release unknown. Inspect deploy status --details before migration.",
+        )?;
+        require(
+            version(v)? > version(s(&row["current"])?)?,
+            "Choose a newer release. Use backup restore to go back with matching data.",
+        )?;
+        &images
+            .iter()
+            .find(|i| i["kind"] == row["kind"] && i["version"] == v)
+            .ok_or("Release unavailable. Check deploy images and import the verified release.")?
+            ["image"]
+    } else {
+        &row["upgrade"]
+    };
+    if fp.is_null() {
+        require(
+            row["phase"] == "retired"
+                || (!row["root"].is_null()
+                    && !row["current"].is_null()
+                    && !row["available"].is_null()),
+            "No comparable release. Inspect deploy images and deploy status --details.",
+        )?;
+        return Ok(None);
+    }
+    require(
+        row["phase"] == "protected" && row["instance"] == "Running",
+        &format!("{service} is not running and protected. Inspect deploy status."),
+    )?;
+    let (code, out, err) = capture(
+        Command::new(DEPLOY_BIN).args(["upgrade-path", "prod", service, hexid(s(fp)?, 64)?]),
+        b"",
+        LARGE,
+        120,
+    )?;
+    if code != 0 {
+        let message = String::from_utf8_lossy(&err);
+        let reason = message
+            .lines()
+            .find_map(|line| line.strip_prefix("deploy-guest: "))
+            .unwrap_or("Upgrade preflight failed. Inspect deploy status --details.");
+        return Err(reason
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(400)
+            .collect::<String>()
+            .into());
+    }
+    let response = decode(out)?;
+    let reviewed = &response["review"];
+    let plan = &reviewed["route"];
+    let steps = list(&plan["steps"])?;
+    require(
+        reviewed["service"] == service
+            && plan["from"] == row["root"]
+            && steps.last().is_some_and(|i| i["image"] == *fp),
+        "Release changed. Review again.",
+    )?;
+    print!("{service}  {}", s(&row["current"])?);
+    for step in steps {
+        print!(" → {}", s(&step["version"])?)
+    }
+    println!();
+    let mode = match row["rotation_verification"].as_str() {
+        Some("incremental candidate") => {
+            "incremental candidate, full readback if prior evidence fails validation"
+        }
+        _ => "full readback",
+    };
+    println!("  Volume checks   {mode}");
+    println!("  Root images     full verification before and after rebuild");
+    println!(
+        "  Downtime        two captures and one rebuild per step. Allow for shutdown and startup."
+    );
+    println!("  Recovery        backup restore {service} --list   (paired root and data)");
+    print!("{}", s(&response["summary"])?);
+    for pair in steps.windows(2) {
+        let step = &pair[1];
+        println!(
+            "Then {}   root {:.12}   revision {:.12}",
+            s(&step["version"])?,
+            s(&step["image"])?,
+            s(&step["revision"])?
+        );
+        for field in [
+            "schema",
+            "cpu",
+            "memory",
+            "root_size",
+            "volumes",
+            "profile",
+            "nesting",
+            "intel_render",
+            "backup",
+        ] {
+            let a = &pair[0]["spec"][field];
+            let b = &step["spec"][field];
+            if a != b {
+                println!("  {field}   {a} → {b}")
+            }
+        }
+    }
+    Ok(Some(reviewed.clone()))
 }
 fn apply(plans: &[Value], mut invoke: impl FnMut(&Value) -> Result<i32>) -> Result<i32> {
     require(!plans.is_empty(), "Empty deployment review")?;
@@ -666,6 +719,13 @@ mod tests {
         enrich(&mut row, &json!([{"name":"app","config":null}]), &rows).unwrap();
         assert!(row["upgrade"].is_null());
         assert_eq!(next(&row), "inspect");
+        let missing = json!({"name":"old","phase":"protected","instance":"Running","version":null});
+        assert_eq!(next(&missing), "inspect");
+        assert!(review_service(&missing, &rows, None).is_err());
+        assert!(review_service(&missing, &rows, Some("1.10.0")).is_err());
+        let current = json!({"name":"new","phase":"protected","instance":"Running","root":"b".repeat(64),"current":"1.10.0","available":"1.10.0"});
+        assert!(review_service(&current, &rows, None).unwrap().is_none());
+        assert!(review_service(&current, &rows, Some("1.9.1")).is_err());
     }
     #[test]
     fn batch_stops_at_failed_step() {

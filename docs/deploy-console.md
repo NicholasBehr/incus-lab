@@ -112,7 +112,20 @@ reads their prerequisites and skips versions already reached. Carry forward
 any requirements that still apply to later targets. Import missing releases
 before retrying. The planner does not infer migrations from version numbers.
 
-Review the route and resource changes. Repeat without `--plan` and confirm.
+Review the route, contract, volume and resource changes. The fleet preview
+reports blocked services alongside eligible ones. Any blocker prevents
+the entire batch from starting. Use a named plan to review one service
+independently. A missing installed version requires operator inspection.
+
+Budget for three interruptions per step. The two captures each stop the
+guest briefly, and the rebuild requires a separate shutdown and startup.
+An incremental candidate can reuse verified persistence chunks from a
+matching signed backup. The live check can still require full readback.
+Both root images receive full checks. Keep monthly repository verification
+active to detect corruption in reused chunks. See
+[rotation verification](backup-instances.md#opt-in-root-rotation).
+
+Repeat without `--plan` and confirm.
 The host stores the reviewed plan in the private systemd job directory.
 Rust checks the instance UUID, current root and remaining releases before
 each step. The first step must match the reviewed storage plan. Later steps

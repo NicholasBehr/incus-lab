@@ -7,6 +7,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 c = runpy.run_path(str(Path(__file__).with_name("hostlab-console.py")))
@@ -109,7 +110,37 @@ def upgrade():
             capture_output=True,
         )
         assert skipped.returncode and b"required intermediate" in skipped.stderr, skipped.stderr
-    assert "1.0.1 → 1.0.2 → 1.0.3" in execute("upgrade", "--all", "--plan")
+    config = Path("/etc/backup-guests-instances.json")
+    settings = json.loads(config.read_text())
+    assert not settings.get("incremental_rotation")
+    assert "Volume checks   full readback" in execute("upgrade", "--all", "--plan")
+    settings["incremental_rotation"] = True
+    config.write_text(json.dumps(settings))
+    plan = execute("upgrade", "--all", "--plan")
+    for expected in ("1.0.1 → 1.0.2 → 1.0.3", "Volume checks   incremental candidate",
+                     "Resources and persistent volumes unchanged", "Downtime", "backup restore"):
+        assert plan.count(expected) == 2, plan
+    assert "2 eligible" in plan and "0 blocked" in plan
+    # Hide one prerequisite, leaving the other service eligible. Planning
+    # must report both and applying must fail before any safety capture.
+    middle = fixture["build_image"]("container", "two")
+
+    def artifact(value):
+        run("backup-guests", "with-lock", "--", "incus", "--project", "prod",
+            "image", "set-property", middle, "user.service.artifact-2=" + value)
+    artifact("unverified")
+    try:
+        blocked = subprocess.run(["deploy", "upgrade", "--all"], text=True, capture_output=True)
+        assert blocked.returncode and "1 eligible" in blocked.stdout and "1 blocked" in blocked.stdout, blocked
+        assert "Import required release" in blocked.stdout, blocked
+    finally:
+        artifact("verified")
+
+    def baselines():
+        return {row["name"]: row["full_read"] for row in json.loads(
+            run("backup-guests", "status", "--json"))["services"]}
+
+    before = baselines()
     t = client("upgrade", "--all", "--detach")
     sudo(t)
     yes(t, b"upgrade 2 service(s)")
@@ -126,7 +157,27 @@ def upgrade():
             kind, "three"
         )
         execute("health", service)
+    assert baselines() == before, "incremental upgrade unexpectedly renewed full readback"
     assert "No newer" in execute("upgrade", "--all", "--plan")
+
+
+def expired_evidence(service):
+    # Exercise the actual rotation worker after expiring only this fixture's receipt.
+    def status():
+        return json.loads(run("backup-guests", "status", service, "--json"))["services"][0]
+
+    before = status()
+    assert before["rotation_verification"] == "incremental candidate"
+    binding = json.loads((fixture["registry"] / (before["service_id"] + ".json")).read_bytes())
+    receipt = Path("/var/lib/incus-backup") / ("verified-" + binding["repo"] + ".json")
+    evidence = json.loads(receipt.read_bytes())
+    evidence["full_read"] = int(time.time()) - 41 * 86400
+    receipt.write_text(json.dumps(evidence))
+    assert status()["rotation_verification"] == "full"
+    result = subprocess.run(["backup-guests", "rotation-capture", service],
+                            text=True, capture_output=True, check=True)
+    assert "No recent verified baseline" in result.stderr, result.stderr
+    assert status()["full_read"] > before["full_read"]
 
 
 def check_retained(service):
@@ -185,7 +236,7 @@ def restore(service, kind):
 
 def explicit(service, kind):
     image = fixture["build_image"](kind, "three")
-    assert image in execute("upgrade", service, "1.0.3", "--plan")
+    assert image[:12] in execute("upgrade", service, "1.0.3", "--plan")
     review = json.loads(run("deploy-guest", "upgrade-path", "prod", service, image))["review"]
     for key, message in (("uuid", b"upgrade route changed"), ("token", b"upgrade plan changed")):
         changed = json.loads(json.dumps(review))
@@ -271,7 +322,9 @@ if __name__ == "__main__":
         (kind,) = tail
         assert kind in ("container", "virtual-machine")
         service = "hostlab-restore-" + kind
-        if action == "remove":
+        if action == "expired":
+            expired_evidence(service)
+        elif action == "remove":
             remove(service)
         elif action == "recover":
             c["restore"](service, c["client"]("recover-host"), "primary", "secondary")

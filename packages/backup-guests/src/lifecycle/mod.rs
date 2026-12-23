@@ -1077,16 +1077,16 @@ pub fn review_root_change(
             expected == op.plan.source.image,
             "intermediate root changed",
         )?;
-        let prior = op.previous;
+        let prior = &op.previous;
         let live = query(project, &format!("instances/{instance}"))?;
         let prior_resources =
-            resource_plan(project, instance, &op.plan.source.image, &prior, &live)?;
+            resource_plan(project, instance, &op.plan.source.image, prior, &live)?;
         require(
             prior_resources.changes.is_empty() && prior.volumes.len() == op.plan.from.len(),
             "intermediate resources changed",
         )?;
-        for (role, volume) in prior.volumes {
-            let actual = op.plan.from.get(&role).ok_or("intermediate role changed")?;
+        for (role, volume) in &prior.volumes {
+            let actual = op.plan.from.get(role).ok_or("intermediate role changed")?;
             require(
                 actual.pool == volume.pool
                     && storage::bytes(&actual.size)? == storage::bytes(&volume.size)?,
@@ -1094,12 +1094,34 @@ pub fn review_root_change(
             )?;
         }
     }
-    let summary = format!(
-        "Root {} -> {}\n{}",
-        op.plan.source.image,
-        op.plan.target_image,
-        op.plan.confirmation_summary()?
+    let mut summary = format!(
+        "  Root image      {:.12} → {:.12}\n",
+        op.plan.source.image, op.plan.target_image
     );
+    if op.previous.schema != op.spec.schema {
+        summary.push_str(&format!(
+            "  Contract        schema {} → {}\n",
+            op.previous.schema, op.spec.schema
+        ));
+    }
+    if op.previous.backup != op.spec.backup {
+        let policy = op
+            .spec
+            .backup
+            .clone()
+            .unwrap_or_else(crate::policy::Policy::legacy);
+        let flags = policy.retention.flags()?.join(" ").replace("--keep-", "");
+        summary.push_str(&format!(
+            "  Backup policy   {} {}   {}\n",
+            policy.mode,
+            policy.windows.join(", "),
+            flags
+        ));
+    }
+    if op.previous.health != op.spec.health {
+        summary.push_str("  Guest health checks change\n");
+    }
+    summary.push_str(&op.plan.confirmation_summary()?);
     Ok((op.plan.token()?, summary))
 }
 
