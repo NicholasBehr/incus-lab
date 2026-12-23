@@ -23,5 +23,5 @@
   nesting = false;
   cpu = "2";
   memory = "4GiB";
-  health = [ [ "/run/current-system/sw/bin/nextcloud-health" ] ];
+  health = [ [ "/run/current-system/sw/bin/guest-health" ] ];
 }

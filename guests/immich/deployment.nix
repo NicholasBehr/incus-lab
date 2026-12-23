@@ -24,5 +24,5 @@
   intel_render = true;
   cpu = "4";
   memory = "6GiB";
-  health = [ [ "/run/current-system/sw/bin/immich-health" ] ];
+  health = [ [ "/run/current-system/sw/bin/guest-health" ] ];
 }

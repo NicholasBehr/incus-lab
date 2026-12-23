@@ -3,17 +3,16 @@
 set -euo pipefail
 
 guest-state identity | jq -e '.project == "test"' >/dev/null
-guest-state status
+guest-health --json | jq -e '
+    .status == "healthy" and .checks.persistence == "healthy" and
+    .checks.application == "healthy" and .checks.office == "healthy" and
+    .checks["office-proxy"] == "healthy"
+' >/dev/null
 mode=${1:?usage: nextcloud-smoke.sh seed|verify}
 case "$mode" in
     seed|verify) ;;
     *) exit 2 ;;
 esac
-
-for service in nginx phpfpm-nextcloud postgresql redis-nextcloud redis-nextcloud-office \
-    rabbitmq nextcloud-office-docservice nextcloud-office-converter nextcloud-office-drain; do
-    systemctl is-active --quiet "$service"
-done
 
 nextcloud=http://127.0.0.1:8080
 office=http://127.0.0.1:8081

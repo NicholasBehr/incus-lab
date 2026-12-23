@@ -15,6 +15,10 @@ let
     "tailscaled"
   ];
 in
+assert import ./guest-health.nix {
+  inherit guest;
+  kind = "paperless";
+};
 assert c.boot.isContainer;
 assert builtins.elem guest.pkgs.jq c.environment.systemPackages;
 assert c.services.incusGuestPersistence.identityFromIncus;

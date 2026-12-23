@@ -2,6 +2,7 @@
 {
   imports = [
     ./core.nix
+    ../../modules/nixos/incus-events.nix
     ./hardware-configuration.nix
     (import ../../modules/nixos/storage/zfs-layout.nix (import ./disk-inventory.nix))
     ./hdd-spindown.nix

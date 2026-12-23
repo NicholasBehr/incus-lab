@@ -18,6 +18,7 @@ on:
           - paperless
           - nextcloud
           - home-assistant
+          - kafka
           - reference-container
           - reference-vm
           - backup-lab

@@ -83,6 +83,7 @@ in
     (modulesPath + "/virtualisation/lxc-container.nix")
     (modulesPath + "/virtualisation/lxc-image-metadata.nix")
     ../../modules/nixos/guest-persistence.nix
+    ../../modules/nixos/guest-health.nix
     ../../modules/nixos/service-tailscale.nix
   ];
   boot.isContainer = true;
@@ -128,6 +129,24 @@ in
           ip daddr ${radio.radioAddress} counter drop
         }
       '';
+    };
+  };
+  services.guestHealth = {
+    units = [
+      "home-assistant"
+      "mosquitto"
+    ];
+    checks = {
+      application = [
+        "${pkgs.curl}/bin/curl"
+        "--max-time"
+        "10"
+        "--fail"
+        "--silent"
+        "--output"
+        "/dev/null"
+        "http://127.0.0.1:8081/"
+      ];
     };
   };
   services.incusGuestPersistence = {

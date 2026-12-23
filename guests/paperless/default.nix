@@ -26,6 +26,7 @@ in
     (modulesPath + "/virtualisation/lxc-container.nix")
     (modulesPath + "/virtualisation/lxc-image-metadata.nix")
     ../../modules/nixos/guest-persistence.nix
+    ../../modules/nixos/guest-health.nix
     ../../modules/nixos/service-tailscale.nix
   ];
   boot.isContainer = true;
@@ -52,6 +53,50 @@ in
   networking.firewall = {
     enable = true;
     interfaces.tailscale0.allowedTCPPorts = [ 443 ];
+  };
+  services.guestHealth = {
+    units = [
+      "paperless-web"
+      "paperless-task-queue"
+      "paperless-consumer"
+      "paperless-scheduler"
+      "postgresql"
+      "redis-paperless"
+      "tika"
+      "gotenberg"
+    ];
+    checks = {
+      application = [
+        "${pkgs.curl}/bin/curl"
+        "--max-time"
+        "10"
+        "--fail"
+        "--silent"
+        "--output"
+        "/dev/null"
+        "http://127.0.0.1:8000/"
+      ];
+      gotenberg-http = [
+        "${pkgs.curl}/bin/curl"
+        "--max-time"
+        "10"
+        "--fail"
+        "--silent"
+        "--output"
+        "/dev/null"
+        "http://127.0.0.1:3000/health"
+      ];
+      tika-http = [
+        "${pkgs.curl}/bin/curl"
+        "--max-time"
+        "10"
+        "--fail"
+        "--silent"
+        "--output"
+        "/dev/null"
+        "http://127.0.0.1:9998/version"
+      ];
+    };
   };
   services.incusGuestPersistence = {
     enable = true;

@@ -96,5 +96,9 @@ let
       guest.pkgs.rustToolchain
     ];
 in
+assert import ./guest-health.nix {
+  inherit guest;
+  kind = "t3code";
+};
 assert check;
 true
