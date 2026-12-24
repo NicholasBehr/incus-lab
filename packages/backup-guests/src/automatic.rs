@@ -153,6 +153,7 @@ fn upgrade_one(
         )?;
         // The capture journal has one writer. Rebuilds of other guests can
         // overlap this capture, but two capture batches must never overlap.
+        emit(name, Event::Phase("Awaiting capture".into()));
         let _guard = post
             .lock()
             .map_err(|_| "post-upgrade capture interrupted")?;
@@ -209,6 +210,9 @@ pub fn locked(store: &mut JournalStore, args: &[String]) -> Result<(), String> {
             store.permit_lifecycle(&id)?;
             let post = std::sync::Mutex::new(());
             operation_progress::record_job(&format!("fleet upgrade {window}"), || {
+                for review in &reviews {
+                    emit(&review.service, Event::Queued);
+                }
                 let results = fleet::map(&reviews, workers, |review| {
                     let name = &review.service;
                     let result = upgrade_one(store, &config, review, batch[name].clone(), &post)

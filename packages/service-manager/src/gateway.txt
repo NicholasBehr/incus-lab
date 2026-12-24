@@ -11,7 +11,7 @@ On the host or workstation
 
 On a trusted workstation
   init [PROFILE]                         check-profile [PROFILE]
-  enroll NAME [--plan]                   inventory [NAME_OR_ID] [--details]
+  enroll NAME [--plan]                   inventory [NAME_OR_ID] [--details | --json]
   rotate-writer NAME_OR_ID               revoke-writer NAME_OR_ID
   audit NAME_OR_ID
   compact NAME_OR_ID EVIDENCE_DIRECTORY  recover-host [--plan]

@@ -115,6 +115,30 @@ pub(super) fn jobs(fleet: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
+fn work_counter(t: &operation_progress::Transfer) -> String {
+    if t.idle_ms >= 60_000 {
+        return format!("  No measured progress for {}", duration(t.idle_ms));
+    }
+    let (Some(done), Some(total)) = (t.done, t.total) else {
+        return String::new();
+    };
+    if total == 0 || done > total {
+        return String::new();
+    }
+    let mut label = format!(
+        "  {done}/{total} {} ({:.1}%)",
+        t.unit.as_deref().unwrap_or(""),
+        100. * done as f64 / total as f64
+    );
+    // Only extrapolate within one native Borg pass. The size of the next
+    // archive and the number of bytes deduplication will skip are unknown.
+    if done > 0 && done < total && t.work_ms >= 5_000 && t.idle_ms < 15_000 {
+        let remaining = (total - done) as f64 * t.work_ms as f64 / done as f64;
+        label += &format!("   phase ETA ~{}", duration(remaining as u64));
+    }
+    label
+}
+
 fn frame(job: &Summary, active: bool, color: bool) -> Vec<String> {
     let mut lines = Vec::new();
     let at = now();
@@ -145,8 +169,8 @@ fn frame(job: &Summary, active: bool, color: bool) -> Vec<String> {
         });
     } else {
         lines.push(format!(
-            "{:name_width$}  {:19}  {:>11}  {:>11}  {:>8}",
-            "SERVICE", "PHASE", "UPLOAD", "DOWNLOAD", "ELAPSED"
+            "{:name_width$}  {:19}  {:>11}  {:>11}  {:>7}  {:>7}",
+            "SERVICE", "PHASE", "UPLOAD", "DOWNLOAD", "ELAPSED", "OFFLINE"
         ));
     }
     for (name, row) in &job.services {
@@ -160,20 +184,15 @@ fn frame(job: &Summary, active: bool, color: bool) -> Vec<String> {
                 phase = "No recent sample".into()
             } else {
                 phase = t.phase.clone();
-                if t.idle_ms >= 60_000 && !matches!(phase.as_str(), "compare") {
-                    counter = format!("  No traffic for {}", duration(t.idle_ms));
+                counter = work_counter(t);
+                if t.upload_bps > 0 {
+                    up = format!("{}/s", size(t.upload_bps));
                 }
-                up = format!("{}/s", size(t.upload_bps));
-                down = format!("{}/s", size(t.download_bps));
-                if let (Some(n), Some(total)) = (t.done, t.total.filter(|n| *n > 0)) {
-                    counter += &format!(
-                        "  {n}/{total} {} ({:.1}%)",
-                        t.unit.as_deref().unwrap_or(""),
-                        100. * n as f64 / total as f64
-                    );
+                if t.download_bps > 0 {
+                    down = format!("{}/s", size(t.download_bps));
                 }
             }
-        } else if row.ended_ms.is_some() {
+        } else if row.ended_ms.is_some() || !active {
             up = size(row.uploaded);
             down = size(row.downloaded);
         }
@@ -185,6 +204,17 @@ fn frame(job: &Summary, active: bool, color: bool) -> Vec<String> {
         } else {
             duration(end.saturating_sub(row.started_ms))
         };
+        let offline = match row.offline_since_ms {
+            Some(start) if active && row.ended_ms.is_none() => {
+                duration(row.downtime_ms + at.saturating_sub(start))
+            }
+            Some(_) => "open".into(),
+            None if row.downtime_ms > 0 => duration(row.downtime_ms),
+            None => "—".into(),
+        };
+        if !active && row.ended_ms.is_none() && phase == "Queued" {
+            phase = "Skipped".into();
+        }
         let style = match phase.as_str() {
             "Completed" => "32",
             "Failed" => "31",
@@ -198,14 +228,25 @@ fn frame(job: &Summary, active: bool, color: bool) -> Vec<String> {
             label
         };
         lines.push(format!(
-            "{name:name_width$}  {label}  {up:>11}  {down:>11}  {time:>8}"
+            "{name:name_width$}  {label}  {up:>11}  {down:>11}  {time:>7}  {offline:>7}"
         ));
+        if let Some((from, to)) = &row.versions {
+            let note = if row.rolled_back {
+                "   paired rollback completed"
+            } else {
+                ""
+            };
+            lines.push(format!("  Step {from} → {to}{note}"));
+        }
         if !active {
             if let Some(rates) = row.average_rates() {
                 lines.push(format!("  {rates}"));
             }
         }
-        if !active || job.services.len() == 1 || !counter.is_empty() {
+        if !counter.is_empty() {
+            lines.push(counter);
+        }
+        if !active || job.services.len() == 1 || row.active.as_ref().is_some_and(|t| t.hashed > 0) {
             let cached = if row.image_cached {
                 "   image cached"
             } else {
@@ -219,25 +260,39 @@ fn frame(job: &Summary, active: bool, color: bool) -> Vec<String> {
                 ));
             }
             if row.hashed + row.reused > 0 {
-                lines.push(format!(
+                let mut text = format!(
                     "  Snapshot hashed {}   reused {}",
                     size(row.hashed),
                     size(row.reused)
-                ));
-            }
-            if !counter.is_empty() {
-                lines.push(counter);
+                );
+                if row.hash_ms > 0 && row.hashed > 0 {
+                    text += &format!(
+                        "   avg {}/s",
+                        size(row.hashed.saturating_mul(1000) / row.hash_ms)
+                    );
+                }
+                lines.push(text);
             }
             if !row.timings_ms.is_empty() {
-                lines.push(
-                    row.timings_ms
-                        .iter()
-                        .map(|(label, time)| format!("{label} {}", duration(*time)))
-                        .collect::<Vec<_>>()
-                        .join("   "),
-                );
+                let timings: Vec<_> = row
+                    .timings_ms
+                    .iter()
+                    .map(|(label, time)| format!("{label} {}", duration(*time)))
+                    .collect();
+                for chunk in timings.chunks(3) {
+                    lines.push(format!("  {}", chunk.join("   ")));
+                }
             }
         }
+    }
+    if job
+        .services
+        .values()
+        .any(|r| r.downtime_ms > 0 || r.offline_since_ms.is_some())
+    {
+        lines.push(
+            "Offline sums stop requests through normal Incus restart, excluding app warmup.".into(),
+        );
     }
     lines.push(format!(
         "Sent {}   Received {}   Finished {}",
@@ -257,7 +312,7 @@ fn frame(job: &Summary, active: bool, color: bool) -> Vec<String> {
 #[derive(Default)]
 struct Screen(usize);
 impl Screen {
-    fn draw(&mut self, lines: Vec<String>) -> Result<()> {
+    fn draw(&mut self, lines: Vec<String>, active: bool) -> Result<()> {
         let mut win = libc::winsize {
             ws_row: 0,
             ws_col: 0,
@@ -278,6 +333,12 @@ impl Screen {
             write!(out, "\x1b[{}F\x1b[J", self.0)?;
         }
         self.0 = 0;
+        if !active {
+            // A completed summary may scroll. Never truncate the last services.
+            writeln!(out, "{}", lines.join("\n"))?;
+            out.flush()?;
+            return Ok(());
+        }
         for line in lines.into_iter().take(if win.ws_row < 3 {
             32
         } else {
@@ -338,7 +399,7 @@ impl Job<'_> {
             } else {
                 let lines = frame(&job, active, tty && std::env::var_os("NO_COLOR").is_none());
                 if tty {
-                    screen.draw(lines)?
+                    screen.draw(lines, active)?
                 } else {
                     let phases = job
                         .services
@@ -411,9 +472,30 @@ mod tests {
             .active
             .as_mut()
             .unwrap();
+        assert!(!text.contains(" 0 B/s"));
         sample.done = Some(2);
+        sample.work_ms = 10_000;
         sample.total = Some(4);
-        assert!(render(&job).contains("50.0%"));
+        assert!(render(&job).contains("50.0%") && render(&job).contains("phase ETA ~10.0s"));
+        let sample = job
+            .services
+            .get_mut("photos")
+            .unwrap()
+            .active
+            .as_mut()
+            .unwrap();
+        sample.done = Some(5);
+        assert!(!render(&job).contains("ETA") && !render(&job).contains('%'));
+        let sample = job
+            .services
+            .get_mut("photos")
+            .unwrap()
+            .active
+            .as_mut()
+            .unwrap();
+        sample.done = Some(2);
+        sample.idle_ms = 61_000;
+        assert!(render(&job).contains("No measured progress") && !render(&job).contains("ETA"));
         job.services
             .get_mut("photos")
             .unwrap()

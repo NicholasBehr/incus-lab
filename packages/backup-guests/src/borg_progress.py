@@ -52,7 +52,8 @@ class Progress:
         self.label = label or phase
         self.source = source
         self.incremental = self.stats = None
-        self.work = (0, 0, "")
+        self.work = (0, 0, "", time.monotonic())
+        self.previous_work = None
         self.quiet = quiet
         self.counters = counters
         self.transfer = transfer
@@ -64,6 +65,11 @@ class Progress:
         self.started = self.last = self.last_print = time.monotonic()
         self.initial = self.previous = self.traffic()
         self.moved = self.started
+
+    def set_work(self, done, total, unit):
+        # Repository scan and archive scan have different units and rates.
+        started = self.work[3] if self.work[2] == unit else time.monotonic()
+        self.work = (done, total, unit, started)
 
     def traffic(self):
         return getattr(self.repository, "tx_bytes", 0), getattr(self.repository, "rx_bytes", 0)
@@ -91,11 +97,15 @@ class Progress:
             duration = max(now - start, 0.001)
             up = int((tx - baseline[0]) / duration)
             down = int((rx - baseline[1]) / duration)
-            if self.previous != (tx, rx):
+            done, total, unit, started = self.work
+            work = (done, unit, getattr(self.stats, "osize", 0),
+                    getattr(self.source, "read", 0), getattr(self.source, "reused", 0),
+                    getattr(self.incremental, "reused", 0))
+            if self.previous != (tx, rx) or self.previous_work != work:
                 self.moved = now
+            self.previous_work = work
             self.previous, self.last = (tx, rx), now
             if self.job is not None:
-                done, total, unit = self.work
                 self.publish(dict(
                     service=SERVICE, phase=self.phase, finished=final,
                     elapsed_ms=int(elapsed * 1000), updated_ms=time.time_ns() // 1_000_000,
@@ -105,6 +115,8 @@ class Progress:
                     hashed=getattr(self.source, "read", 0), reused=getattr(self.source, "reused", 0),
                     remote_read=getattr(self.incremental, "read", 0),
                     remote_reused=getattr(self.incremental, "reused", 0),
+                    hash_ms=getattr(self.source, "hash_ns", 0) // 1_000_000,
+                    work_ms=max(0, int((now - started) * 1000)),
                     done=done, total=total, unit=unit))
             if heartbeat and now - self.last_print < self.interval:
                 return

@@ -18,6 +18,11 @@ def check(argv, data=b""):
 
 def transport():
     assert sys.argv[1:3] == ["ssh", "admin@fixture"]
+    if sys.argv[-1] == "--json":
+        assert "-T" in sys.argv and "-n" in sys.argv and "_plain" in sys.argv
+        assert "-a" in sys.argv and "SSH_AUTH_SOCK" not in os.environ
+        print(json.dumps(sys.argv[sys.argv.index("_plain")+2:]))
+        return
     if "host" in sys.argv:
         assert "-a" in sys.argv and "SSH_AUTH_SOCK" not in os.environ
         Path("routed").write_text(" ".join(sys.argv[sys.argv.index("_remote")+1:]))
@@ -121,17 +126,24 @@ def suite(bins):
                   (b"[y/N]", b"y")])
         assert Path("confirmed").exists()
         host = [bins/"deploy", "--profile", "profile", "host"]
+        for tool, action in [("backup", "doctor"), ("deploy", "status"), ("deploy", "images")]:
+            args = [action, "--json"]
+            response = check([bins/tool, "--profile", "profile", *args])
+            assert json.loads(response) == (["fleet"] if tool == "deploy" else []) + args
+        invalid = interact([bins/"backup", "--profile", "profile", "inventory", "--invalid"], [], False)
+        assert b"backup:" in invalid and b"1Password SSH" not in invalid
         interact(host + ["doctor"], [])
         assert Path("routed").read_text() == "lab fleet host doctor"
         Path("routed").unlink()
-        interact(host + ["upgrade", "--plan"], [], False)
+        assert b"deploy host setup" in interact(host + ["upgrade", "--plan"], [], False)
         pin = Path("profile.machine-id")
         pin.write_text("malformed")
         interact(host + ["upgrade", "--plan"], [], False)
         assert not Path("routed").exists()
         pin.write_text("1"*32)
-        interact(host + ["upgrade", "--plan"], [])
-        assert Path("routed").read_text() == "lab:"+"1"*32+" fleet host upgrade --plan"
+        for action in ("pause", "resume", "upgrade --plan", "upgrade --trial", "upgrade --trial --plan"):
+            interact(host + action.split(), [])
+            assert Path("routed").read_text() == "lab:"+"1"*32+" fleet host "+action
 
 
 if __name__ == "__main__":

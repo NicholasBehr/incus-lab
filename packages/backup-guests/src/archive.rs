@@ -192,6 +192,7 @@ enum Verification {
     Full,
     Scheduled,
     FromArchive(String),
+    AfterRotation(String),
 }
 
 impl Verification {
@@ -199,8 +200,43 @@ impl Verification {
         match self {
             Self::Full => false,
             Self::Scheduled => true,
-            Self::FromArchive(expected) => expected == archive,
+            Self::FromArchive(expected) | Self::AfterRotation(expected) => expected == archive,
         }
+    }
+    fn same_ownership(
+        &self,
+        old: &BTreeMap<String, String>,
+        new: &BTreeMap<String, String>,
+    ) -> bool {
+        if old == new {
+            return true;
+        }
+        // Rebuild can drop Incus' previous and queued mappings. Only the
+        // current mapping describes the captured files. Require it explicitly
+        // before ignoring these two bookkeeping keys on a pinned rotation.
+        let relevant = |(key, _): &(&String, &String)| {
+            !matches!(
+                key.as_str(),
+                "volatile.idmap.next" | "volatile.last_state.idmap"
+            )
+        };
+        matches!(self, Self::AfterRotation(_))
+            && old
+                .get("volatile.idmap.current")
+                .is_some_and(|v| !v.is_empty())
+            && old.iter().filter(relevant).eq(new.iter().filter(relevant))
+    }
+    // Only rotation_source may pin a point across a root revision. It has
+    // checked the journal, instance UUID, service, repository and volume set.
+    fn same_source(
+        &self,
+        old: &crate::journal::BackupIdentity,
+        new: &crate::journal::BackupIdentity,
+    ) -> bool {
+        old == new
+            || (matches!(self, Self::AfterRotation(_))
+                && old.service_id == new.service_id
+                && old.repository_id == new.repository_id)
     }
 }
 
@@ -405,6 +441,10 @@ impl BorgClient {
     }
     pub fn incremental(mut self) -> Self {
         self.verification = Verification::Scheduled;
+        self
+    }
+    pub fn incremental_after_rotation(mut self, archive: String) -> Self {
+        self.verification = Verification::AfterRotation(archive);
         self
     }
     pub fn incremental_from(mut self, archive: String) -> Self {
@@ -1184,14 +1224,30 @@ impl crate::reader::Reader<'_> {
             .elapsed()
             .map_err(|e| e.to_string())?
             .as_secs();
-        let previous = Receipt::take(&self.id)?.filter(|r| {
-            verification.accepts(&r.archive)
-                && r.usable(&self.id, &self.archives, now)
-                && r.archive != archive
-        });
-        if !matches!(verification, Verification::Full) && previous.is_none() {
-            eprintln!("No recent verified baseline. Reading the full archive.");
-        }
+        let receipt = Receipt::take(&self.id)?;
+        let previous = match receipt {
+            _ if matches!(verification, Verification::Full) => None,
+            Some(r) if r.archive == archive || !verification.accepts(&r.archive) => {
+                eprintln!(
+                    "Reading the full archive. Receipt does not match the required predecessor."
+                );
+                None
+            }
+            Some(r) if !r.usable(&self.id, &self.archives, now) => {
+                let reason = if self.archives.get(&r.archive) != Some(&r.id) {
+                    "Previous archive missing or changed"
+                } else {
+                    "Full baseline expired or dated in the future"
+                };
+                eprintln!("No recent verified baseline. Reading the full archive. {reason}.");
+                None
+            }
+            Some(r) => Some(r),
+            None => {
+                eprintln!("No recent verified baseline. Reading the full archive.");
+                None
+            }
+        };
         let reusable_source = previous.as_ref().filter(|r| {
             r.full_source > 0
                 && r.archive
@@ -1199,11 +1255,26 @@ impl crate::reader::Reader<'_> {
                     .and_then(|point| crate::rolling::read(&manifest.instance, point).ok())
                     .is_some_and(|prior| {
                         prior.archive_id == r.id
-                            && prior.manifest.binding == manifest.binding
+                            && prior
+                                .manifest
+                                .binding
+                                .as_deref()
+                                .zip(manifest.binding.as_deref())
+                                .is_some_and(|(old, new)| verification.same_source(old, new))
+                            && verification.same_ownership(
+                                &prior.manifest.recovery_metadata.ownership_mapping,
+                                &manifest.recovery_metadata.ownership_mapping,
+                            )
+                            && prior.manifest.recovery_metadata.persistence_devices
+                                == manifest.recovery_metadata.persistence_devices
                             && prior.manifest.volumes.len() == manifest.volumes.len()
                             && prior.manifest.volumes.iter().all(|v| {
                                 manifest.volumes.iter().any(|m| {
-                                    m.dataset == v.dataset && m.archive_path == v.archive_path
+                                    m.pool == v.pool
+                                        && m.source == v.source
+                                        && m.mount == v.mount
+                                        && m.dataset == v.dataset
+                                        && m.archive_path == v.archive_path
                                 })
                             })
                             && prior.check().is_ok()
@@ -1212,6 +1283,9 @@ impl crate::reader::Reader<'_> {
                     .checked_sub(r.full_source)
                     .is_some_and(|age| age < 7 * 86400)
         });
+        if previous.is_some() && reusable_source.is_none() {
+            eprintln!("Hashing the entire local snapshot. The seven-day comparison expired or retained volume evidence is unavailable or changed.");
+        }
         let identity = &image.receipt.identity;
         let reuse = image.reused
             && image.receipt.matches(identity, now)
@@ -1542,6 +1616,57 @@ mod retention_tests {
         assert!(mode.accepts("expected"));
         assert!(!mode.accepts("other"));
         assert!(!Verification::Full.accepts("expected"));
+    }
+    #[test]
+    fn only_rotation_can_reuse_local_comparison_after_root_change() {
+        use crate::journal::BackupIdentity;
+        let old = BackupIdentity {
+            service_id: "service".into(),
+            repository_id: "repo".into(),
+            revision: "rev1".into(),
+            image: "image1".into(),
+        };
+        let mut new = BackupIdentity {
+            revision: "rev2".into(),
+            image: "image2".into(),
+            ..old.clone()
+        };
+        let rotation = Verification::AfterRotation("pinned".into());
+        assert!(rotation.accepts("pinned"));
+        assert!(!rotation.accepts("other"));
+        assert!(rotation.same_source(&old, &new));
+        assert!(!Verification::FromArchive("pinned".into()).same_source(&old, &new));
+        assert!(!Verification::Scheduled.same_source(&old, &new));
+        new.service_id = "different".into();
+        assert!(!rotation.same_source(&old, &new));
+        new.service_id = old.service_id.clone();
+        new.repository_id = "different".into();
+        assert!(!rotation.same_source(&old, &new));
+    }
+    #[test]
+    fn only_pinned_rotations_ignore_idmap_bookkeeping() {
+        let rotation = Verification::AfterRotation("prior".into());
+        let mut old = BTreeMap::from([
+            ("volatile.idmap.next".into(), "mapping".into()),
+            ("volatile.last_state.idmap".into(), "[]".into()),
+        ]);
+        let mut new = BTreeMap::new();
+        assert!(!rotation.same_ownership(&old, &new));
+        for m in [&mut old, &mut new] {
+            m.insert("volatile.idmap.current".into(), "mapping".into());
+        }
+        assert!(rotation.same_ownership(&old, &new));
+        assert!(!Verification::Scheduled.same_ownership(&old, &new));
+        for key in [
+            "security.privileged",
+            "volatile.idmap.current",
+            "volatile.idmap.base",
+            "raw.idmap",
+        ] {
+            let mut changed = new.clone();
+            changed.insert(key.into(), "different".into());
+            assert!(!rotation.same_ownership(&old, &changed));
+        }
     }
     #[test]
     fn receipt_requires_current_id_and_recent_full_read() {

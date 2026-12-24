@@ -119,15 +119,20 @@ fn revision(rev: &str) -> Result<()> {
         "Supply a full independently reviewed Git revision.",
     )
 }
-fn setup(rev: &str) -> Result<()> {
-    revision(rev)?;
+fn setup(requested: Option<&str>) -> Result<()> {
+    if let Some(rev) = requested {
+        revision(rev)?;
+    }
     require(
         !transaction::busy()?,
         "Inspect deploy host pending before setup.",
     )?;
     checks::doctor(None)?;
     approve("Configure the persistent admin checkout and enroll GitHub on this host?")?;
-    checked(Command::new(RUNNER).args(["with-lock", "--", BIN, "_machine", "setup", rev]))?;
+    checked(Command::new("enroll-service").args(["enroll", "github"]))?;
+    let (rev, _) = verified_release(&checks::host()?, requested)?;
+    println!("Verified main release {rev}");
+    checked(Command::new(RUNNER).args(["with-lock", "--", BIN, "_machine", "setup", &rev]))?;
     checks::doctor(None)?;
     println!(
         "Checkout ready at {rev}. Backup timers remain under the reviewed host configuration."
@@ -138,7 +143,6 @@ fn setup(rev: &str) -> Result<()> {
 fn setup_locked(rev: &str) -> Result<()> {
     revision(rev)?;
     require(!transaction::busy()?, "Host transition pending")?;
-    checked(Command::new("enroll-service").args(["enroll", "github"]))?;
     verified_release(&checks::host()?, Some(rev))?;
     let git = |args: &[&str]| {
         let mut cmd = Command::new("runuser");
@@ -159,9 +163,13 @@ fn setup_locked(rev: &str) -> Result<()> {
             && get(&["status", "--porcelain"])?.trim().is_empty(),
         "The admin checkout must be clean and use the canonical origin.",
     )?;
-    checked(&mut git(&["-C", CHECKOUT, "fetch", "origin", "main"]))?;
+    checked(&mut git(&[
+        "-C", CHECKOUT, "fetch", "--quiet", "origin", "main",
+    ]))?;
     get(&["merge-base", "--is-ancestor", rev, "FETCH_HEAD"])?;
-    checked(&mut git(&["-C", CHECKOUT, "checkout", "--detach", rev]))?;
+    checked(&mut git(&[
+        "-C", CHECKOUT, "checkout", "--quiet", "--detach", rev,
+    ]))?;
     require(
         get(&["rev-parse", "HEAD"])?.trim() == rev,
         "Unexpected checkout revision",
@@ -190,7 +198,14 @@ fn build(rev: &str, host: &str, link: &Path, latest: bool) -> Result<PathBuf> {
             "--object-format=sha1"
         },
     ]))?;
-    checked(&mut git(&["fetch", "--no-tags", REPO, "refs/heads/main"]))?;
+    println!("Fetching main and checking ancestry for {}", &rev[..12]);
+    checked(&mut git(&[
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        REPO,
+        "refs/heads/main",
+    ]))?;
     if latest {
         require(
             text(run(&mut git(&["rev-parse", "FETCH_HEAD"]), b"")?)?.trim() == rev,
@@ -203,7 +218,7 @@ fn build(rev: &str, host: &str, link: &Path, latest: bool) -> Result<PathBuf> {
         rev,
         "FETCH_HEAD",
     ]))?;
-    checked(&mut git(&["checkout", "--detach", rev]))?;
+    checked(&mut git(&["checkout", "--quiet", "--detach", rev]))?;
     require(
         text(run(&mut git(&["rev-parse", "HEAD"]), b"")?)?.trim() == rev,
         "Fetched commit did not match requested revision",
@@ -215,6 +230,11 @@ fn build(rev: &str, host: &str, link: &Path, latest: bool) -> Result<PathBuf> {
         source.path().join(".git"),
         metadata.path().join("repository"),
     )?;
+    println!(
+        "Evaluating and building {host} at {}. The running system remains active.",
+        &rev[..12]
+    );
+    let started = std::time::Instant::now();
     checked(
         Command::new("nix")
             .current_dir(source.path())
@@ -231,6 +251,10 @@ fn build(rev: &str, host: &str, link: &Path, latest: bool) -> Result<PathBuf> {
             ])
             .arg(link),
     )?;
+    println!(
+        "Build finished in {:.1}s. Checking the attested system path.",
+        started.elapsed().as_secs_f64()
+    );
     Ok(fs::canonicalize(link)?)
 }
 
@@ -262,7 +286,7 @@ fn release(host: &str, selector: Option<&str>, link: &Path) -> Result<(PathBuf, 
     }
     Ok((target, rev))
 }
-fn prepare(action: &str, selector: &str, plan: bool) -> Result<()> {
+fn prepare(action: &str, selector: &str, plan: bool, trial: bool) -> Result<()> {
     require(
         !transaction::busy()?,
         "Inspect deploy host pending before another change.",
@@ -299,7 +323,8 @@ fn prepare(action: &str, selector: &str, plan: bool) -> Result<()> {
         println!("Already running this system.");
         return Ok(());
     }
-    let boot = checks::compatible(&from, &target)?;
+    let (boot, recognized) = transaction::automatic::preview(&from, &target)?;
+    let self_confirm = action == "upgrade" && !trial && !boot && recognized;
     let guests = checks::guests()?;
     println!(
         "Affected production services  {}",
@@ -313,28 +338,41 @@ fn prepare(action: &str, selector: &str, plan: bool) -> Result<()> {
     );
     if boot {
         println!("Boot changes. Stage the generation and reboot separately with console access. All services will stop.");
+    } else if self_confirm {
+        println!("Live activation. Guests stay running. The host will check health twice over 15 seconds, then commit or attempt rollback. Use --trial for independent confirmation.");
     } else {
         println!("Temporary activation. Units may restart and interrupt access. Reconnect and confirm within five minutes or the previous system will be restored.");
     }
     println!(
         "Recovery  select the previous generation at the console. Persistent data stays in place."
     );
-    checked(Command::new(target.join("bin/switch-to-configuration")).arg("dry-activate"))?;
     if plan {
         return Ok(());
     }
     approve("Reviewed this exact target and its migrations, with independent console recovery available?")?;
-    transaction::start(from, target, rev, boot, guests)
+    transaction::start(from, target, rev, boot, guests, self_confirm)
 }
 pub(super) fn execute(args: &[&str]) -> Result<()> {
     match args {
         ["doctor"] => checks::doctor(None),
         ["generations"] => generations(),
-        ["setup", rev] => setup(rev),
-        ["upgrade"] | ["upgrade", "--plan"] => prepare("upgrade", "", args.len() == 2),
-        [op @ ("upgrade" | "rollback"), selector]
-        | [op @ ("upgrade" | "rollback"), selector, "--plan"] => {
-            prepare(op, selector, args.len() == 3)
+        ["setup"] => setup(None),
+        ["setup", rev] => setup(Some(rev)),
+        ["pause"] => transaction::automatic::set_paused(true),
+        ["resume"] => transaction::automatic::set_paused(false),
+        ["upgrade", tail @ ..] => {
+            let options = tail.strip_suffix(&["--plan"]).unwrap_or(tail);
+            let revision = options.strip_suffix(&["--trial"]).unwrap_or(options);
+            require(revision.len() <= 1, "Unexpected host arguments")?;
+            prepare(
+                "upgrade",
+                revision.first().copied().unwrap_or(""),
+                options.len() != tail.len(),
+                revision != options,
+            )
+        }
+        ["rollback", generation] | ["rollback", generation, "--plan"] => {
+            prepare("rollback", generation, args.len() == 3, true)
         }
         ["pending"] => transaction::pending(),
         [op @ ("reboot" | "confirm" | "expire"), id] => transaction::signal(op, hexid(id, 32)?),

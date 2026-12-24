@@ -963,6 +963,10 @@ pub fn apply_with_point(
         ],
     )?;
     if query(project, &format!("instances/{name}"))?["status"] == "Running" {
+        if project == "prod" && action == "upgrade" {
+            crate::progress::emit(name, crate::progress::Event::Phase("Stopping guest".into()));
+            crate::progress::emit(name, crate::progress::Event::DowntimeStart);
+        }
         timed(&format!("gracefully stopping {project}/{name}"), || {
             execute(incus(project).args(["stop", name, "--timeout", "120"]))
         })?;
@@ -971,6 +975,12 @@ pub fn apply_with_point(
         query(project, &format!("instances/{name}"))?["status"] == "Stopped",
         "guest did not stop cleanly",
     )?;
+    if project == "prod" && action == "upgrade" {
+        crate::progress::emit(
+            name,
+            crate::progress::Event::Phase("Shutdown snapshots".into()),
+        );
+    }
     let recovery = timed(
         &format!("snapshotting persistence for {project}/{name}"),
         || storage::snapshot(project, name, &point, &recovery),
@@ -1261,7 +1271,10 @@ pub fn prepare_root_change(
         let unit = format!("{template}@{instance}.service");
         timed(
             &format!("running required off-host backup via {unit}"),
-            || execute(cmd("systemctl").args(["start", &unit])),
+            || {
+                let _request = crate::progress::rotation_request(instance);
+                execute(cmd("systemctl").args(["start", &unit]))
+            },
         )?;
         // The safety capture resumes a VM before upload. A deduplicated upload
         // may finish before its agent can handle another graceful shutdown.

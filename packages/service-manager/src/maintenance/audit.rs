@@ -109,7 +109,7 @@ impl Audit {
         }
         if checks.full_check == 0 {
             result.push("full check unrecorded")
-        } else if time.saturating_sub(checks.full_check) > 40 * DAY {
+        } else if time.saturating_sub(checks.full_check) > CHECK_MAX_AGE {
             result.push("full verification overdue")
         }
         if checks.free_bytes == 0 {
@@ -275,6 +275,23 @@ pub(super) fn available(data: &[u8]) -> Option<u64> {
     Some(free.checked_mul(1024)? >> 30)
 }
 
+const CHECK_MAX_AGE: i64 = 40 * DAY;
+
+// The host supplies a suggestion. Only the operator can attest to the check.
+fn matching_check(
+    row: &Inventory,
+    previous: i64,
+    suggestion: Option<(i64, &str)>,
+) -> Result<Option<i64>> {
+    let Some((time, catalog)) = suggestion else {
+        return Ok(None);
+    };
+    if time <= previous || time > row.time || row.time.saturating_sub(time) > CHECK_MAX_AGE {
+        return Ok(None);
+    }
+    Ok((digest(serde_json::to_vec(&row.archives)?) == catalog).then_some(time))
+}
+
 pub(super) fn interactive_review(
     row: &Inventory,
     previous: &Review,
@@ -376,10 +393,10 @@ pub(super) fn interactive_review(
             .and_then(|n| n.checked_mul(1 << 30))
             .ok_or_else(|| "Expected a whole number of GiB".into())
     };
-    let catalog = digest(serde_json::to_vec(&row.archives)?);
-    let checked = suggestion
-        .filter(|(time, hash)| *time > previous.full_check && *time <= row.time && catalog == *hash)
-        .map(|(time, _)| time);
+    let checked = matching_check(row, previous.full_check, suggestion)?;
+    if suggestion.is_some() && checked.is_none() {
+        println!("No newer host check within 40 days matches this exact catalog. Enter keeps the signed date.");
+    }
     let full_check = ask_date("Full data check", previous.full_check, checked)?;
     let drill = ask_date("Restore drill", previous.drill, None)?;
     if let Some(space) = free {
@@ -400,6 +417,21 @@ pub(super) fn interactive_review(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn check_hint_requires_newer_recent_matching_catalog() -> Result<()> {
+        let row = Inventory {
+            time: 100 * DAY,
+            ..Default::default()
+        };
+        let hash = digest(serde_json::to_vec(&row.archives)?);
+        let hint = |time, prior| matching_check(&row, prior, Some((time, &hash)));
+        assert_eq!(hint(60 * DAY, 0)?, Some(60 * DAY));
+        assert_eq!(hint(59 * DAY, 0)?, None);
+        assert_eq!(hint(row.time + 1, 0)?, None);
+        assert_eq!(hint(row.time, row.time)?, None);
+        assert_eq!(matching_check(&row, 0, Some((row.time, "other")))?, None);
+        Ok(())
+    }
     #[test]
     fn capacity_hints_require_one_consistent_kib_row() {
         let header = "Filesystem 1K-blocks Used Available Use% Mounted on\n";

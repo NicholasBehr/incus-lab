@@ -12,6 +12,10 @@ pub enum Event {
     Queued,
     Phase(String),
     ImageCached,
+    Versions(String, String),
+    DowntimeStart,
+    DowntimeEnd,
+    RolledBack,
     Completed,
     Failed,
     Capture(String),
@@ -90,12 +94,24 @@ pub struct Transfer {
     pub idle_ms: u64,
     pub finished: bool,
     pub elapsed_ms: u64,
+    pub hash_ms: u64,
+    pub work_ms: u64,
     pub done: Option<u64>,
     pub total: Option<u64>,
     pub unit: Option<String>,
 }
 #[derive(Default, Deserialize, Serialize, Clone, Debug)]
 pub struct Row {
+    #[serde(default)]
+    pub versions: Option<(String, String)>,
+    #[serde(default)]
+    pub rolled_back: bool,
+    #[serde(default)]
+    pub downtime_ms: u64,
+    #[serde(default)]
+    pub offline_since_ms: Option<u64>,
+    #[serde(default)]
+    pub hash_ms: u64,
     pub phase: String,
     pub started_ms: u64,
     pub ended_ms: Option<u64>,
@@ -117,7 +133,23 @@ pub type Rows = BTreeMap<String, Row>;
 impl Row {
     fn update(&mut self, r: Record) {
         match r.event {
-            Event::Queued => self.phase = "Queued".into(),
+            Event::Queued => {
+                if self.phase.is_empty() {
+                    self.phase = "Queued".into();
+                }
+            }
+            Event::Versions(from, to) => {
+                self.versions = Some((from, to));
+            }
+            Event::RolledBack => self.rolled_back = true,
+            Event::DowntimeStart => {
+                self.offline_since_ms.get_or_insert(r.time);
+            }
+            Event::DowntimeEnd => {
+                if let Some(start) = self.offline_since_ms.take() {
+                    self.downtime_ms += r.time.saturating_sub(start);
+                }
+            }
             Event::Phase(p) => {
                 self.phase = p;
                 self.ended_ms = None;
@@ -125,7 +157,7 @@ impl Row {
             Event::ImageCached => self.image_cached = true,
             Event::Capture(a) => self.archive = Some(a),
             Event::Timing(p, ms) => {
-                self.timings_ms.insert(p, ms);
+                *self.timings_ms.entry(p).or_default() += ms;
             }
             Event::Completed | Event::Failed => {
                 self.phase = if matches!(r.event, Event::Completed) {
@@ -146,6 +178,7 @@ impl Row {
         self.uploaded += t.uploaded;
         self.downloaded += t.downloaded;
         self.hashed += t.hashed;
+        self.hash_ms += t.hash_ms;
         self.reused += t.reused;
         self.remote_reused += t.remote_reused;
         self.remote_read += t.remote_read;
@@ -163,10 +196,17 @@ impl Row {
         }
     }
     pub fn average_rates(&self) -> Option<String> {
-        let rate = |bytes: u64| size(bytes.saturating_mul(1000) / self.transfer_ms);
+        let rate = |bytes: u64| {
+            let per_second = bytes.saturating_mul(1000) / self.transfer_ms;
+            if per_second == 0 {
+                "—".into()
+            } else {
+                format!("{}/s", size(per_second))
+            }
+        };
         (self.transfer_ms > 0 && (self.uploaded > 0 || self.downloaded > 0)).then(|| {
             format!(
-                "Borg average   {}/s sent   {}/s received",
+                "Borg average   {} sent   {} received",
                 rate(self.uploaded),
                 rate(self.downloaded)
             )
@@ -187,7 +227,10 @@ pub fn observe(dir: &Path) -> Rows {
     let mut sources = vec![dir.to_owned()];
     if let Ok(ids) = fs::read_to_string(dir.join("captures")) {
         for id in ids.lines().filter(|id| valid_id(id)) {
-            sources.push(Path::new(LIVE).join(id));
+            let child = Path::new(LIVE).join(id);
+            if !sources.contains(&child) {
+                sources.push(child);
+            }
         }
     }
     let mut records = Vec::new();
@@ -196,7 +239,12 @@ pub fn observe(dir: &Path) -> Rows {
             records.extend(
                 bytes
                     .split(|b| *b == b'\n')
-                    .filter_map(|raw| serde_json::from_slice::<Record>(raw).ok()),
+                    .filter_map(|raw| serde_json::from_slice::<Record>(raw).ok())
+                    // A linked capture can finish while the deployment still has work.
+                    .filter(|r| {
+                        source == dir
+                            || !matches!(r.event, Event::Queued | Event::Completed | Event::Failed)
+                    }),
             );
         }
     }
@@ -359,6 +407,46 @@ pub fn snapshot(path: &Path, state: &str) -> std::io::Result<Summary> {
     })
 }
 
+// The systemd rotation unit does not inherit its requester's environment.
+// Advertise the association only while systemctl start is in flight. A stale
+// file cannot claim a capture after a process exit. This never grants access.
+pub fn rotation_request(service: &str) -> Option<fs::File> {
+    if service.contains('/') {
+        return None;
+    }
+    let dir = std::path::PathBuf::from(std::env::var_os("BACKUP_PROGRESS_DIR")?);
+    if !valid_job(&dir) {
+        return None;
+    }
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o600)
+        .open(dir.join(format!("rotation-{service}")))
+        .ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
+fn rotation_parent(root: &Path, command: &str) -> Option<std::path::PathBuf> {
+    let service = command.strip_prefix("pre-upgrade ")?;
+    if service.contains('/') {
+        return None;
+    }
+    let mut callers = fs::read_dir(root).ok()?.flatten().filter_map(|entry| {
+        if !valid_id(entry.file_name().to_str()?) {
+            return None;
+        }
+        let file = fs::File::open(entry.path().join(format!("rotation-{service}"))).ok()?;
+        matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)).then(|| entry.path())
+    });
+    let caller = callers.next()?;
+    callers.next().is_none().then_some(caller)
+}
+
 /// Called during single-threaded startup of a dispatch or rotation worker.
 pub fn record_job(command: &str, run: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     use std::{io::Read, os::unix::fs::DirBuilderExt};
@@ -383,9 +471,11 @@ pub fn record_job(command: &str, run: impl FnOnce() -> Result<(), String>) -> Re
             return run();
         }
     };
-    if let Some(parent) = std::env::var_os("BACKUP_PROGRESS_DIR") {
-        let parent = Path::new(&parent);
-        if valid_job(parent) {
+    if let Some(parent) = std::env::var_os("BACKUP_PROGRESS_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| rotation_parent(Path::new(LIVE), command))
+    {
+        if valid_job(&parent) {
             use std::os::unix::fs::OpenOptionsExt;
             if let Err(e) = fs::OpenOptions::new()
                 .append(true)
@@ -420,6 +510,52 @@ pub fn record_job(command: &str, run: impl FnOnce() -> Result<(), String>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_one_live_request_can_claim_a_rotation() {
+        let root = std::env::temp_dir().join(format!("rotation-{}-{}", std::process::id(), now()));
+        let job = root.join("0123456789abcdef");
+        fs::create_dir_all(&job).unwrap();
+        let lease = fs::File::create_new(job.join("rotation-photos")).unwrap();
+        lease.try_lock().unwrap();
+        let lookup = || rotation_parent(&root, "pre-upgrade photos");
+        assert_eq!(lookup().as_ref(), Some(&job));
+        assert!(rotation_parent(&root, "post-upgrade photos").is_none());
+        assert!(rotation_parent(&root, "pre-upgrade documents").is_none());
+        let second = root.join("abcdef0123456789");
+        fs::create_dir(&second).unwrap();
+        let other = fs::File::create_new(second.join("rotation-photos")).unwrap();
+        other.try_lock().unwrap();
+        assert!(lookup().is_none());
+        drop((other, lease));
+        assert!(lookup().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn downtime_counts_each_observed_stop_once() {
+        let mut r = Row::default();
+        for (time, event) in [
+            (1, Event::DowntimeEnd),
+            (2, Event::DowntimeStart),
+            (3, Event::DowntimeStart),
+            (7, Event::DowntimeEnd),
+            (8, Event::Timing("restart".into(), 20)),
+            (9, Event::DowntimeStart),
+            (12, Event::DowntimeEnd),
+            (13, Event::Timing("restart".into(), 30)),
+            (14, Event::DowntimeStart),
+            (15, Event::Failed),
+        ] {
+            r.update(Record {
+                service: "guest".into(),
+                time,
+                event,
+            });
+        }
+        assert_eq!(r.downtime_ms, 8);
+        assert_eq!(r.offline_since_ms, Some(14));
+        assert_eq!(r.timings_ms["restart"], 50);
+    }
+
     #[test]
     fn cumulative_samples_are_per_process_and_completion_stops_rates() {
         let mut r = Row::default();

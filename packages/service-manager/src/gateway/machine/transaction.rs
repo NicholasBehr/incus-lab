@@ -90,8 +90,19 @@ pub(super) fn pending() -> Result<()> {
         s(&v["phase"])?,
         s(&v["from"])?,
         s(&v["target"])?,
-        unit(s(&v["id"])?)
+        if v["scheduled"] == true {
+            "'incus-host-auto@*'".into()
+        } else {
+            unit(s(&v["id"])?)
+        }
     );
+    let id = s(&v["id"])?;
+    match s(&v["phase"])? {
+        "trial" => println!("Run deploy host confirm {id} or deploy host expire {id} before the deadline."),
+        "failed-restored" => println!("Previous system restored. Inspect the lifecycle marker and reconcile before resolving it and running deploy host expire {id}."),
+        "validating" => println!("Checking host health for automatic confirmation."),
+        _ => (),
+    }
     Ok(())
 }
 fn dispatch(action: &str, id: &str) -> Command {
@@ -116,6 +127,8 @@ fn active(id: &str) -> Result<bool> {
 }
 fn await_result(id: &str, ready: bool) -> Result<()> {
     let start = Instant::now();
+    let mut last = String::new();
+    let mut update = Instant::now();
     loop {
         if file(id, "json").try_exists()? {
             let v = value(file(id, "json"))?;
@@ -125,7 +138,20 @@ fn await_result(id: &str, ready: bool) -> Result<()> {
                 "Host change failed. Inspect the journal.",
             );
         }
-        let v = load(id)?;
+        let v = match load(id) {
+            Ok(v) => v,
+            Err(_) if file(id, "json").try_exists()? => continue,
+            Err(e) => return Err(e),
+        };
+        let phase = s(&v["phase"])?;
+        if phase != last || update.elapsed() >= Duration::from_secs(10) {
+            println!(
+                "Host {phase}   {:.0}s elapsed",
+                start.elapsed().as_secs_f64()
+            );
+            last = phase.to_owned();
+            update = Instant::now();
+        }
         if ready && (v["phase"] == "trial" || v["phase"] == "staged") {
             if v["phase"] == "trial" {
                 println!("Reconnect independently within five minutes and run deploy host confirm {id}. To undo immediately use deploy host expire {id}.");
@@ -134,7 +160,11 @@ fn await_result(id: &str, ready: bool) -> Result<()> {
             }
             return Ok(());
         }
-        require(active(id)? && start.elapsed()<Duration::from_secs(420),&format!("Inspect deploy host pending and journalctl -u {}. Reconcile interrupted operations explicitly.",unit(id)))?;
+        let running = active(id)?;
+        if !running && file(id, "json").try_exists()? {
+            continue;
+        }
+        require(running && start.elapsed()<Duration::from_secs(420),&format!("Inspect deploy host pending and journalctl -u {}. Reconcile interrupted operations explicitly.",unit(id)))?;
         thread::sleep(Duration::from_millis(500));
     }
 }
@@ -144,6 +174,7 @@ pub(super) fn start(
     revision: String,
     boot: bool,
     guests: Value,
+    self_confirm: bool,
 ) -> Result<()> {
     fs::create_dir_all(ROOT)?;
     fs::set_permissions(ROOT, fs::Permissions::from_mode(0o700))?;
@@ -153,7 +184,7 @@ pub(super) fn start(
     checks::quiet()?;
     let id = random(16)?;
     let state = json!({"id":id,"machine":machine()?,"from":from,"target":target,"revision":revision,
-        "guests":guests,"boot":boot,"boot_id":boot_id()?,"phase":"prepared"});
+        "guests":guests,"boot":boot,"self_confirm":self_confirm,"boot_id":boot_id()?,"phase":"prepared"});
     check_system(&state, "from", "from")?;
     symlink(&from, pin(&id, "from"))?;
     symlink(&target, pin(&id, "target"))?;
@@ -250,25 +281,40 @@ fn trial(state: &mut Value) -> Result<()> {
     activate(&target, "test")?;
     check_system(state, "target", "from")?;
     checks::doctor(Some(&id))?;
-    store(state, "trial")?;
-    while started.elapsed() < TRIAL && !file(&id, "timeout").try_exists()? {
-        if let Ok(decision) = fs::read_to_string(file(&id, "decision")) {
-            if decision == "expire" {
-                return Err("Trial declined".into());
+    if state["self_confirm"] == true {
+        store(state, "validating")?;
+        thread::sleep(Duration::from_secs(15));
+    } else {
+        store(state, "trial")?;
+        loop {
+            deadline(&id, started)?;
+            if let Ok(decision) = fs::read_to_string(file(&id, "decision")) {
+                match decision.as_str() {
+                    "expire" => return Err("Trial declined".into()),
+                    "confirm" => break,
+                    _ => {}
+                }
             }
-            if decision == "confirm" {
-                check_system(state, "target", "from")?;
-                checks::doctor(Some(&id))?;
-                require(started.elapsed() < TRIAL, "Confirmation expired")?;
-                store(state, "committing")?;
-                select(&target)?;
-                check_system(state, "target", "target")?;
-                return Ok(());
-            }
+            thread::sleep(Duration::from_millis(500));
         }
-        thread::sleep(Duration::from_millis(500));
     }
-    Err("Host trial expired".into())
+    check_system(state, "target", "from")?;
+    checks::doctor(Some(&id))?;
+    deadline(&id, started)?;
+    store(state, "committing")?;
+    select(&target)?;
+    check_system(state, "target", "target")?;
+    checks::doctor(Some(&id))?;
+    if state["self_confirm"] == true {
+        automatic::report_guests(state, &checks::guests()?)?;
+    }
+    Ok(())
+}
+fn deadline(id: &str, started: Instant) -> Result<()> {
+    require(
+        started.elapsed() < TRIAL && !file(id, "timeout").try_exists()?,
+        "Host trial expired",
+    )
 }
 fn remember(state: &Value) -> Result<()> {
     let history = Path::new(ROOT).join("revisions.json");
@@ -301,12 +347,27 @@ fn apply(state: &mut Value) -> Result<()> {
         select(&target)?;
         return store(state, "staged");
     }
+    if state["self_confirm"] == true {
+        require(
+            !automatic::review(&from, &target)?,
+            "Live eligibility changed",
+        )?;
+    }
+    live(state)
+}
+
+// Both live triggers hold the backup exclusion until the new system or
+// its fallback has been checked. Never switch a guest during host recovery.
+fn live(state: &mut Value) -> Result<()> {
+    let id = s(&state["id"])?.to_owned();
+    let from = PathBuf::from(s(&state["from"])?);
     let outcome = trial(state);
     let _ = Command::new("systemctl")
         .args(["stop", &format!("{}-deadline.timer", unit(&id))])
         .status();
     if let Err(err) = outcome {
         eprintln!("Host trial failed ({err}). Restoring the previous generation.");
+        state["failure"] = json!(err.to_string());
         let committing = state["phase"] == "committing";
         store(state, "reverting")?;
         if committing {

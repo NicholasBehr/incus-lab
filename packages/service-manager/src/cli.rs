@@ -29,9 +29,10 @@ pub fn version(v: &str) -> Result<[u64; 3]> {
 fn fleet(args: &[&str]) -> Result<Operation> {
     if let ["host", command, args @ ..] = args {
         match (*command, args) {
-            ("doctor" | "pending" | "generations", []) => {}
-            ("upgrade", [] | ["--plan"]) => {}
-            ("setup" | "upgrade", [rev]) | ("upgrade", [rev, "--plan"]) => {
+            ("doctor" | "pending" | "generations" | "setup" | "pause" | "resume", []) => {}
+            ("upgrade", [] | ["--plan"] | ["--trial"] | ["--trial", "--plan"]) => {}
+            ("setup" | "upgrade", [rev])
+            | ("upgrade", [rev, "--plan" | "--trial"] | [rev, "--trial", "--plan"]) => {
                 valid("[0-9a-f]{40}([0-9a-f]{24})?", rev)?;
             }
             ("rollback", [generation] | [generation, "--plan"]) => {
@@ -237,6 +238,9 @@ mod tests {
     #[test]
     fn closed_grammar() {
         for line in [
+            "fleet host resume all",
+            "fleet host upgrade --trial --trial",
+            "fleet host setup --trial",
             "run --detach --plan",
             "status --json --details",
             "run --detach --detach",
@@ -259,6 +263,11 @@ mod tests {
             )
         }
         for line in [
+            "fleet host setup",
+            "fleet host pause",
+            "fleet host resume",
+            "fleet host upgrade --trial",
+            "fleet host upgrade --trial --plan",
             "verify a --compare --detach",
             "run a --full --detach",
             "run --full --plan",

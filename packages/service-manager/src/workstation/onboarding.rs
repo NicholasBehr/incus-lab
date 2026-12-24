@@ -13,8 +13,13 @@ pub(super) fn document_title(cfg: &Value) -> Result<String> {
 const ADDRESS: &str = "[A-Za-z0-9][A-Za-z0-9.-]*";
 
 pub fn terminal() -> Result<()> {
+    check_terminal(false)
+}
+
+fn check_terminal(report: bool) -> Result<()> {
     require(
-        io::stdin().is_terminal() && io::stdout().is_terminal(),
+        io::stdin().is_terminal()
+            && (io::stdout().is_terminal() || (report && io::stderr().is_terminal())),
         "private interactive terminal required",
     )?;
     require(
@@ -57,20 +62,23 @@ fn choose_agent(keys: [&str; 2]) -> Result<()> {
         ".1password/agent.sock",
     ] {
         let candidate = home()?.join(relative);
+        if current.as_deref() == Some(candidate.as_os_str()) {
+            continue;
+        }
         if candidate
             .metadata()
             .is_ok_and(|m| m.file_type().is_socket() && m.uid() == unsafe { libc::geteuid() })
             && offers(&candidate)
         {
             env::set_var("SSH_AUTH_SOCK", candidate);
-            println!("SSH agent   Selected 1Password for both profile keys");
+            eprintln!("SSH agent   Selected 1Password for both profile keys");
             return Ok(());
         }
     }
     // Explicit agents can support signing without listing public keys.
     require(
         current.is_some(),
-        "Enable the vault in the 1Password SSH agent or set SSH_AUTH_SOCK.",
+        "No SSH agent offered both profile keys. Unlock 1Password, enable the vault in its SSH agent or set SSH_AUTH_SOCK. Verify with backup check-profile.",
     )
 }
 
@@ -86,7 +94,10 @@ fn agent_requires_both_exact_identities() {
 }
 
 pub fn profile(path: &Path) -> Result<Value> {
-    require(path.is_file(),"Profile missing. Supply the reviewed profile path or run backup-admin init on your workstation.")?;
+    require(
+        path.is_file(),
+        "Profile missing. Supply the reviewed profile path or run backup init on your workstation.",
+    )?;
     let mut cfg = decode(fs::read(path)?)?;
     fields(&cfg, "trust hostAddress storageKey maintenanceItem")?;
     let t = &cfg["trust"];
@@ -117,11 +128,19 @@ fn public_field(vault: &str, item: &str) -> Result<String> {
 }
 
 pub fn select_keys(cfg: &Value, work: &Path) -> Result<()> {
-    terminal()?;
+    check_keys(cfg, work, false)
+}
+
+pub(crate) fn inventory_keys(cfg: &Value, work: &Path) -> Result<()> {
+    check_keys(cfg, work, true)
+}
+
+fn check_keys(cfg: &Value, work: &Path, report: bool) -> Result<()> {
+    check_terminal(report)?;
     let t = &cfg["trust"];
     let stored=public_field(s(&t["vault"])?,s(&cfg["maintenanceItem"])?).map_err(|_|"Cannot read the pinned 1Password SSH item's public key. Check the vault, item and desktop approval.")?;
     require(stored==cfg["storageKey"],"Storage key mismatch between 1Password and the trusted profile. Stop and check the key rotation.")?;
-    println!(
+    eprintln!(
         "Storage     {}  (1Password public key matches profile)",
         t["storage"].as_str().unwrap_or("administrator")
     );
@@ -132,9 +151,14 @@ pub fn select_keys(cfg: &Value, work: &Path) -> Result<()> {
     ] {
         let path = work.join(format!("{key}.pub"));
         fs::write(&path, format!("{}\n", public(s(&cfg[key])?)?))?;
-        run(Command::new("ssh-add").arg("-T").arg(path),b"").map_err(|_|format!("SSH agent could not sign with the {label} key. Check SSH_AUTH_SOCK, enable the selected vault in the 1Password SSH agent and approve the request."))?;
+        let (status, _, _) = capture(
+            Command::new("ssh-add").arg("-T").arg(path),
+            b"", 1024, 120,
+        ).map_err(|_| format!("Could not complete the {label} signature check. Verify OpenSSH is available and approve the request in 1Password."))?;
+        require(status != 2, "Cannot reach the selected SSH agent. Check SSH_AUTH_SOCK and unlock 1Password, then run backup check-profile.")?;
+        require(status == 0, &format!("SSH agent could not sign with the {label} key. Check the selected vault and approve the request in 1Password. No other agent was tried after signing failed."))?;
     }
-    println!("SSH agent   Storage administrator and receipt signer verified");
+    eprintln!("SSH agent   Storage administrator and receipt signer verified");
     Ok(())
 }
 
@@ -264,9 +288,11 @@ pub(crate) fn pin_machine(cfg: &mut Value, profile: &Path, action: &str) -> Resu
     } else if matches!(action, "doctor" | "generations" | "pending") {
         return Ok(());
     } else {
-        return Err("Missing machine pin. Run deploy host setup REV first.".into());
+        return Err("Missing machine pin. Run deploy host setup on this workstation and compare the machine ID with the independent host console.".into());
     };
-    cfg["machineId"] = json!(hexid(&id, 32)?);
+    cfg["machineId"] = json!(hexid(&id, 32).map_err(|_| {
+        "Malformed machine pin. Check the saved machine ID against the independent host console."
+    })?);
     Ok(())
 }
 

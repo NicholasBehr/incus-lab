@@ -5,6 +5,7 @@ import os
 import json
 import stat
 import sys
+import time
 from collections import OrderedDict
 from contextlib import nullcontext, redirect_stdout
 from itertools import islice
@@ -28,7 +29,7 @@ class Source:
         if self.expected not in ({"volumes/persist"}, {"volumes/persist", "volumes/persist-data"}):
             raise CommandError("Unexpected capture layout")
         self.links = {}
-        self.read = self.reused = 0
+        self.read = self.reused = self.hash_ns = 0
         self.collector = MetadataCollector(noatime=True, noctime=False, nobirthtime=True,
                                            numeric_ids=True, noflags=False, noacls=False, noxattrs=False)
 
@@ -92,10 +93,12 @@ class Source:
             for chunk in item.chunks:
                 if not 0 < chunk.size <= 16 * 1024 * 1024:
                     raise CommandError("Invalid Borg chunk length")
+                started = time.monotonic_ns()
                 data = stream.read(chunk.size)
                 if len(data) != chunk.size or self.key.id_hash(data) != chunk.id:
                     raise CommandError(f"Snapshot contents differ for {name!r}")
                 self.read += len(data)
+                self.hash_ns += time.monotonic_ns() - started
             if stream.read(1):
                 raise CommandError("Snapshot file has trailing data")
 
@@ -405,7 +408,7 @@ def check(self, args, repository, manifest, key):
             if self.msgid in ("check.verify_data", "check.rebuild_refcounts"):
                 count = self.counter if current is None else current
                 unit = "chunks" if self.msgid == "check.verify_data" else "archives"
-                progress.work = (count, self.total, unit)
+                progress.set_work(count, self.total, unit)
                 progress.label = f"Checking {unit}  {count:,}/{self.total:,}"
                 if self.total:
                     progress.label += f"  {100 * count / self.total:.1f}%"
@@ -413,11 +416,11 @@ def check(self, args, repository, manifest, key):
 
         def finish(self):
             if self.msgid == "check.verify_data":
-                progress.work = (self.counter, self.total, "chunks")
+                progress.set_work(self.counter, self.total, "chunks")
                 progress.label = f"Data scan ended  {self.counter:,}/{self.total:,} chunks"
                 progress.report()
             elif self.msgid == "check.rebuild_refcounts":
-                progress.work = (self.counter, self.total, "archives")
+                progress.set_work(self.counter, self.total, "archives")
                 progress.label = f"Archive scan ended  {self.counter:,}/{self.total:,} archives"
             return super().finish()
 

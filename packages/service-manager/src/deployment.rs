@@ -89,6 +89,18 @@ fn enrich(row: &mut Value, instances: &Value, images: &[Value]) -> Result<()> {
     if row["automatic"] == "enabled" && newer {
         row["automatic"] = json!(automatic_status(row, images)?);
     }
+    let reason = match row["automatic"].as_str() {
+        Some("blocked") if row["instance"] != "Running" => Some("Service stopped. Review its state before scheduling an upgrade."),
+        Some("blocked") if row["phase"] != "protected" => Some("Fresh protection required. Check backup doctor."),
+        Some("blocked") => Some("Signed enrollment required. Check backup status --details."),
+        Some("unattested") => Some("Offline readiness attestation missing. Check deploy images and deploy sync."),
+        Some("approval") => Some("Outside the automatic version policy. Review deploy upgrade NAME --plan."),
+        Some("candidate") => Some("Eligible for review after the next successful scheduled backup."),
+        Some("paused") => Some("Host and guest automation paused. Review deploy host pending before deploy host resume."),
+        Some("held") => Some("Host activation holds the lifecycle lock. Check deploy host pending."),
+        _ => None,
+    };
+    row["automatic_reason"] = json!(reason.map(|text| text.replace("NAME", cell(row, "name"))));
     Ok(())
 }
 // A candidate still needs the full route and live contract checks under the lifecycle guard.
@@ -133,6 +145,7 @@ fn inventory(selected: &[&str], images: &[Value]) -> Result<Vec<Value>> {
 }
 fn next(row: &Value) -> &'static str {
     match row["phase"].as_str().unwrap_or_default() {
+        "blocked" if row["host_operation"]["phase"].is_string() => "wait",
         "protected" if row["instance"] != "Running" || row["available"].is_null() => "inspect",
         "protected" if !row["upgrade"].is_null() => "upgrade",
         "protected" if row["current"].is_null() => "inspect",
@@ -447,7 +460,18 @@ pub fn host(args: &[&str], remote: bool) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&rows)?);
                 return Ok(());
             }
+            if let Some(op) = rows.iter().find_map(|r| r["host_operation"].as_object()) {
+                println!("Host {} {} holds the lifecycle lock. Protection shows local freshness only. See deploy host pending.", s(&op["phase"])?,s(&op["id"])?);
+            }
             table(&rows, cols);
+            if flag == Some("--details") {
+                for row in &rows {
+                    if let Some(reason) = row["automatic_reason"].as_str() {
+                        let name = cell(row, "name");
+                        println!("  {name}   {reason}");
+                    }
+                }
+            }
             if flag != Some("--details") {
                 return Ok(());
             }
@@ -756,6 +780,13 @@ mod tests {
         let current = json!({"name":"new","phase":"protected","instance":"Running","root":"b".repeat(64),"current":"1.10.0","available":"1.10.0"});
         assert!(review_service(&current, &rows, None).unwrap().is_none());
         assert!(review_service(&current, &rows, Some("1.9.1")).is_err());
+    }
+    #[test]
+    fn active_host_transaction_holds_operations_without_masking_capture_freshness() {
+        let mut row = json!({"phase":"blocked","protection":"current","host_operation":{"phase":"trial"},"upgrade":"new"});
+        assert_eq!(next(&row), "wait");
+        row["host_operation"] = Value::Null;
+        assert_eq!(next(&row), "inspect");
     }
     #[test]
     fn scheduled_status_distinguishes_manual_major_from_minor_candidate() {

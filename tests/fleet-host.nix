@@ -42,9 +42,15 @@
             "isolated"
           ]) "fleet.fixture=boot"
           ++ lib.optional (variant == "rescue") "systemd.unit=emergency.target";
-        system.activationScripts.fleet-failure = lib.mkIf (variant == "failed") {
-          text = "echo simulated activation failure >&2; false";
-        };
+        system.activationScripts.fleet-failure =
+          lib.mkIf
+            (builtins.elem variant [
+              "failed"
+              "failedlive"
+            ])
+            {
+              text = "echo simulated activation failure >&2; false";
+            };
         networking.nftables.tables.fleet-test = lib.mkIf (variant == "isolated") {
           family = "inet";
           content = "chain output { type filter hook output priority -100; policy accept; tcp dport 22 counter drop; }";

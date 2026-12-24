@@ -212,6 +212,20 @@ pending work and a bounded `enroll-service status` check inside running guests.
 Guest setup is independent of backup health. Routine checks leave it unchecked.
 A changed deployment does not inherit the previous root's capture time.
 
+During a recognized live host activation, `protection` describes local
+capture freshness. Check `host_operation` for the transaction ID and phase.
+The lifecycle gate stays blocked, remote checks wait and other clients still
+get a nonzero health result. Use `deploy host pending` to inspect the operation.
+An unknown or abandoned marker still requires reconciliation.
+
+Detailed status reports the next full check from the systemd timer queue and
+the local backup reserve for each pool. Capture metrics follow the exact
+archive. Logical change compares original Borg input bytes with the previous
+recorded successful capture for that service name. This can include metadata
+and does not predict provider usage after deduplication. Hash throughput
+measures reading and hashing local file contents. Reusing a root receipt and
+reusing volume data are independent.
+
 `backup-guests health --json` exits nonzero for missing coverage, pending
 work, expired or missing verification evidence, a lifecycle block, a low or
 unknown pool reserve, or an overdue capture. Due starts at the nominal window.
@@ -368,7 +382,14 @@ baseline must match the latest completed journal for the current deployment.
 After the rebuild the baseline must match the protected pre-rotation point
 recorded by the lifecycle operation. The service ID, repository, guest UUID,
 type and volumes must match. A changed volume layout or pending retry uses
-full verification. The new root requires its own verified image. A retry via
+full verification. The new root requires its own verified image.
+The signed post-upgrade capture can reuse local file comparisons against
+that pinned predecessor across the root change. It checks retained snapshot
+GUIDs, datasets, ownership and persistence mappings. When Incus drops
+`volatile.idmap.next` or `volatile.last_state.idmap` during a rebuild,
+reuse still requires an explicit matching current map and identical other
+ownership fields. Changed files still
+require hashing. The seven-day full comparison deadline stays in force. A retry via
 `deploy-guest resume` uses full verification. The operator can force a fresh
 full capture at any time with `backup-guests run NAME`.
 

@@ -120,6 +120,7 @@ impl<'a> CaptureBatch<'a> {
                 &intent.instance,
                 crate::progress::Event::Phase("Stopping".into()),
             );
+            crate::progress::emit(&intent.instance, crate::progress::Event::DowntimeStart);
             backend.stop_gracefully(&intent.project, &intent.instance)?;
             timing(&intent.instance, "shutdown", started);
         }
@@ -200,6 +201,7 @@ pub fn resume_if_needed<B: SnapshotBackend>(
         expect_instance(backend, journal, "Running")?;
         timing(&journal.instance, "restart", started);
     }
+    crate::progress::emit(&journal.instance, crate::progress::Event::DowntimeEnd);
     let mut resumed = journal.clone();
     resumed.phase = Phase::Resumed;
     store.advance(&resumed)?;
@@ -241,6 +243,9 @@ pub fn abandon_capture<B: SnapshotBackend>(
     if journal.original_status == "Running" && state.status == "Stopped" {
         backend.start(&journal.project, &journal.instance)?;
         expect_instance(backend, journal, "Running")?;
+    }
+    if journal.original_status == "Running" {
+        crate::progress::emit(&journal.instance, crate::progress::Event::DowntimeEnd);
     }
     abandoned.phase = Phase::Abandoned;
     store.advance(&abandoned)?;
