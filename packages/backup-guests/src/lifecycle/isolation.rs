@@ -161,7 +161,7 @@ pub(super) fn run(op: &Operation, record: &Recovery) -> Result<()> {
     let plan = &op.plan;
     let (p, n) = (&plan.project, &plan.instance);
     let fence = Fence::install(op)?;
-    trial::prepare(plan, record, op.spec.instance_type == "virtual-machine")?;
+    let checkpoint = trial::prepare(plan, record)?;
     let candidate = || -> Result<()> {
         fence.check(
             &op.previous,
@@ -185,11 +185,10 @@ pub(super) fn run(op: &Operation, record: &Recovery) -> Result<()> {
             n,
             &[format!("user.service.failed-upgrade={}", plan.target_image)],
         )?;
-        trial::recover(p, n, record, &op.previous)?;
+        trial::recover(p, n, record, &op.previous, &checkpoint)?;
         let old = &plan.source;
         fence.boot(&op.previous, &old.image, &old.revision)?;
         fence.commit(&op.previous, &old.image, &old.revision)?;
-        failed::record(record, trial::retention(record)?)?;
         return Err(format!("{n} isolated upgrade failed ({error}), paired rollback completed. Inspect and resolve the lifecycle marker before retrying").into());
     }
     fence.commit(&op.spec, &plan.target_image, &op.revision)?;
@@ -201,6 +200,6 @@ pub(super) fn run(op: &Operation, record: &Recovery) -> Result<()> {
             format!("user.service.accepted-trial={}", record.point),
         ],
     )?;
-    println!("Completed isolated upgrade for {p}/{n}. Original volumes and root retained at {}. Preserve ZFS clone dependencies.",record.point);
+    println!("Completed isolated upgrade for {p}/{n}. Shutdown snapshot and previous root retained at {}.",record.point);
     Ok(())
 }

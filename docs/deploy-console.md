@@ -187,13 +187,13 @@ rebuilding. This snapshot includes committed writes up to shutdown. A loss
 of the host can also destroy that snapshot.
 
 The host disconnects the NIC, disables autostart and boots the new root
-on writable ZFS clones. A failed offline check triggers paired rollback to
-the original root and original volumes. Inspect the retained candidate,
-review the service and resolve the lifecycle marker. The failed fingerprint
-is skipped automatically. A manual retry after correction can clear it.
-Save diagnostic data before retrying. The next successful upgrade with a
-verified post-upgrade backup removes all recorded detached failed clones
-of this instance. It preserves shutdown recovery pairs and live ancestors.
+on the existing volumes. Failed offline validation restores the shutdown
+snapshots in place and rebuilds the old root while still isolated. This
+discards private trial changes. Inspect the journals and both mounts before
+resolving a lifecycle incident. Never start a partially restored guest.
+The failed fingerprint is skipped automatically. A manual retry after
+correction can clear it. A later successful upgrade with a verified backup
+can retire earlier unprotected shutdown snapshots.
 
 The host restores networking only after isolated health passes. Once it
 begins reconnecting, even a failed normal restart requires inspection.

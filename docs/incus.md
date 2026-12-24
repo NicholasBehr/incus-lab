@@ -77,7 +77,7 @@ containers or KVM. This is required for a VM used as a NixOS image builder.
 
 | Project | Memory budget | CPU allocation budget | `fast` budget | `bulk` budget |
 | --- | --- | --- | --- | --- |
-| `prod` | 22 GiB | No project cap | Per volume | Per volume |
+| `prod` | 22 GiB | No project cap | 2,560 GiB | 8 TiB |
 | `test` | 6 GiB | 8 | 512 GiB | 1 TiB |
 
 Memory and CPU project limits sum configured instance limits, rather than current
@@ -89,18 +89,19 @@ leaves 10 GiB with no test guests and 4 GiB at the full test allocation
 for the host, ZFS ARC and VM overhead. Avoid heavy test workloads during
 indexing and backups. Check actual memory pressure before provisioning.
 
-Only test has aggregate disk limits. Incus charges the full configured
-size of each retained volume even when ZFS clones share almost all their
-blocks. Keep explicit sizes on production roots and custom volumes.
-The host preseed clears the former production limits on both pools.
-Verify with `incus project show prod` after activation.
+Both projects have aggregate disk limits. Check `incus project show prod`
+and project usage before activating the caps, especially on hosts with
+retained volumes. Each configured volume counts at its full size. In-place
+upgrades leave that total unchanged. Explicit restores may require temporary
+additional quota to keep the original data intact.
 
 Before an isolated upgrade, each affected pool must have 20% free plus
 a write allowance per volume and step of 5% of the live logical data
 or 64 MiB, whichever is larger. The scheduler checks the combined batch
-and rechecks before each trial. These estimates cannot reserve space
+and rechecks before each trial. Each filesystem's available bytes must
+also cover its allowance. These estimates cannot reserve space
 or predict a database rewrite. Monitor actual pool usage, especially
-when retaining clones. For [recovery](restore.md) also allow memory
+when retaining shutdown snapshots. For [recovery](restore.md) also allow memory
 quota for the stopped original and its replacement.
 
 Use `fast` for root disks and each production service's required `/persist`

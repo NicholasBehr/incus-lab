@@ -47,6 +47,12 @@ See `docs/service-contract.md` for procedures and examples.
 - VM persistence devices MUST explicitly use `io.bus=virtiofs`; silent 9p fallback is prohibited. VirtioFS ownership, ACLs, locking, mmap, fsync, database behavior, and performance MUST be validated for the workload before production use.
 - VM persistence requiring mmap MUST be listed explicitly in `services.incusExclusiveVirtiofs.services`. This enables `virtiofsd --allow-mmap` only for the named canonical persistence devices. Unsafe caching is prohibited. A listed volume MUST have one guest owner, MUST NOT be mounted by another guest, and MUST NOT be read or written through its live host path while the VM runs. Backups read immutable snapshots; host-side restores require the VM to be stopped. External/shared mounts MUST NOT receive this opt-in.
 
+## Offline upgrade acceptance
+
+- Before changing a guest or lifecycle action, read [offline upgrades and recovery](docs/service-contract.md#offline-upgrades-and-recovery) and [offline readiness and CI](docs/service-contract.md#offline-readiness-and-ci).
+- Every production guest MUST pass meaningful application and persistence checks without networking. Validate local dependencies and migration readiness. Workers MUST preserve pending external work. Test with synthetic state and cover populated migrations where applicable.
+- An isolated upgrade MAY revert private migration writes in place only while stopped and fenced, before network release. Verify every shutdown snapshot and its volume identity. A partial restore MUST remain stopped and fenced for reconciliation. Explicit restores MUST preserve newer user writes.
+
 ## Network and backup
 
 - Service ingress and service-to-service traffic MUST use Tailscale. LAN or public application ingress, Incus proxy application exposure, and Tailscale Funnel are prohibited. Guest firewall or binding rules MUST enforce the ingress boundary. Tailscale state MUST persist through root rotation.

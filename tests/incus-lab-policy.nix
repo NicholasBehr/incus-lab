@@ -23,7 +23,8 @@ assert lib.all (guest: builtins.elem guest.volumes.persist.pool manifest.pools) 
 assert
   lib.foldl' builtins.add 0 (map (guest: gib guest.memory) guests) <= gib prod.config."limits.memory";
 assert prod.config."limits.memory" == "22GiB";
-assert prod.config."limits.disk.pool.fast" == "" && prod.config."limits.disk.pool.bulk" == "";
+assert
+  prod.config."limits.disk.pool.fast" == "2560GiB" && prod.config."limits.disk.pool.bulk" == "8TiB";
 assert testProject.config."limits.memory" == "6GiB" && testProject.config."limits.cpu" == "8";
 assert
   testProject.config."limits.disk.pool.fast" == "512GiB"

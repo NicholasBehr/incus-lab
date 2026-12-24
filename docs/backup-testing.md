@@ -1237,14 +1237,12 @@ python3 tests/hostlab-deploy.py automatic-failure
 python3 tests/hostlab-deploy.py automatic
 ```
 
-The quota probe checks that Incus bills a native ZFS clone at its configured
-size and verifies clearing just the disk limit. The failure test writes
-to both volumes after backup, injects migration failures on offline clones
-and checks that the original dataset GUIDs, new writes and older images
-survive. It inspects the failed clones and reconciles the synthetic marker.
-The rejected release must leave their records and datasets intact. After
-the subsequent successful upgrade, verify the records and datasets are
-gone while both generations of live clone ancestry remain traceable.
+The quota probe checks native rollback under a cap that prevents a clone.
+A newer snapshot must block rollback. The failure test writes to both
+volumes after capture, injects private migration writes during isolation,
+and verifies that rollback preserves dataset GUIDs and late client writes.
+The two-step upgrade must leave project allocation unchanged with one
+shutdown point and one routine capture on each volume.
 
 The fixture supplies synthetic attestation properties on local images. The
 first dispatch of `automatic` must complete both backups and refuse the mismatched
@@ -1256,6 +1254,24 @@ per dispatch for the next civil minute boundary. On a lab with the stub
 `incus-host-auto@` unit writing `/run/auto-since`, run
 `python3 tests/hostlab-deploy.py stopped-proof` to exercise fleet evidence
 with the VM deliberately stopped.
+
+For the rollback interruption test, use the lab immediately after
+`automatic` with both guests running. Restore both guests to the intermediate
+release, exercise the space checks and inject a failure on the second
+volume of each guest. Run this sequence last in a disposable lab.
+
+```sh
+python3 tests/hostlab-deploy.py restore container
+python3 tests/hostlab-deploy.py restore virtual-machine
+python3 tests/hostlab-deploy.py headroom container
+python3 tests/hostlab-deploy.py headroom virtual-machine
+python3 tests/hostlab-deploy.py automatic-interrupt
+```
+
+The final test must leave both guests stopped with no NIC, autostart
+disabled and backups blocked. Check that the first volume contains the
+late write and the second still contains the isolated write. Discard the
+outer test VM with its journals intact.
 
 ## Deployment console acceptance
 

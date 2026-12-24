@@ -107,31 +107,8 @@ impl Demand {
         Ok(())
     }
     fn live(&self, project: &str) -> Result<()> {
-        let mut state = query(project, &format!("projects/{project}/state"))?;
-        // Incus omits uncapped pools from /state. Confirm the project config
-        // independently before treating any missing resource as unlimited.
-        for key in self.0.keys().filter(|key| key.starts_with("disk.")) {
-            if state["resources"].get(key).is_none() {
-                let info = query(project, &format!("projects/{project}"))?;
-                let pool = key.strip_prefix("disk.").ok_or("invalid disk budget")?;
-                let cfg = info["config"].as_object().ok_or("missing project config")?;
-                require(
-                    info["name"] == project
-                        && project == "prod"
-                        && !cfg.contains_key(&format!("limits.disk.pool.{pool}")),
-                    "missing configured pool usage",
-                )?;
-                state["resources"][key] = json!({"limit": -1});
-            }
-        }
-        self.check(&state)
+        self.check(&query(project, &format!("projects/{project}/state"))?)
     }
-}
-
-// Incus bills each configured volume even when ZFS initially shares every
-// block with the source. Budget for every retained original in a batch.
-pub(super) fn retained<'a>(project: &str, volumes: impl Iterator<Item = &'a Volume>) -> Result<()> {
-    Demand::retained(volumes)?.live(project)
 }
 
 pub(super) fn fresh(project: &str, spec: &Spec) -> Result<()> {
@@ -147,7 +124,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parallel_trial_failures_charge_the_sum_of_the_configured_quotas() {
+    fn explicit_copies_charge_the_sum_of_the_configured_quotas() {
         let v = Volume {
             pool: "fast".into(),
             size: "1TB".into(),

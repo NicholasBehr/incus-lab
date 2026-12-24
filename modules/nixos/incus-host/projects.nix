@@ -47,10 +47,7 @@ in
         (name: {
           inherit name;
           config =
-            # An absent key preserves an old preseed limit. Empty resets it.
-            (lib.mapAttrs' (
-              pool: size: lib.nameValuePair "limits.disk.pool.${pool}" (if size == null then "" else size)
-            ) budgets.${name}.disk)
+            (lib.mapAttrs' (pool: size: lib.nameValuePair "limits.disk.pool.${pool}" size) budgets.${name}.disk)
             // lib.optionalAttrs (budgets.${name} ? cpu && budgets.${name}.cpu != null) {
               "limits.cpu" = toString budgets.${name}.cpu;
             }

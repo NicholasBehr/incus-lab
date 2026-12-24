@@ -141,30 +141,31 @@ backups and `upgrade = { mode = "automatic"; allow = "minor"; };` or use
 `"patch"` to stay on one minor version. Major releases require review.
 Every intermediate step must have a verified release and a compatible
 contract. Plan resource and storage migrations separately. An isolated
-upgrade needs unchanged resources and volume layout, native ZFS cloning,
-and quota for the original and each promoted set of volumes. Clones share
-unchanged blocks but still count toward project quotas.
+upgrade needs unchanged resources and volume layout. Both manual and
+scheduled production upgrades use the same in-place procedure. Explicit
+operator restores still use fresh volumes to preserve newer user writes.
 
-1. After the verified backup, the service can accept further writes. The
-   host gracefully stops it and snapshots every owned volume together.
-   This shutdown point includes writes made since the scheduled capture.
-2. The host disables autostart, removes the guest NIC and checks that no
-   NIC remains. It detaches the original volumes and attaches writable
-   clones of the shutdown snapshots at the same paths. The candidate root
-   boots against the clones. It must pass the declared checks while offline.
-3. On success the host stops the candidate, restores the original NIC and
-   autostart policy, then cold-boots the same root and tested volumes.
-   Verify the new recovery point after each step. Preserve the previous
-   root and the detached original volumes. Active clones depend on their
-   origin snapshots. Never delete them as routine cleanup.
-4. If the isolated candidate fails, the host attempts a paired rollback
-   while the NIC is still absent. It validates the shutdown set, retains
-   the failed clones for inspection, reattaches the originals, rebuilds
-   the exact previous root and checks it offline before restoring networking.
-   A failed operation leaves a lifecycle marker even after a successful
-   rollback. Inspect the guest, attached volumes, failed clones and journals
-   before resolving the exact operation. The failed fingerprint blocks
-   automatic retries of that release.
+1. After the verified backup, the guest can accept further writes. Gracefully
+   stop it and take a no-expiry shutdown snapshot of every owned volume.
+   This point includes committed writes since the backup.
+2. Disable autostart, mask the NIC and verify isolation. Record filesystem
+   and snapshot GUIDs with the shutdown point. Each snapshot must be the
+   newest on its filesystem. Keep automatic removal of newer snapshots
+   disabled at both pool and volume level.
+3. Rebuild the pinned root and boot it on the same volumes while fenced.
+   The offline health contract is mandatory. Success keeps the migrated
+   data. Stop, recheck and record network release before restoring the NIC.
+4. On a failed isolated trial, stop the candidate. Validate the entire set
+   before each Incus volume snapshot restore, including root provenance,
+   exclusive ownership and absence of newer snapshots. Restore in place,
+   check each head with ZFS diff, then rebuild the previous root. Verify
+   the old application offline before restoring networking. This discards
+   private migration writes. Do not rely on them for diagnostics.
+5. An interruption between restores can leave a mixed set. The lifecycle
+   journal, disabled autostart, network fence and `user.service.restoring`
+   mark incomplete recovery. Do not start the guest or clear the incident
+   until the complete pair is reconciled. Even a completed rollback requires
+   operator review. The failed fingerprint blocks automatic retries.
 
 Once network access may have returned, assume clients can have written
 data. The isolated rollback path ends at that boundary. A later failure
@@ -185,16 +186,15 @@ may have accepted new writes since the shutdown point.
   cannot revert the head. The next shutdown captures any later commits.
 - **Inductive step.** The isolated candidate starts from that shutdown
   state. With networking absent, candidate writes are private. Failure can
-  return to the unchanged original after verifying its identity and health.
-  Success keeps the tested clone. Both paths stop and recheck the chosen
+  restore the exact shutdown set, then verify the old root and health.
+  Success keeps the tested state. Both paths stop and recheck the chosen
   pair before recording network release. From that moment only this pair
   may serve and no automatic fallback is allowed. The invariant therefore
   holds for the next step, including intermediate releases.
 - **Interruption.** Unexpected state halts unattended progress. A durable
   lifecycle incident requires inspection. A pending backup is retried from
   its journal. Neither is permission to discard a possibly live head.
-- **Reclamation.** Follow clone origins backwards from the selected head.
-  Match service, role and recorded snapshot identity. A newer timestamp
+- **Reclamation.** Match service, role and recorded snapshot identity. A newer timestamp
   alone proves nothing about ancestry or a sibling branch. Release only
   the explicitly eligible leaves described below. Missing identity proof,
   a hold or a dependency prevents automatic reclamation. Deletion of two
@@ -205,32 +205,18 @@ migration correctness, suppress private background work, or protect writes
 made since the latest verified Borg point against loss of the entire host.
 A healthy offline boot does not prove subsequent tailnet reachability.
 
-### Failed trial cleanup
+### Shutdown snapshot retention
 
-Review failed trials while reconciling the lifecycle incident. The host
-reports the names of the detached `-failed-` volumes. They preserve
-candidate-only writes. Their origin snapshots can pin older blocks as
-the recovered service changes. Ordinary snapshot pruning skips dependent
-snapshots. The standalone verification timer never reclaims space.
+Retain the newest shutdown pair for explicit recovery. After a later upgrade
+creates a verified off-host point, retire older recorded shutdown sets of
+the same instance only if their filesystem and snapshot GUIDs still match
+and no holds or dependencies protect them. Never reclaim a moved dataset,
+unrecorded snapshot or explicit restore volume by name alone. Ordinary
+backups retire only superseded routine captures. Borg retention is separate.
 
-Preserve any evidence needed for diagnosis before retrying. Once a later
-upgrade of the same instance passes offline validation, resumes and creates
-a verified off-host recovery point, the host removes all recorded failed
-candidate sets for that instance under the lifecycle lock. It rechecks the
-instance UUID, volume and origin GUIDs, attachments and child snapshots.
-A changed identity or unsafe dependency requires operator reconciliation.
-An ordinary backup, a rejected release or an upgrade of another instance
-cannot trigger this cleanup.
-
-A verified successor also retires the preceding routine local snapshot set.
-Restore and cleanup both trace ZFS origins across renamed volumes. The host
-checks the recorded snapshot GUIDs and dependencies before deleting either
-member. This rule leaves Borg retention unchanged.
-
-Successful trials keep their detached originals. The promoted volumes
-depend on those shutdown snapshots and the pair may contain accepted writes
-newer than the preceding off-host capture. Restore leftovers and unrecorded
-volumes remain outside automatic deletion.
+An upgrade needs physical space for the changed blocks and room under each
+filesystem quota. It creates no additional custom volume. Review the
+[capacity checks](incus.md#resource-budgets) before a large migration.
 
 ## Runtime and acceptance
 
@@ -274,7 +260,7 @@ The [automatic upgrade acceptance test](backup-testing.md#automatic-guest-upgrad
 also exercises rollback with writes after the scheduled capture. Run
 `automatic-failure` before `automatic` on fresh disposable fixtures. Confirm
 that both the container and the VirtioFS VM recover the original volumes,
-and that the failed migration writes survive only on the detached clones.
+and that private migration writes disappear while late client writes survive.
 
 ## VM persistence
 

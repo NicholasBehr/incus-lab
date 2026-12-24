@@ -21,7 +21,7 @@ let
         type = types.nullOr types.ints.positive;
         default = null;
       };
-      disk = mkOption { type = types.attrsOf (types.nullOr size); };
+      disk = mkOption { type = types.attrsOf size; };
     };
   };
 in
@@ -66,11 +66,10 @@ in
       {
         assertion =
           builtins.elem "fast" cfg.pools
-          && lib.all (v: v != null) (builtins.attrValues cfg.budgets.test.disk)
           && lib.all (b: builtins.attrNames b.disk == lib.sort builtins.lessThan cfg.pools) (
             builtins.attrValues cfg.budgets
           );
-        message = "Declare every pool including fast. Only prod can omit a disk cap with null.";
+        message = "Declare disk caps for every pool including fast.";
       }
     ];
     services.serviceDeployment.capabilities = capabilities;

@@ -158,7 +158,7 @@ fn upgrade_one(
             .map_err(|_| "post-upgrade capture interrupted")?;
         registry::refresh(name)?;
         receipt = verified_upgrade(store, name)?;
-        lifecycle::failed::cleanup(name, &receipt["identity"])?;
+        lifecycle::trial::cleanup(name, &receipt["identity"])?;
         Ok(())
     })
 }

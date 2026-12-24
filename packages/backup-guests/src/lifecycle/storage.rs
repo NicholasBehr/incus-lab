@@ -218,6 +218,14 @@ impl TrialSpace {
                 .max(MIN_HEADROOM)
                 .checked_mul(steps.try_into()?)
                 .ok_or("trial space overflow")?;
+            let available = crate::local::zfs("available", &ds)?.parse::<u64>()?;
+            require(
+                available >= delta,
+                &format!(
+                    "{name}-{role} has {available} bytes available, \
+                     upgrade needs at least {delta} bytes of snapshot headroom"
+                ),
+            )?;
             let pool = self.0.entry(vol.pool.clone()).or_default();
             *pool = pool.checked_add(delta).ok_or("trial space overflow")?;
         }
@@ -636,7 +644,7 @@ fn verify_replica(project: &str, from: &str, to: &str, name: &str, point: &str) 
 }
 
 pub(super) fn check_head(destination: &str, destination_snapshot: &str) -> Result<()> {
-    // zfs diff needs a mounted filesystem. The destination is unattached and
+    // zfs diff needs a mounted filesystem. The filesystem is idle and
     // the guest is stopped; mount it read-only solely for this native check.
     let temporary = Temp::new()?;
     let mountpoint = temporary.0.join("replica");
@@ -669,125 +677,6 @@ pub(super) fn check_head(destination: &str, destination_snapshot: &str) -> Resul
     verification
 }
 
-// After an isolated upgrade the installed volume is a clone. Follow only
-// exact, role-specific trial origins, including intermediate upgrade steps.
-pub(crate) fn find_trial_ancestor(
-    mut dataset: String,
-    prefix: &str,
-    mut matches: impl FnMut(&str) -> Result<bool>,
-    origin: impl Fn(&str) -> Result<String>,
-) -> Result<bool> {
-    let mut seen = BTreeSet::new();
-    loop {
-        let value = origin(&dataset)?;
-        if value == "-" {
-            return Ok(false);
-        }
-        let (parent, id) = value
-            .rsplit_once("@snapshot-pre-upgrade-")
-            .ok_or("retained snapshot is not an ancestor of this volume")?;
-        require(
-            !id.is_empty()
-                && id.len() <= 20
-                && id.bytes().all(|c| c.is_ascii_digit())
-                && parent == format!("{prefix}{id}")
-                && seen.insert(id.to_owned()),
-            "invalid pre-upgrade clone lineage",
-        )?;
-        if matches(id)? {
-            return Ok(true);
-        }
-        dataset = parent.to_owned();
-    }
-}
-
-fn trial_ancestor(
-    dataset: String,
-    prefix: &str,
-    stamp: &str,
-    origin: impl Fn(&str) -> Result<String>,
-) -> Result<()> {
-    require(
-        find_trial_ancestor(dataset, prefix, |id| Ok(id == stamp), origin)?,
-        "retained snapshot is not an ancestor of this volume",
-    )
-}
-
-fn snapshot_sources(
-    project: &str,
-    name: &str,
-    point: &str,
-    volumes: &BTreeMap<String, Volume>,
-) -> Result<BTreeMap<String, String>> {
-    let mut names: BTreeMap<_, _> = volumes
-        .keys()
-        .map(|role| (role.clone(), format!("{name}-{role}")))
-        .collect();
-    let Some(stamp) = point.strip_prefix("pre-upgrade-").filter(|id| {
-        project == "prod"
-            && !id.is_empty()
-            && id.len() <= 20
-            && id.bytes().all(|b| b.is_ascii_digit())
-    }) else {
-        return Ok(names);
-    };
-    let mut originals = 0;
-    for (role, canonical) in &mut names {
-        let pool = &volumes[role].pool;
-        let base = format!("storage-pools/{pool}/volumes/custom");
-        let original = format!(
-            "{}-{role}-retained-{stamp}",
-            crate::local::retention_prefix(name)
-        );
-        let list = query(project, &format!("{base}?recursion=1"))?;
-        let mut matches = list
-            .as_array()
-            .ok_or("invalid volume list")?
-            .iter()
-            .filter(|v| v["name"] == original);
-        let Some(volume) = matches.next() else {
-            continue;
-        };
-        require(
-            matches.next().is_none()
-                && volume["project"] == project
-                && volume["content_type"] == "filesystem"
-                && volume["config"]["zfs.block_mode"] != "true"
-                && volume.get("used_by").is_some_and(|owners| {
-                    owners.is_null() || owners.as_array().is_some_and(Vec::is_empty)
-                }),
-            "expected one detached original filesystem for this upgrade",
-        )?;
-        let snapshots = query(
-            project,
-            &format!("{base}/{canonical}/snapshots?recursion=1"),
-        )?;
-        for snapshot in snapshots.as_array().ok_or("invalid snapshot list")? {
-            let full_name = snapshot["name"].as_str().ok_or("missing snapshot name")?;
-            require(
-                full_name.rsplit('/').next() != Some(point),
-                "ambiguous pre-upgrade snapshot",
-            )?;
-        }
-        let original_dataset = dataset(project, pool, &original)?;
-        trial_ancestor(
-            dataset(project, pool, canonical)?,
-            original_dataset
-                .strip_suffix(stamp)
-                .ok_or("invalid retained volume")?,
-            stamp,
-            |d| Ok(crate::local::zfs("origin", d)?),
-        )?;
-        *canonical = original;
-        originals += 1;
-    }
-    require(
-        originals == 0 || originals == volumes.len(),
-        "incomplete retained original set",
-    )?;
-    Ok(names)
-}
-
 pub fn recovery(
     project: &str,
     name: &str,
@@ -813,14 +702,13 @@ pub fn recovery(
             .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
         "invalid recovery point",
     )?;
-    let sources = snapshot_sources(project, name, point, volumes)?;
     let mut recovery = None;
     for (role, volume) in volumes {
         let snapshot = query(
             project,
             &format!(
-                "storage-pools/{}/volumes/custom/{}/snapshots/{point}",
-                volume.pool, sources[role]
+                "storage-pools/{}/volumes/custom/{name}-{role}/snapshots/{point}",
+                volume.pool
             ),
         )?;
         let record: Recovery = serde_json::from_str(
@@ -850,10 +738,9 @@ pub fn recovery(
 pub fn restore(plan: &StoragePlan, point: &str, retention: &str, virtiofs: bool) -> Result<()> {
     // Prepare every recovered volume before switching any device. Snapshot copy
     // avoids destructive ZFS rollback and retains all subsequent writes.
-    let sources = snapshot_sources(&plan.project, &plan.instance, point, &plan.from)?;
     for (role, to) in &plan.to {
         let from = &plan.from[role];
-        let name = &sources[role];
+        let name = format!("{}-{role}", plan.instance);
         let temporary = format!(
             "{}-{role}-restore-{retention}",
             crate::local::retention_prefix(&plan.instance)
@@ -867,7 +754,7 @@ pub fn restore(plan: &StoragePlan, point: &str, retention: &str, virtiofs: bool)
             &format!("{}/{temporary}", to.pool),
         ]))?;
         if from.pool == to.pool {
-            let source_dataset = dataset(&plan.project, &from.pool, name)?;
+            let source_dataset = dataset(&plan.project, &from.pool, &name)?;
             let dataset = dataset(&plan.project, &to.pool, &temporary)?;
             let origin = String::from_utf8(output(
                 cmd("zfs").args(["get", "-H", "-o", "value", "origin", &dataset]),
@@ -886,25 +773,6 @@ pub fn restore(plan: &StoragePlan, point: &str, retention: &str, virtiofs: bool)
             &format!("size={}", to.size),
         ]))?;
     }
-    switch(plan, retention, virtiofs, Switch::Restore)
-}
-
-pub(super) enum Switch {
-    Restore,
-    ReturnToOriginal,
-}
-
-pub(super) fn switch(
-    plan: &StoragePlan,
-    retention: &str,
-    virtiofs: bool,
-    mode: Switch,
-) -> Result<()> {
-    let prefix = crate::local::retention_prefix(&plan.instance);
-    let (outgoing, incoming) = match mode {
-        Switch::Restore => ("retained", "restore"),
-        Switch::ReturnToOriginal => ("failed", "retained"),
-    };
     for (role, to) in &plan.to {
         let from = &plan.from[role];
         let name = format!("{}-{role}", plan.instance);
@@ -915,14 +783,20 @@ pub(super) fn switch(
             "rename",
             &from.pool,
             &name,
-            &format!("{prefix}-{role}-{outgoing}-{retention}"),
+            &format!(
+                "{}-{role}-retained-{retention}",
+                crate::local::retention_prefix(&plan.instance)
+            ),
         ]))?;
         execute(incus(&plan.project).args([
             "storage",
             "volume",
             "rename",
             &to.pool,
-            &format!("{prefix}-{role}-{incoming}-{retention}"),
+            &format!(
+                "{}-{role}-restore-{retention}",
+                crate::local::retention_prefix(&plan.instance)
+            ),
             &name,
         ]))?;
         let mut attach = incus(&plan.project);
@@ -948,23 +822,6 @@ pub(super) fn switch(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn retained_origin_requires_exact_chain_to_the_selected_shutdown() {
-        let prefix = "fast/custom/prod_app-persist-retained-";
-        let origin = |name: &str| -> Result<String> {
-            let id = if name == "live" { "23" } else { "12" };
-            Ok(format!("{prefix}{id}@snapshot-pre-upgrade-{id}"))
-        };
-        trial_ancestor("live".into(), prefix, "23", origin).unwrap();
-        trial_ancestor("live".into(), prefix, "12", origin).unwrap();
-        assert!(trial_ancestor("live".into(), prefix, "1", origin).is_err());
-        assert!(trial_ancestor("live".into(), "foreign-", "23", origin).is_err());
-        assert!(trial_ancestor("live".into(), prefix, "23", |_| Ok(format!(
-            "{prefix}12@snapshot-pre-upgrade-23"
-        )))
-        .is_err());
-    }
 
     fn layout() -> BTreeMap<String, Volume> {
         BTreeMap::from([

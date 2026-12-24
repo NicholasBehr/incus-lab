@@ -2104,7 +2104,7 @@ fn main() {
                         backup_guests::lifecycle::stamp().map_err(|e| e.to_string())?
                     );
                     store.begin_lifecycle(&id, &args)?;
-                    backup_guests::lifecycle::failed::cleanup(service, &receipt["identity"])
+                    backup_guests::lifecycle::trial::cleanup(service, &receipt["identity"])
                         .map_err(|e| format!("{e}\n{}", store.lifecycle_guidance(&id)))?;
                     store.resolve_lifecycle(&id)
                 });
