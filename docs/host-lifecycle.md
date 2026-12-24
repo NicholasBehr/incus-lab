@@ -37,6 +37,11 @@ changes require the pin. If the identity changes unexpectedly, stop and
 investigate. After verified [host replacement](backup-host-recovery.md),
 archive the old pin separately and repeat setup.
 
+Host preflight summarizes healthy guest protection and identifies whether
+it checked remote metadata or local evidence. A failed check still shows
+diagnostics. Run `backup doctor` for the complete remote report or
+`backup health` for local deadlines. Neither reads back all archive data.
+
 Setup checks the workstation backup identities, enrolls GitHub on the host
 and creates or reuses the persistent admin checkout. An existing checkout
 must be clean and use the canonical HTTPS origin. It ends on the reviewed
@@ -66,6 +71,17 @@ path to match the attested path. Omit the revision to discover the latest
 successful main release. When building a discovered release, the checked-out
 commit must still be the fetched main tip. An identical running store path
 needs no activation, even if the host has no embedded Git revision.
+Setup and upgrade checks cache a display label when the attested system
+path exactly matches the running system. This lets `deploy host generations`
+identify a manually installed system. The label records a matching release,
+which can share a store path with another commit. Upgrades always verify
+the release independently.
+
+During automatic release discovery the CLI also checks the newest main
+push. If a newer run is pending, running or unsuccessful, the CLI shows its
+revision and Actions link. Retry `deploy host upgrade --plan` when CI
+succeeds. A failure to fetch this extra status leaves verification of the
+last successful release in place.
 
 ## Automatic upgrades
 
@@ -222,6 +238,13 @@ variant deliberately boots to emergency mode. Use only with independent
 console access and a known previous boot entry.
 
 ## Rehearse automatic activation
+
+To test preflight reporting separately, boot a fresh `east` fixture and
+run `tests/fleet-prep.sh`. Follow the [backup testing](backup-testing.md)
+steps for `hostlab-setup.sh` and `hostlab-instances.py`, then run
+`bash tests/fleet-preflight.sh` before changing the three synthetic guests.
+It checks remote and local summaries, full reports, JSON and failure
+diagnostics during a lifecycle exclusion.
 
 Prepare a separate, empty `east` fixture as described above. Keep
 the `trial` and `boot` systems available locally. Skip the manual

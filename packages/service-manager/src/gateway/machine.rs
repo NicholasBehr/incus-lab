@@ -76,6 +76,26 @@ fn generations() -> Result<()> {
     }
     Ok(())
 }
+// Display-only provenance for systems installed outside the guarded updater.
+// Each immutable store path has its own atomic cache entry. Never change
+// transaction history or use a cached label to select an upgrade.
+const LABELS: &str = "/var/cache/incus-host-releases";
+fn cache_match(dir: &Path, running: &Path, expected: &Path, rev: &str) -> Result<()> {
+    if running != expected {
+        return Ok(());
+    }
+    revision(rev)?;
+    fs::create_dir_all(dir)?;
+    save(
+        &dir.join(running.file_name().ok_or("Missing system name")?),
+        &json!({"system":running,"revision":rev}),
+    )
+}
+fn cached_revision(dir: &Path, system: &Path) -> Option<String> {
+    let label = value(dir.join(system.file_name()?)).ok()?;
+    let rev = label["revision"].as_str()?;
+    (label["system"] == system.to_str()? && revision(rev).is_ok()).then(|| rev.to_owned())
+}
 fn revision_for(system: &Path) -> String {
     value(Path::new(ROOT).join("revisions.json"))
         .ok()
@@ -89,6 +109,8 @@ fn revision_for(system: &Path) -> String {
                 .ok()
                 .and_then(|v| v["revision"].as_str().map(String::from))
         })
+        .filter(|rev| revision(rev).is_ok())
+        .or_else(|| cached_revision(Path::new(LABELS), system))
         .unwrap_or_else(|| "unknown".into())
 }
 fn revision(rev: &str) -> Result<()> {
@@ -117,7 +139,7 @@ fn setup_locked(rev: &str) -> Result<()> {
     revision(rev)?;
     require(!transaction::busy()?, "Host transition pending")?;
     checked(Command::new("enroll-service").args(["enroll", "github"]))?;
-    crate::release::host(&checks::host()?, Some(rev))?;
+    verified_release(&checks::host()?, Some(rev))?;
     let git = |args: &[&str]| {
         let mut cmd = Command::new("runuser");
         cmd.current_dir("/home/admin")
@@ -212,11 +234,19 @@ fn build(rev: &str, host: &str, link: &Path, latest: bool) -> Result<PathBuf> {
     Ok(fs::canonicalize(link)?)
 }
 
+fn verified_release(host: &str, selector: Option<&str>) -> Result<(String, String)> {
+    let (rev, expected) = crate::release::host(host, selector)?;
+    if let Err(error) = cache_match(Path::new(LABELS), &current()?, Path::new(&expected), &rev) {
+        eprintln!("Could not cache verified host revision ({error})");
+    }
+    Ok((rev, expected))
+}
+
 fn release(host: &str, selector: Option<&str>, link: &Path) -> Result<(PathBuf, String)> {
     if let Some(rev) = selector {
         revision(rev)?;
     }
-    let (rev, expected) = crate::release::host(host, selector)?;
+    let (rev, expected) = verified_release(host, selector)?;
     revision(&rev)?;
     require(
         selector.is_none_or(|v| v == rev),
@@ -257,7 +287,11 @@ fn prepare(action: &str, selector: &str, plan: bool) -> Result<()> {
     };
     println!(
         "Host {host}   {action}\nRunning {}  {}\nTarget  {rev}  {}",
-        revision_for(&from),
+        if action == "upgrade" && from == target {
+            rev.clone()
+        } else {
+            revision_for(&from)
+        },
         from.display(),
         target.display()
     );
@@ -309,4 +343,26 @@ pub(super) fn execute(args: &[&str]) -> Result<()> {
 }
 pub(super) fn internal(args: &[&str]) -> Result<()> {
     transaction::worker(args)
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+    #[test]
+    fn label_requires_exact_running_system_and_valid_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let running = Path::new("/nix/store/one");
+        let other = Path::new("/nix/store/two");
+        let rev = "a".repeat(64);
+        cache_match(root, running, other, &rev).unwrap();
+        assert_eq!(cached_revision(root, running), None);
+        assert_eq!(cached_revision(root, other), None);
+        cache_match(root, running, running, &rev).unwrap();
+        assert_eq!(cached_revision(root, running), Some(rev));
+        assert_eq!(cached_revision(root, Path::new("/tmp/one")), None);
+        fs::write(root.join("one"), "broken").unwrap();
+        assert_eq!(cached_revision(root, running), None);
+        assert!(cache_match(root, running, running, "unknown").is_err());
+    }
 }
