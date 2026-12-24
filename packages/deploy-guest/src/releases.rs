@@ -3,12 +3,12 @@ use super::*;
 use backup_guests::journal::{JournalStore, Phase};
 use backup_guests::lifecycle::upgrade::version;
 
-const JOURNALS: &str = "/var/lib/incus-backup/journals";
+pub(super) const JOURNALS: &str = "/var/lib/incus-backup/journals";
 
 // Image publication can only add retained images and update catalog metadata.
 // Serialize it with guest operations, but never create or clear guest recovery
 // markers here. An interrupted publication can be retried against live inventory.
-fn catalog_lock(root: &Path) -> Result<JournalStore> {
+pub(super) fn catalog_lock(root: &Path) -> Result<JournalStore> {
     let store = JournalStore::open_with_wait(root, true)?;
     store.require_no_lifecycle()?;
     require(
@@ -58,7 +58,7 @@ pub(super) fn fingerprint(directory: &Path, metadata: &str) -> Result<String> {
     Ok(hash.into())
 }
 
-fn retained(image: &Value) -> Result<()> {
+pub(super) fn retained(image: &Value) -> Result<()> {
     require(
         image["type"] == "container"
             && image["cached"] == false
@@ -68,7 +68,7 @@ fn retained(image: &Value) -> Result<()> {
     )
 }
 
-fn inventory(project: &str) -> Result<Vec<Value>> {
+pub(super) fn inventory(project: &str) -> Result<Vec<Value>> {
     Ok(serde_json::from_value(query(
         project,
         "images?recursion=1",
@@ -119,11 +119,18 @@ pub(super) fn import(config: &Config, project: &str, run: &str, kind: Option<&st
     // Check before any expensive network work, then release the lock while
     // downloading. Never rely on a pre-download check for publication.
     drop(catalog_lock(Path::new(JOURNALS))?);
-    let temp = Temp::new()?;
-    let prepared = prepare_import(config, run, kind, &temp)?;
+    sync::signals()?;
+    let id: u64 = run.parse()?;
+    let info = download::metadata(config, &format!("actions/runs/{id}"))?;
+    let release = load_run(config, id, &info)?.select(id, kind)?;
+    sync::process(config, project, &[release])
+}
+
+pub(super) fn commit(config: &Config, project: &str, prepared: PreparedImport) -> Result<()> {
     let guard = catalog_lock(Path::new(JOURNALS))?;
     // If the supervisor dies during an Incus write, keep the exclusion until
     // that child exits. Fetch helpers never inherit the lock.
+    sync::check()?;
     guard.inherit_lock()?;
     let current = backup_guests::lifecycle::config()?;
     require(
@@ -256,64 +263,6 @@ fn publish(config: &Config, project: &str, prepared: PreparedImport) -> Result<(
             fingerprint
         }
     );
-    Ok(())
-}
-
-pub(super) fn sync(config: &Config) -> Result<()> {
-    drop(catalog_lock(Path::new(JOURNALS))?);
-    let images = inventory("prod")?;
-    let mut page = 1;
-    loop {
-        let response = download::metadata(
-            config,
-            &format!("actions/artifacts?per_page=100&page={page}"),
-        )?;
-        let artifacts = response["artifacts"]
-            .as_array()
-            .ok_or("missing artifacts")?;
-        for artifact in artifacts {
-            let run = &artifact["workflow_run"];
-            if artifact["expired"] != false || run["head_branch"] != "main" {
-                continue;
-            }
-            let revision = run["head_sha"].as_str().unwrap_or_default();
-            let Ok((kind, number)) =
-                release(artifact["name"].as_str().unwrap_or_default(), revision)
-            else {
-                continue;
-            };
-            let id = artifact["id"]
-                .as_u64()
-                .ok_or("invalid artifact ID")?
-                .to_string();
-            if images.iter().any(|image| {
-                let p = &image["properties"];
-                p["user.service.repository"] == config.repository
-                    && p["user.service.kind"] == kind
-                    && p["user.service.version"] == number
-                    && p["user.service.revision"] == revision
-                    && p[format!("user.service.artifact-{id}")] == "verified"
-                    && p["user.service.attested"] == revision
-                    && retained(image).is_ok()
-            }) {
-                continue;
-            }
-            let run_id = run["id"].as_u64().ok_or("invalid run ID")?.to_string();
-            let info = download::metadata(config, &format!("actions/runs/{run_id}"))?;
-            // A manual build on a later commit can still carry the same VERSION.
-            // Only CI push releases are eligible for unattended publication.
-            if info["event"] != "push" || run_revision(&info).ok() != Some(revision) {
-                continue;
-            }
-            import(config, "prod", &run_id, Some(kind)).map_err(|error| {
-                format!("sync stopped at {kind} {number} (run {run_id}): {error}")
-            })?;
-        }
-        if artifacts.len() < 100 {
-            break;
-        }
-        page += 1;
-    }
     Ok(())
 }
 

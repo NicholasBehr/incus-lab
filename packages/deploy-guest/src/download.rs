@@ -1,13 +1,14 @@
 //! Only idempotent GitHub reads may retry. Publication still verifies the
 //! workflow, source commit, checksums and embedded revision on every attempt.
 use super::*;
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
 use std::process::ChildStdout;
 
 const CACHE: &str = "/var/cache/incus-backup/deploy-artifacts";
 const BUDGET: u64 = 8 << 30;
-const RESERVE: u64 = 2 << 30;
+pub(super) const RESERVE: u64 = 2 << 30;
 
 fn transient(exit: Option<i32>, stderr: &[u8]) -> bool {
     if exit == Some(124) {
@@ -28,14 +29,15 @@ fn transient(exit: Option<i32>, stderr: &[u8]) -> bool {
         .any(|s| message.contains(s))
 }
 
-fn get<T>(
+fn get<T: Send>(
     config: &Config,
     endpoint: &str,
-    mut read: impl FnMut(ChildStdout) -> Result<T>,
+    mut read: impl FnMut(ChildStdout) -> Result<T> + Send,
 ) -> Result<T> {
     for attempt in 1..=3 {
         // The unprivileged client gets only pipes, never a writable descriptor
         // for the archive later consumed as root.
+        sync::check()?;
         let mut child = as_user(config, "timeout")?
             .args([
                 "--foreground",
@@ -51,6 +53,7 @@ fn get<T>(
                 "github.com",
                 &format!("repos/{}/{endpoint}", config.repository),
             ])
+            .process_group(0)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
@@ -63,14 +66,31 @@ fn get<T>(
                 io::copy(&mut errors, &mut io::sink())?;
                 Ok(buf)
             });
-            let body = read(stdout);
-            let status = child.wait()?;
+            let reader_body = scope.spawn(|| read(stdout).map_err(|e| e.to_string()));
+            let status = loop {
+                if let Some(status) = child.try_wait()? {
+                    break status;
+                }
+                if sync::check().is_err() {
+                    // We own this unreaped child and its isolated process group.
+                    unsafe {
+                        libc::kill(-(child.id() as i32), libc::SIGKILL);
+                    }
+                    break child.wait()?;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+            let body = reader_body
+                .join()
+                .map_err(|_| "transfer interrupted")?
+                .map_err(|e| -> Box<dyn std::error::Error> { e.into() });
             Ok((
                 status,
                 body,
                 reader.join().map_err(|_| "gh diagnostics interrupted")??,
             ))
         })?;
+        sync::check()?;
         let body = body?;
         if status.success() {
             return Ok(body);
@@ -102,15 +122,8 @@ pub(super) fn metadata(config: &Config, endpoint: &str) -> Result<Value> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-fn stream(
-    mut body: ChildStdout,
-    file: &mut File,
-    id: u64,
-    size: Option<u64>,
-    limit: u64,
-) -> Result<u64> {
-    let terminal = io::stderr().is_terminal();
-    let interval = Duration::from_secs(if terminal { 1 } else { 30 });
+fn stream(mut body: ChildStdout, file: &mut File, row: &sync::Row, limit: u64) -> Result<u64> {
+    let interval = Duration::from_secs(if row.terminal { 1 } else { 30 });
     let start = Instant::now();
     let mut last = start;
     let mut bytes = 0;
@@ -131,20 +144,7 @@ fn stream(
                 (previous, last.elapsed())
             };
             let rate = (bytes - from) as f64 / elapsed.as_secs_f64().max(0.001) / 1e6;
-            let total = size.map_or(String::new(), |s| format!(" / {:.1}", s as f64 / 1e6));
-            let line = format!(
-                "Artifact {id}  {:.1}{total} MB  {rate:.1} MB/s  {:.0}s",
-                bytes as f64 / 1e6,
-                start.elapsed().as_secs_f64()
-            );
-            if terminal {
-                eprint!("\r{line}\x1b[K");
-                if n == 0 {
-                    eprintln!()
-                }
-            } else {
-                progress(&line)
-            }
+            row.transfer(bytes, rate);
             last = Instant::now();
             previous = bytes;
         }
@@ -213,102 +213,96 @@ pub(super) fn available(dir: &Path) -> Result<u64> {
         .parse()?)
 }
 
-pub(super) struct Archive {
-    pub path: PathBuf,
-    // Remain locked through extraction, never through Incus publication.
-    _lock: Option<File>,
+// One cache owner across processes. Within a batch workers only read the
+// cache. Eviction and installation run after every reader has joined.
+pub(super) fn session() -> Result<File> {
+    let dir = Path::new(CACHE);
+    private(dir.parent().unwrap())?;
+    private(dir)?;
+    let lock = File::open(dir)?;
+    lock.try_lock()
+        .map_err(|_| "another image sync or import owns the artifact cache")?;
+    let partial = dir.join("incoming");
+    if partial.try_exists()? {
+        fs::remove_file(partial)?;
+    }
+    Ok(lock)
+}
+
+fn cached(release: &Release) -> PathBuf {
+    Path::new(CACHE).join(format!("{}.zip", release.digest))
+}
+
+pub(super) fn hit(release: &Release) -> Result<Option<PathBuf>> {
+    let target = cached(release);
+    if let Ok(meta) = target.symlink_metadata() {
+        require(
+            meta.is_file() && meta.nlink() == 1,
+            "unexpected link in artifact cache",
+        )?;
+        if Some(meta.len()) == release.size && sha256(&target)? == release.digest {
+            return Ok(Some(target));
+        }
+        progress("Cached artifact failed validation. Fetching a fresh copy.");
+    }
+    Ok(None)
+}
+
+pub(super) fn save(release: &Release, temp: &Temp) -> Result<()> {
+    let zip = temp.0.join("artifact.zip");
+    if !zip.try_exists()? {
+        return Ok(());
+    }
+    let dir = Path::new(CACHE);
+    let bytes = zip.metadata()?.len();
+    if bytes <= BUDGET
+        && reserve(dir, bytes, available(dir)?, BUDGET)?
+        && available(dir)? >= bytes + RESERVE
+    {
+        let target = cached(release);
+        if let Err(err) = fs::rename(&zip, &target) {
+            if err.raw_os_error() != Some(libc::EXDEV) {
+                return Err(err.into());
+            }
+            let partial = dir.join("incoming");
+            fs::copy(&zip, &partial)?;
+            fs::rename(partial, &target)?;
+            fs::remove_file(zip)?;
+        }
+        File::open(target)?.sync_all()?;
+        File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 pub(super) fn artifact(
     config: &Config,
-    id: u64,
-    digest: &str,
-    size: Option<u64>,
-    temp: &Path,
-) -> Result<Archive> {
-    require(hex(digest, &[64]), "invalid GitHub artifact digest")?;
-    let dir = Path::new(CACHE);
-    let target = dir.join(format!("{digest}.zip"));
-    let mut lock = None;
-    let mut zip = temp.join("artifact.zip");
-    if let Some(bytes) = size.filter(|n| (1..=BUDGET).contains(n)) {
-        private(dir.parent().unwrap())?;
-        private(dir)?;
-        let guard = File::open(dir)?;
-        guard.lock()?;
-        let partial = dir.join("incoming");
-        if partial.try_exists()? {
-            fs::remove_file(&partial)?;
-        }
-        if let Ok(meta) = target.symlink_metadata() {
-            require(
-                meta.is_file() && meta.nlink() == 1,
-                "unexpected link in artifact cache",
-            )?;
-            if meta.len() == bytes && sha256(&target)? == digest {
-                progress(&format!("Reused verified artifact {id} from cache"));
-                return Ok(Archive {
-                    path: target,
-                    _lock: Some(guard),
-                });
-            }
-            progress("Cached artifact failed validation. Fetching a fresh copy.");
-            fs::remove_file(&target)?;
-        }
-        if reserve(dir, bytes, available(dir)?, BUDGET)? && available(dir)? >= bytes + RESERVE {
-            lock = Some(guard);
-            zip = partial;
-        }
-    }
-    let limit = if lock.is_some() {
-        size.ok_or("missing cache size")?
-    } else {
-        let free = available(temp)?.saturating_sub(RESERVE);
-        let limit = size.unwrap_or(free);
-        require(
-            limit > 0 && limit <= free,
-            "insufficient artifact staging space",
-        )?;
-        limit
-    };
+    release: &Release,
+    temp: &Temp,
+    limit: u64,
+    row: &sync::Row,
+) -> Result<PathBuf> {
+    let zip = temp.0.join("artifact.zip");
     let mut file = fs::OpenOptions::new()
         .write(true)
         .mode(0o600)
         .create_new(true)
         .open(&zip)?;
-    let result = timed(&format!("downloading artifact {id}"), || {
-        get(config, &format!("actions/artifacts/{id}/zip"), |body| {
+    let length = get(
+        config,
+        &format!("actions/artifacts/{}/zip", release.id),
+        |body| {
             use std::io::Seek;
             file.set_len(0)?;
             file.rewind()?;
-            stream(body, &mut file, id, size, limit)
-        })
-    })
-    .and_then(|length| {
-        require(
-            size.is_none_or(|s| s == length),
-            "incomplete artifact download",
-        )?;
-        progress(&format!("verifying artifact digest sha256:{digest}"));
-        require(
-            sha256(&zip)? == digest,
-            "download differs from GitHub artifact digest",
-        )
-    });
-    if let Err(e) = result {
-        fs::remove_file(&zip)?;
-        return Err(e);
-    }
-    if let Some(dir) = &lock {
-        file.sync_all()?;
-        fs::rename(&zip, &target)?;
-        dir.sync_all()?;
-        zip = target;
-    }
-    Ok(Archive {
-        path: zip,
-        _lock: lock,
-    })
+            stream(body, &mut file, row, limit)
+        },
+    )?;
+    require(
+        release.size.is_none_or(|s| s == length),
+        "incomplete artifact download",
+    )?;
+    Ok(zip)
 }
 
 #[cfg(test)]

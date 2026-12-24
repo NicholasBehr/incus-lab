@@ -19,7 +19,7 @@ Incus API token, new tailnet grant or passwordless sudo rule is needed.
 
 ## Release selection and creation
 
-`deploy sync` runs the host's existing release importer. For an explicit
+`deploy sync` and the scheduled image sync use the same importer. For an explicit
 Actions run use `deploy import RUN_ID KIND`. Inspect `deploy images KIND --json`
 for full fingerprints and revisions. Automatic upgrades use only retained
 releases marked verified by the importer for this repository. A missing version
@@ -34,8 +34,23 @@ up to three attempts with one and two seconds of backoff. A later retry
 can reuse a cached ZIP after SHA-256 verification. Authorization failures,
 invalid releases and Incus publication failures require inspection.
 
+Sync reads each eligible run and its artifact list once and fetches each
+source revision once. It prepares batches of up to four downloads with
+two verification slots. Each batch must fit in `/var/tmp` with room for
+the ZIP, extracted files and 2 GiB left free. Smaller batches run when
+space is tight. The separate 8 GiB artifact cache has one owner. If
+another import owns it, let that operation finish before retrying.
+
+The terminal displays one row per image during preparation. Scheduled runs
+write plain progress lines to the journal. Ctrl-C requests cancellation,
+terminates active GitHub downloads and stops new publications. Allow an
+in-progress verification or catalog operation to finish. Rerun sync to
+reconcile interrupted imports and reuse verified cached downloads.
+
 Image sync checks for unresolved lifecycle operations and pending captures
-before downloads. Publication checks again under the shared lock. It adds
+before discovery. Preparation runs outside the lifecycle lock. A failed
+verification prevents publication of the entire current batch. Once all
+workers have exited, each publication checks again under the lock. It adds
 retained images and updates catalog metadata without creating a guest
 lifecycle marker. An import failure stops the batch. Inspect the failed run
 before retrying `deploy sync`. An already imported image can be reused after
