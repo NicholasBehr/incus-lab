@@ -64,7 +64,10 @@ fn capacity_ok(total: u64, used: u64, minimum: u64) -> bool {
     total > 0 && used <= total && total - used >= minimum && total - used >= total / 10
 }
 
-fn check_capacity(instance: &PlannedInstance) -> Result<(), String> {
+fn check_capacity(
+    instance: &PlannedInstance,
+) -> Result<BTreeMap<String, serde_json::Value>, String> {
+    let mut pools = BTreeMap::new();
     let minimum = std::env::var("INCUS_BACKUP_MIN_FREE_BYTES")
         .unwrap_or_else(|_| "268435456".into())
         .parse::<u64>()
@@ -87,8 +90,12 @@ fn check_capacity(instance: &PlannedInstance) -> Result<(), String> {
                 "{pool}: insufficient space; need at least 10 percent and {minimum} free bytes"
             ));
         }
+        pools.insert(
+            pool.clone(),
+            serde_json::json!({"used":used,"free":total-used,"reserve":minimum.max(total/10)}),
+        );
     }
-    Ok(())
+    Ok(pools)
 }
 
 #[derive(Debug, Deserialize)]
@@ -866,7 +873,11 @@ fn run_backup_locked(
                 };
                 if let Some(j) = baseline {
                     let archive = format!("{host}--prod--{}--{}", instance.name, j.recovery_point);
-                    client = client.incremental_from(archive);
+                    client = if mode == CaptureMode::AfterRotation {
+                        client.incremental_after_rotation(archive)
+                    } else {
+                        client.incremental_from(archive)
+                    };
                     eprintln!("Checking the rotation baseline for {}. Reused data relies on periodic full checks.", instance.name);
                 } else {
                     eprintln!("Reading all volume data for rotation of {}.", instance.name);

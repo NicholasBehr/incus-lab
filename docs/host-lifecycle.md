@@ -18,8 +18,8 @@ persistent data. Keep irreversible migrations out of temporary activations.
 Complete console login and Tailscale enrollment. Set up the
 [workstation profile](backup-console.md). Verify the machine ID at the
 console and independently confirm both the SSH destination and host name.
-These examples use the full Git commit ID from the reviewed main branch.
-Check CI for that exact commit.
+Use `deploy host setup` to discover the latest verified release, or pin a
+reviewed main revision explicitly as below. Check CI for that exact commit.
 
 ```sh
 git fetch origin main
@@ -89,8 +89,9 @@ The host needs both `lab.incusHost.scheduled` and `lab.incusHost.automaticHost`.
 The lab enables both. The independent `automaticGuests` setting
 defaults to true. Check the effective host policy with
 `deploy host pending`. To pause future automatic guest and host
-upgrades, create `/var/lib/incus-backup/automatic-paused` as root. Remove
-that file to resume. Pausing leaves scheduled backups enabled and does not
+upgrades, run `deploy host pause`. Check `deploy status` and `deploy host
+pending`. Run `deploy host resume` and approve the overnight reboot policy
+when ready. The shared pause marker persists across switches and reboots. Pausing leaves scheduled backups enabled and does not
 cancel work already in progress.
 
 Only a complete night batch can start an automatic host change. Every
@@ -121,8 +122,9 @@ appear as warnings in the journal and the completed operation record.
 Application health alone does not gate a backed-up host upgrade or trigger
 a guest rollback. Check affected applications separately.
 
-An interrupted automatic switch or failed boot check leaves
-`/var/lib/incus-backup/host/automatic.json` in place. Inspect
+Live upgrades share the pending record at
+`/var/lib/incus-backup/host/pending.json`. Scheduled reboot operations use
+`/var/lib/incus-backup/host/automatic.json` across boots. Inspect
 `deploy host pending` and the journal before repairing the system.
 Reconcile any lifecycle marker as described below. Restore a consistent
 running and selected generation at the console, then use
@@ -151,7 +153,28 @@ identities, and rechecks storage, timers and backup freshness. Active
 backup and sync jobs can block the update. Avoid starting new jobs until
 the change is confirmed.
 
-**Userspace trial.** The running generation changes temporarily. The
+**Compatible live upgrades.** Both scheduled and operator-initiated
+upgrades recheck the preview under lock. The worker verifies the running
+system, previous boot selection, Incus guest identities, run states, disks,
+host health and local backup evidence twice, 15 seconds apart. It selects
+the candidate for boot and verifies again. A failure triggers an attempt
+to restore the previous system, including boot selection if necessary.
+A failed operation keeps its exclusion for inspection, even when the
+previous system was restored. Inspect the journal and resolve the matching
+lifecycle marker after reconciliation, then use `deploy host expire "$id"`
+on the previous generation.
+
+A local check cannot prove a new SSH session from your workstation will
+succeed. Changes to recognized administrative access files or unfamiliar
+activation output defer scheduled upgrades and require independent
+confirmation for manual live switches. To request that check explicitly,
+use `deploy host upgrade --trial --plan`, then
+`deploy host upgrade "$revision" --trial`. Manual live rollbacks always
+require independent confirmation. During a recognized host transition,
+`deploy status` shows the hold alongside local protection. Backup health
+remains unavailable to outside callers until the exclusion ends.
+
+**Independent userspace trial.** The running generation changes temporarily. The
 previous generation remains selected for boot. Keep the operation ID.
 Open a fresh workstation connection and check SSH, sudo, applications and
 network isolation. Confirm within five minutes of the start of activation.
@@ -236,6 +259,12 @@ confirmation and the failed variant to test an activation error. Inspect
 the lifecycle marker and selected generation after each fault. The rescue
 variant deliberately boots to emergency mode. Use only with independent
 console access and a known previous boot entry.
+
+For a separate live acceptance test start from the clean empty `east`
+fixture and build `failedlive` as well. Run `bash tests/fleet-live.sh "$TRIAL"`
+then `bash tests/fleet-live.sh "$FAILEDLIVE"`. The latter injects a failed
+activation and verifies the restored profiles and durable failure marker.
+Discard that fixture before continuing.
 
 ## Rehearse automatic activation
 

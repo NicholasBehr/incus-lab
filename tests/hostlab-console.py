@@ -80,6 +80,15 @@ def yes(t, marker=b"[y/N]", timeout=180):
     t.answer("y")
 
 
+def check_inventory(service, points):
+    structured = client("inventory",service,"--json")
+    structured.finish()
+    report, = [json.loads(line) for line in structured.buffer.splitlines() if line.startswith(b"{")]
+    assert report["schema_version"] == 1 and report["ok"] and not report["missing_escrow"]
+    row, = report["services"]
+    assert row["service"] == service and row["points"] == points and not row["audit_required"]
+
+
 def enroll(service):
     t = client("enroll", service)
     sudo(t)
@@ -97,6 +106,7 @@ def enroll(service):
     inv = client("inventory",service)
     inv.finish()
     assert b"metadata checked" in inv.buffer and b"nothing to reclaim" in inv.buffer
+    check_inventory(service, 1)
     assert incus("config","get",service,"volatile.uuid") == (root/(service+".uuid")).read_text()
     assert incus("exec",service,"--","cat","/persist-data/marker")=="kept"
     print("Signed onboarding and first host job passed",service,flush=True)

@@ -227,8 +227,14 @@ fn main() {
     unsafe {
         libc::umask(0o077);
     }
-    if let Err(error) = run(&env::args().skip(1).collect::<Vec<_>>()) {
-        eprintln!("backup-admin: {error}");
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    if let Err(error) = run(&args) {
+        let tool = match args.as_slice() {
+            [a, b, ..] if a == "--console" && b == "--deployment" => "deploy",
+            [a, ..] if a == "--console" => "backup",
+            _ => "backup-admin",
+        };
+        eprintln!("{tool}: {error}");
         std::process::exit(1);
     }
 }

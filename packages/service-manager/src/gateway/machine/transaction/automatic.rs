@@ -22,6 +22,41 @@ pub(in crate::gateway::machine) fn policy() -> Result<()> {
     println!("Automatic host upgrades  {mode}");
     Ok(())
 }
+pub(in crate::gateway::machine) fn set_paused(pause: bool) -> Result<()> {
+    let marker = Path::new(PAUSED);
+    if marker.try_exists()? != pause {
+        if pause {
+            fs::File::options()
+                .write(true)
+                .create_new(true)
+                .open(marker)?
+                .sync_all()?;
+        } else {
+            require(
+                !busy()? && !Path::new("/var/lib/incus-backup/journals/.lifecycle").try_exists()?,
+                "Resolve the pending lifecycle operation before resuming upgrades.",
+            )?;
+            approve(
+                "Resume scheduled guest and host upgrades, including eligible overnight reboots?",
+            )?;
+            fs::remove_file(marker)?;
+        }
+        fs::File::open(marker.parent().unwrap())?.sync_all()?;
+    }
+    policy()?;
+    println!(
+        "Automatic guest upgrades  {}",
+        if pause {
+            "paused"
+        } else if Path::new("/etc/incus-automatic-guests").try_exists()? {
+            "per service policy"
+        } else {
+            "disabled"
+        }
+    );
+    println!("Scheduled backups and operations already in progress are unchanged.");
+    Ok(())
+}
 pub(super) fn pending() -> Result<()> {
     let state = value(path())?;
     println!(
@@ -48,14 +83,47 @@ fn recognized_plan(output: &str, reboot: bool) -> bool {
     }
     activation
 }
-fn review(from: &Path, target: &Path) -> Result<bool> {
+// A quiet dry activation alone does not prove remote access stays intact.
+fn access_change(from: &Path, target: &Path) -> Result<Option<&'static str>> {
+    fn contents(root: &Path, file: &str) -> Result<Option<Vec<u8>>> {
+        let path = root.join(file);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => Ok(Some(fs::read(path)?)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    for file in [
+        "etc/ssh/sshd_config",
+        "etc/sudoers",
+        "etc/pam.d/sudo",
+        "etc/pam.d/sshd",
+        "etc/systemd/system/tailscaled.service",
+        "etc/systemd/system/sshd.service",
+        "etc/systemd/system/firewall.service",
+        "etc/systemd/system/nftables.service",
+        "etc/systemd/system/systemd-networkd.service",
+        "etc/nftables.conf",
+        "sw/bin/tailscale",
+        "sw/bin/tailscaled",
+    ] {
+        if let (Ok(a), Ok(b)) = (
+            from.join(file).canonicalize(),
+            target.join(file).canonicalize(),
+        ) {
+            if a == b {
+                continue;
+            }
+        }
+        if contents(from, file)? != contents(target, file)? {
+            return Ok(Some(file));
+        }
+    }
+    Ok(None)
+}
+
+pub(in crate::gateway::machine) fn preview(from: &Path, target: &Path) -> Result<(bool, bool)> {
     let reboot = checks::compatible(from, target)?;
-    require(
-        target
-            .join("etc/systemd/system/incus-host-resume.service")
-            .is_file(),
-        "Target lacks automatic recovery support. Review manually.",
-    )?;
     let (code, out, err) = capture(
         Command::new(target.join("bin/switch-to-configuration")).arg("dry-activate"),
         b"",
@@ -65,9 +133,28 @@ fn review(from: &Path, target: &Path) -> Result<bool> {
     let report = format!("{}\n{}", text(out)?, text(err)?);
     println!("{report}");
     require(code == 0, "Host dry activation failed")?;
+    let recognized = if !target
+        .join("etc/systemd/system/incus-host-resume.service")
+        .is_file()
+    {
+        println!("Independent review required. Target lacks automatic recovery support.");
+        false
+    } else if !recognized_plan(&report, reboot) {
+        println!("Independent review required for unexpected activation changes.");
+        false
+    } else if let Some(path) = access_change(from, target)? {
+        println!("Independent review required for administrative access changes in {path}.");
+        false
+    } else {
+        true
+    };
+    Ok((reboot, recognized))
+}
+pub(super) fn review(from: &Path, target: &Path) -> Result<bool> {
+    let (reboot, recognized) = preview(from, target)?;
     require(
-        recognized_plan(&report, reboot),
-        "Unrecognized activation changes. Review this generation manually.",
+        recognized,
+        "Upgrade deferred. Review deploy host upgrade --trial --plan.",
     )?;
     Ok(reboot)
 }
@@ -107,7 +194,12 @@ pub(super) fn plan(since: &str) -> Result<()> {
     ]));
     let _ = fs::remove_file(plan);
     result?;
-    if reboot {
+    if !reboot {
+        require(
+            value(file(&id, "json"))?["phase"] == "confirmed",
+            "Host upgrade reverted. Inspect the operation record.",
+        )?;
+    } else {
         // Only reboot after the parent has durably closed the lifecycle lock.
         let state = load_auto(&id)?;
         require(
@@ -161,9 +253,15 @@ pub(super) fn apply(id: &str) -> Result<()> {
     remember(&state)?;
     symlink(&from, pin(id, "from"))?;
     symlink(&target, pin(id, "target"))?;
-    phase(&mut state, if reboot { "staging" } else { "activating" })?;
     println!("Automatic host operation {id}  {}", target.display());
-    if reboot {
+    if !reboot {
+        state["self_confirm"] = json!(true);
+        state["scheduled"] = json!(true);
+        store(&mut state, "prepared")?;
+        return live(&mut state);
+    }
+    phase(&mut state, "staging")?;
+    {
         select(&target)?;
         require(
             current()? == from
@@ -171,14 +269,8 @@ pub(super) fn apply(id: &str) -> Result<()> {
                 && same_inventory(&state["guests"], &checks::guests()?),
             "Host generation or guest identity changed before reboot",
         )?;
-        return phase(&mut state, "rebooting");
+        phase(&mut state, "rebooting")
     }
-    activate(&target, "test")?;
-    require(current()? == target, "Unexpected active system")?;
-    checks::system_health()?;
-    phase(&mut state, "committing")?;
-    select(&target)?;
-    verify(&mut state, "target")
 }
 
 // Incus owns run state. A changed identity or disk is a hard failure, whereas
@@ -205,24 +297,7 @@ fn verify(state: &mut Value, expected: &str) -> Result<()> {
         same_inventory(&state["guests"], &live),
         "Guest identity or disks changed",
     )?;
-    let mut warnings = vec![];
-    for (name, guest) in live.as_object().ok_or("Missing inventory")? {
-        if guest["status"] != state["guests"][name]["status"] {
-            warnings.push(format!("{name} changed run state to {}", guest["status"]));
-        }
-        if guest["status"] == "Running"
-            && !Command::new(crate::gateway::DEPLOY_BIN)
-                .args(["health", "prod", name])
-                .status()
-                .is_ok_and(|s| s.success())
-        {
-            warnings.push(format!("{name} failed application health checks"));
-        }
-    }
-    for warning in &warnings {
-        eprintln!("Review guest health: {warning}");
-    }
-    state["warnings"] = json!(warnings);
+    report_guests(state, &live)?;
     archive(
         &path(),
         state,
@@ -232,6 +307,30 @@ fn verify(state: &mut Value, expected: &str) -> Result<()> {
             "reverted"
         },
     )
+}
+pub(super) fn report_guests(state: &mut Value, live: &Value) -> Result<()> {
+    let mut warnings = vec![];
+    for (name, guest) in live.as_object().ok_or("Missing inventory")? {
+        if guest["status"] != state["guests"][name]["status"] {
+            warnings.push(format!("{name} changed run state to {}", guest["status"]));
+        }
+        if guest["status"] == "Running"
+            && !capture(
+                Command::new(crate::gateway::DEPLOY_BIN).args(["health", "prod", name]),
+                b"",
+                LARGE,
+                20,
+            )
+            .is_ok_and(|(code, _, _)| code == 0)
+        {
+            warnings.push(format!("{name} failed application health checks"));
+        }
+    }
+    for warning in &warnings {
+        eprintln!("Review guest health: {warning}");
+    }
+    state["warnings"] = json!(warnings);
+    Ok(())
 }
 fn dispatch_resume(id: &str, expected: &str) -> Result<()> {
     checked(
@@ -327,6 +426,22 @@ mod tests {
                 assert!(!recognized_plan(&format!("{dry}\n{bad}"), true));
             }
         }
+    }
+    #[test]
+    fn administrative_change_requires_review_even_with_quiet_preview() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        assert!(access_change(a.path(), b.path()).unwrap().is_none());
+        for dir in [&a, &b] {
+            fs::create_dir(dir.path().join("etc")).unwrap();
+            fs::write(dir.path().join("etc/sudoers"), "same").unwrap();
+        }
+        assert!(access_change(a.path(), b.path()).unwrap().is_none());
+        fs::write(b.path().join("etc/sudoers"), "changed").unwrap();
+        assert_eq!(
+            access_change(a.path(), b.path()).unwrap(),
+            Some("etc/sudoers")
+        );
     }
     #[test]
     fn incus_owns_status_but_not_guest_identity_changes() {

@@ -1,14 +1,16 @@
 deploy  •  Production service lifecycle
 
 On a trusted workstation
-  host setup REV                      host doctor
+  host setup [REV]                      host doctor
   host generations                    host pending
-  host upgrade [REV] [--plan]         host rollback GENERATION [--plan]
+  host upgrade [REV] [--trial] [--plan]    host rollback GENERATION [--plan]
+  host pause    host resume           Scheduled host and guest upgrades
   host confirm ID    host expire ID   host reboot ID
 Use --profile FILE before the command to select a workstation profile.
 Setup pins the machine ID after console verification.
 Omit REV for the latest verified main release or specify a full commit.
-Reconnect independently before confirming.
+Compatible live upgrades self-confirm after health checks. Use --trial to
+require independent confirmation. Pause leaves scheduled backups running.
 
 Inspect and import
   status [NAME] [--json | --details]   health NAME

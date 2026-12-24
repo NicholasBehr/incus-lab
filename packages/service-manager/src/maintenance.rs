@@ -61,6 +61,13 @@ struct Operation<'a> {
     width: usize,
 }
 
+struct Inspection {
+    row: Audit,
+    issues: Vec<&'static str>,
+    text: String,
+    summary: Value,
+}
+
 struct Service<'a> {
     op: &'a Operation<'a>,
     item: &'a str,
@@ -196,7 +203,7 @@ impl<'a> Service<'a> {
         })
     }
 
-    fn inspect(&self) -> Result<(Audit, Vec<&'static str>, String)> {
+    fn inspect(&self) -> Result<Inspection> {
         let inventory = self.snapshot()?;
         let prior = self.chain.prior.as_ref();
         let (removed, issues) = compare(prior, &inventory);
@@ -300,7 +307,18 @@ impl<'a> Service<'a> {
                 writeln!(output, "Last observed removal {loss}")?;
             }
         }
-        Ok((row, issues, output))
+        // Only public inventory metadata belongs in the workstation report.
+        let summary = json!({
+            "service": self.name, "service_id": self.sid, "repository_id": self.repo,
+            "points": inv.pairs.len(), "transaction": inv.transaction, "inventory": message,
+            "compaction": reclaim, "audit_required": !issues.is_empty(),
+        });
+        Ok(Inspection {
+            row,
+            issues,
+            text: output,
+            summary,
+        })
     }
 
     fn unchanged(&self, inventory: &Inventory) -> Result<Inventory> {
@@ -417,7 +435,12 @@ impl<'a> Service<'a> {
     fn prepare(&self, suggestion: Option<(i64, &str)>) -> Result<Audit> {
         let action = self.op.action;
         let trust = &self.op.cfg["trust"];
-        let (mut row, issues, output) = self.inspect()?;
+        let Inspection {
+            mut row,
+            issues,
+            text: output,
+            ..
+        } = self.inspect()?;
         print!("{output}");
         if let Some(prior) = &self.chain.prior {
             if action == Action::Audit && issues == ["writer changed"] {
@@ -595,7 +618,14 @@ fn execute(
     console: bool,
     existing: Option<console::Console>,
 ) -> Result<()> {
-    let action = Action::parse(action)?;
+    let structured = action == "inventory-json";
+    let action = if structured {
+        Action::Status
+    } else {
+        Action::parse(action)?
+    };
+    let mut services = Vec::new();
+    let mut missing = Vec::new();
     require(
         action.readonly() || sid.is_some(),
         "Select exactly one service",
@@ -620,7 +650,12 @@ fn execute(
                 if entry.path().join("receipt.json").try_exists()?
                     && !records.iter().any(|(_, req, _)| req["id"] == id)
                 {
-                    println!("Missing escrow for local enrollment {}", hexid(&id, 32)?);
+                    let id = hexid(&id, 32)?;
+                    if structured {
+                        missing.push(id.to_owned());
+                    } else {
+                        println!("Missing escrow for local enrollment {id}");
+                    }
                     failed = true;
                 }
             }
@@ -632,10 +667,12 @@ fn execute(
         .max()
         .unwrap_or(0)
         .max(12);
-    println!(
-        "{:<width$}  {:12}  POINTS  TRANSACTION  INVENTORY             COMPACTION",
-        "SERVICE", "ID"
-    );
+    if !structured {
+        println!(
+            "{:<width$}  {:12}  POINTS  TRANSACTION  INVENTORY             COMPACTION",
+            "SERVICE", "ID"
+        );
+    }
     let op = Operation {
         cfg,
         work,
@@ -658,14 +695,22 @@ fn execute(
     // Only read-only work is concurrent. Each worker owns one repository lock,
     // independent SSH pins and Borg state. Render complete reports in service order.
     let reports = workstation::parallel(&records, |record| {
-        let (_, issues, report) = Service::open(&op, record)?.inspect()?;
-        Ok((report, !issues.is_empty()))
+        let report = Service::open(&op, record)?.inspect()?;
+        Ok((report.text, report.summary, !report.issues.is_empty()))
     })?;
     for ((_, req, _), result) in records.iter().zip(reports) {
         match result {
-            Ok((report, problem)) => {
-                print!("{report}");
+            Ok((report, summary, problem)) => {
+                if structured {
+                    services.push(summary);
+                } else {
+                    print!("{report}");
+                }
                 failed |= problem;
+            }
+            Err(_) if structured => {
+                services.push(json!({"service": req["name"], "service_id": req["id"], "inventory":"unavailable or inconsistent"}));
+                failed = true;
             }
             Err(_) => {
                 println!(
@@ -676,6 +721,13 @@ fn execute(
                 failed = true;
             }
         }
+    }
+    if structured {
+        missing.sort();
+        println!(
+            "{}",
+            json!({"schema_version":1, "services": services, "missing_escrow": missing, "ok": !failed})
+        );
     }
     require(!failed, "audit required. No baseline was changed")
 }

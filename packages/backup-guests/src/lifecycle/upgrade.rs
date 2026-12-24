@@ -189,7 +189,7 @@ pub struct Review {
 }
 
 pub fn automatic(config: &Config, service: &str) -> Result<Option<Review>> {
-    let Some(route) = path(config, service, None)? else {
+    let Some((route, _)) = path(config, service, None)? else {
         return Ok(None);
     };
     let first = route.steps.first().ok_or("empty automatic upgrade route")?;
@@ -203,7 +203,7 @@ pub fn automatic(config: &Config, service: &str) -> Result<Option<Review>> {
 
 impl Review {
     pub fn new(config: &Config, service: &str, target: &str) -> Result<(Self, String)> {
-        let route = path(config, service, Some(target))?.ok_or("upgrade route unavailable")?;
+        let (route, _) = path(config, service, Some(target))?.ok_or("upgrade route unavailable")?;
         let first = route.steps.first().ok_or("empty upgrade route")?;
         let (token, mut summary) = review_root_change(config, "prod", service, &first.image, None)?;
         for pair in route.steps.windows(2) {
@@ -263,7 +263,7 @@ impl Review {
         let steps = &self.route.steps;
         let target = &steps.last().ok_or("empty upgrade route")?.image;
         for (i, step) in steps.iter().enumerate() {
-            let current = path(
+            let (current, from) = path(
                 config,
                 &self.service,
                 (!automatic).then_some(target.as_str()),
@@ -292,6 +292,13 @@ impl Review {
                 i + 1,
                 steps.len()
             );
+            crate::progress::emit(
+                &self.service,
+                crate::progress::Event::Versions(
+                    format!("{}.{}.{}", from[0], from[1], from[2]),
+                    step.version.clone(),
+                ),
+            );
             apply(step, &token)?;
         }
         Ok(())
@@ -300,7 +307,7 @@ impl Review {
 
 // Resolve every prerequisite before starting downtime. Nested requirements
 // are finite because every edge goes to a strictly earlier release.
-fn path(config: &Config, service: &str, target: Option<&str>) -> Result<Option<Route>> {
+fn path(config: &Config, service: &str, target: Option<&str>) -> Result<Option<(Route, Version)>> {
     require(
         name(service) && target.is_none_or(|fp| hex(fp, &[64])),
         "invalid service or target",
@@ -403,11 +410,14 @@ fn path(config: &Config, service: &str, target: Option<&str>) -> Result<Option<R
             },
         );
     }
-    Ok(Some(Route {
-        uuid: source.uuid,
-        from: source.image,
-        steps: steps.into_values().collect(),
-    }))
+    Ok(Some((
+        Route {
+            uuid: source.uuid,
+            from: source.image,
+            steps: steps.into_values().collect(),
+        },
+        current,
+    )))
 }
 
 #[cfg(test)]

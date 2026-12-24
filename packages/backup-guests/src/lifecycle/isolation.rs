@@ -1,6 +1,18 @@
 //! The only path back to the network is an explicit commit after offline health.
 //! Never put unfencing in Drop. The durable lifecycle marker guards interruptions.
 use super::*;
+use crate::progress::{emit, Event};
+
+fn phase<T>(service: &str, label: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
+    emit(service, Event::Phase(label.into()));
+    let start = Instant::now();
+    let result = run();
+    emit(
+        service,
+        Event::Timing(label.into(), start.elapsed().as_millis() as u64),
+    );
+    result
+}
 
 struct Fence<'a> {
     plan: &'a StoragePlan,
@@ -101,14 +113,17 @@ impl<'a> Fence<'a> {
         self.check(spec, image, revision, "Stopped")?;
         execute(incus(p).args(["start", n]))?;
         self.check(spec, image, revision, "Running")?;
-        timed(&format!("checking isolated health of {p}/{n}"), || {
-            healthy(p, n, spec)
+        phase(n, "Offline health", || {
+            timed(&format!("checking isolated health of {p}/{n}"), || {
+                healthy(p, n, spec)
+            })
         })
     }
 
     fn commit(self, spec: &Spec, image: &str, revision: &str) -> Result<()> {
         let (p, n) = (&self.plan.project, &self.plan.instance);
         self.check(spec, image, revision, "Running")?;
+        emit(n, Event::Phase("Network release".into()));
         self.stop()?;
         self.check(spec, image, revision, "Stopped")?;
         // Never infer that the service is still private beyond this boundary.
@@ -146,6 +161,7 @@ impl<'a> Fence<'a> {
                 && guest["config"]["volatile.base_image"] == image,
             "committed instance failed to resume with its original network and startup policy",
         )?;
+        emit(n, Event::DowntimeEnd);
         set(
             p,
             n,
@@ -160,6 +176,7 @@ impl<'a> Fence<'a> {
 pub(super) fn run(op: &Operation, record: &Recovery) -> Result<()> {
     let plan = &op.plan;
     let (p, n) = (&plan.project, &plan.instance);
+    emit(n, Event::Phase("Fencing network".into()));
     let fence = Fence::install(op)?;
     let checkpoint = trial::prepare(plan, record)?;
     let candidate = || -> Result<()> {
@@ -169,8 +186,10 @@ pub(super) fn run(op: &Operation, record: &Recovery) -> Result<()> {
             &plan.source.revision,
             "Stopped",
         )?;
-        timed(&format!("rebuilding isolated root for {p}/{n}"), || {
-            execute(incus(p).args(["rebuild", &plan.target_image, n]))
+        phase(n, "Isolated rebuild", || {
+            timed(&format!("rebuilding isolated root for {p}/{n}"), || {
+                execute(incus(p).args(["rebuild", &plan.target_image, n]))
+            })
         })?;
         set(p, n, &[format!("user.service.revision={}", op.revision)])?;
         fence.boot(&op.spec, &plan.target_image, &op.revision)
@@ -179,6 +198,7 @@ pub(super) fn run(op: &Operation, record: &Recovery) -> Result<()> {
         progress(&format!(
             "{n} isolated upgrade failed: {error}. Recovering the shutdown pair"
         ));
+        emit(n, Event::Phase("Paired rollback".into()));
         fence.stop()?;
         set(
             p,
@@ -189,6 +209,7 @@ pub(super) fn run(op: &Operation, record: &Recovery) -> Result<()> {
         let old = &plan.source;
         fence.boot(&op.previous, &old.image, &old.revision)?;
         fence.commit(&op.previous, &old.image, &old.revision)?;
+        emit(n, Event::RolledBack);
         return Err(format!("{n} isolated upgrade failed ({error}), paired rollback completed. Inspect and resolve the lifecycle marker before retrying").into());
     }
     fence.commit(&op.spec, &plan.target_image, &op.revision)?;

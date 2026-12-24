@@ -36,7 +36,21 @@ if backup-guests with-lock --wait --require-fleet 1 -- "${cmd[@]}"; then
   exit 1
 fi
 [[ ! -e $root/automatic.json && ! -e /var/lib/incus-backup/journals/.lifecycle ]]
-backup-guests with-lock --wait --require-fleet "$since" -- "${cmd[@]}"
+backup-guests with-lock --wait --require-fleet "$since" -- "${cmd[@]}" &
+worker=$!
+if [[ $boot == false ]]; then
+  # Outside readers can see local protection but cannot satisfy a health gate.
+  for _ in {1..120}; do
+    if jq -e '.phase=="validating"' "$root/pending.json" >/dev/null 2>&1; then break; fi
+    kill -0 "$worker" 2>/dev/null || break
+    sleep 0.5
+  done
+  if health=$(backup health --json); then exit 1; fi
+  jq -e --arg id "$id" '.healthy == false and .host_operation.id == $id' <<<"$health"
+  deploy status --json | jq -e --arg id "$id" 'length > 0 and all(.[];
+    .host_operation.id == $id and .action=="wait" and .automatic=="held")'
+fi
+wait "$worker"
 [[ $(roster) == "$before" && $(readlink -f /nix/var/nix/profiles/system) == "$target" ]]
 if [[ $boot == true ]]; then
   jq -e --arg id "$id" '.phase=="rebooting" and .id==$id' "$root/automatic.json"

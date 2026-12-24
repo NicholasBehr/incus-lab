@@ -193,6 +193,15 @@ job. Each console shows its own jobs. Use a unique prefix of six or more
 hex digits with `deploy follow`. Use `--log` for the current boot’s journal
 or `--json` for structured samples. Recent job summaries survive reboot.
 
+The dashboard links the safety capture to its upgrade and shows the current
+version step. Downtime adds the observed intervals from stop request to
+normal restart, including isolated validation and brief backup stops.
+Application warmup and client reconnect time can extend the interruption.
+An open interval has no observed restart yet. The display reports transfer
+and hashing separately. Estimates require a measured total in the current
+phase. A quiet transfer can coincide with local work. During a host trial,
+check `deploy host pending` for the operation holding the lifecycle lock.
+
 ### Writes during an upgrade
 
 A verified backup proves what was on disk at capture time. The guest resumes

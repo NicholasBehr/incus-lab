@@ -60,20 +60,46 @@ fn ssh_command(cfg: &Value, args: &[&str]) -> Result<Command> {
 }
 fn streaming(args: &[&str]) -> bool {
     use std::io::IsTerminal;
-    !io::stdout().is_terminal()
-        && matches!(
-            args.strip_prefix(&["fleet"]).unwrap_or(args),
-            ["jobs" | "follow", ..]
-        )
+    !io::stdout().is_terminal() && batch_allowed(args)
+}
+// Keep this narrower than validate(). Never move a write or a vault
+// exchange off the interactive terminal just because stdout was redirected.
+fn batch_allowed(args: &[&str]) -> bool {
+    match args {
+        ["jobs" | "follow", ..] | ["fleet", "jobs" | "follow", ..] => true,
+        ["status" | "health" | "doctor" | "history", ..] | ["fleet", "status" | "images", ..] => {
+            args.contains(&"--json") && !args.contains(&"--verify")
+        }
+        _ => false,
+    }
+}
+fn host_result(status: std::process::ExitStatus, args: &[&str]) -> Result<()> {
+    if status.success() {
+        return Ok(());
+    }
+    // Only show validated verbs. Never include a credential, payload or path.
+    let action = match args {
+        ["fleet", "host", verb, ..] => format!("deploy host {verb}"),
+        ["fleet" | "deploy", verb, ..] => format!("deploy {verb}"),
+        ["onboard", ..] => "backup enroll".into(),
+        ["maintenance", verb, ..] => format!("backup {verb}"),
+        [verb, ..] => format!("backup {verb}"),
+        [] => "Host command".into(),
+    };
+    let hint = if status.code() == Some(255) {
+        "Check Tailscale SSH access and the operation status before retrying."
+    } else if streaming(args) {
+        "Review the host error above. If sudo requires a password, run interactively or on the host."
+    } else {
+        "Review the host output above and check the operation status before retrying."
+    };
+    Err(format!("{action} failed ({status}). {hint}").into())
 }
 pub fn remote(cfg: &Value, args: &[&str]) -> Result<()> {
     if !streaming(args) {
         api::terminal()?;
     }
-    require(
-        ssh_command(cfg, args)?.status()?.success(),
-        "Host command failed. Review the host output above.",
-    )
+    host_result(ssh_command(cfg, args)?.status()?, args)
 }
 fn prefix(buf: &[u8]) -> usize {
     const TAG: &[u8] = b"BACKUP/1 ";
@@ -345,10 +371,7 @@ fn drive(
         eprintln!("Setup pending. Inspect deploy status {service} and continue with deploy setup {service} or deploy resume {service}.");
         return Err(SetupPending.into());
     }
-    require(
-        status.success(),
-        "Host operation failed. Inspect status and lifecycle markers.",
-    )?;
+    host_result(status, args)?;
     require(
         !args.ends_with(&["--initial"]) || finished,
         "Missing initial inventory response. Check backup inventory on your workstation.",
@@ -433,8 +456,9 @@ fn bootstrap(cfg: &Value, n: &str) -> Result<()> {
 }
 
 fn deploy(cfg: &Value, args: &[&str]) -> Result<()> {
-    if streaming(args) {
-        return remote(cfg, &[&["fleet"][..], args].concat());
+    let command = [&["fleet"][..], args].concat();
+    if streaming(&command) {
+        return remote(cfg, &command);
     }
     api::terminal()?;
     let plan = args.last() == Some(&"--plan");
@@ -486,7 +510,7 @@ fn deploy(cfg: &Value, args: &[&str]) -> Result<()> {
             remote(cfg, &["fleet", "remove", service, &sid])?;
             return maintenance::operate(cfg, work, "revoked", Some(&sid), None, true);
         }
-        _ => return remote(cfg, &[&["fleet"][..], args].concat()),
+        _ => return remote(cfg, &command),
     };
     let n = name(&service)?;
     let mut host = vec!["deploy", args[0], n];
@@ -543,7 +567,7 @@ pub fn main(argv: &[String]) -> Result<()> {
         }
         _ => (home()?.join(".config/backup-admin/profile.json"), args),
     };
-    if args.is_empty() || args == ["--help"] {
+    if matches!(args, [] | ["--help" | "-h"]) {
         print!("{help}");
         return Ok(());
     }
@@ -583,13 +607,24 @@ pub fn main(argv: &[String]) -> Result<()> {
         ["run" | "verify" | "status" | "doctor" | "health" | "history" | "prune" | "migration"
         | "jobs" | "follow" | "cancel" | "restore", ..] => return remote(&cfg, args),
         ["enroll", n, "--plan"] => return remote(&cfg, &["onboard", n, "--plan"]),
-        _ => {}
+        ["enroll" | "audit" | "revoked" | "revoke-writer" | "rotate-writer", _]
+        | ["recover-host" | "maintenance"]
+        | ["recover-host" | "maintenance", "--plan"]
+        | ["compact", _, _]
+        | ["inventory"]
+        | ["inventory", "--details" | "--json"] => {}
+        ["inventory", selector] | ["inventory", selector, "--details" | "--json"]
+            if !selector.starts_with('-') => {}
+        ["host", ..] => return Err("Use deploy host for host operations.".into()),
+        _ => return Err(HELP.into()),
     }
-    api::terminal()?;
-
     let dir = tempfile::tempdir()?;
     let work = dir.path();
-    api::select_keys(&cfg, work)?;
+    if matches!(args, ["inventory", .., "--json"]) {
+        api::inventory_keys(&cfg, work)?;
+    } else {
+        api::select_keys(&cfg, work)?;
+    }
     match args {
         ["enroll", n] => run(
             &cfg,
@@ -615,18 +650,14 @@ pub fn main(argv: &[String]) -> Result<()> {
             true,
         ),
         ["inventory", tail @ ..] => {
-            let details = tail.last() == Some(&"--details");
-            let rest = &tail[..tail.len() - usize::from(details)];
+            let (mode, rest) = match tail {
+                [rest @ .., "--details"] => ("maintenance", rest),
+                [rest @ .., "--json"] => ("inventory-json", rest),
+                rest => ("status", rest),
+            };
             require(rest.len() <= 1, HELP)?;
             let id = rest.first().map(|v| resolve(&cfg, v)).transpose()?;
-            maintenance::operate(
-                &cfg,
-                work,
-                if details { "maintenance" } else { "status" },
-                id.as_deref(),
-                None,
-                true,
-            )
+            maintenance::operate(&cfg, work, mode, id.as_deref(), None, true)
         }
         ["maintenance"] | ["maintenance", "--plan"] => {
             maintenance::operate(&cfg, work, "maintenance", None, None, true)
@@ -649,6 +680,28 @@ pub fn main(argv: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn structured_reports_only_use_batch_for_read_only_operations() {
+        for args in [
+            "status --json",
+            "history app --latest --json",
+            "fleet images --json",
+            "fleet status app --json",
+            "follow ab1234 --log",
+        ] {
+            assert!(batch_allowed(&args.split_whitespace().collect::<Vec<_>>()));
+        }
+        for args in [
+            "run",
+            "status",
+            "fleet create app --json",
+            "history --verify --json",
+            "audit app",
+            "fleet host setup",
+        ] {
+            assert!(!batch_allowed(&args.split_whitespace().collect::<Vec<_>>()));
+        }
+    }
     #[test]
     fn partial_marker_does_not_delay_prompt() {
         let tag = b"BACKUP/1 ready guest\n";

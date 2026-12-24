@@ -281,7 +281,7 @@ pub fn main(argv: &[String]) -> Result<()> {
         match args {
             [verb @ ("inventory" | "audit" | "enroll" | "init" | "profile" | "check-profile" | "evidence" | "revoke-writer" | "rotate-writer" | "compact" | "recover-host" | "--profile"), ..] =>
                 return Err(format!("Run backup {verb} on your trusted workstation with 1Password. For host-side checks use backup doctor.").into()),
-            ["fleet", "create", ..] | ["fleet","setup",_, "--admin"] =>
+            ["fleet", "host", "setup", ..] | ["fleet", "create", ..] | ["fleet","setup",_, "--admin"] =>
                 return Err("Start this deploy command on your trusted workstation.".into()),
             _ => {}
         }

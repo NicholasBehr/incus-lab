@@ -20,6 +20,17 @@ impl Job<'_> {
         }
     }
 
+    fn observations(self, previous: Option<Job<'_>>) -> Value {
+        let row = self.row;
+        let hash_rate = row.hashed.saturating_mul(1000).checked_div(row.hash_ms);
+        let growth = previous
+            .filter(|p| p.row.processed > 0 && row.processed > 0)
+            .map(|p| i128::from(row.processed) - i128::from(p.row.processed))
+            .and_then(|v| i64::try_from(v).ok());
+        json!({"root_receipt_reused":row.image_cached,"hashed_bytes":row.hashed,
+            "reused_bytes":row.reused,"hash_bytes_per_second":hash_rate,
+            "logical_bytes":row.processed,"logical_change_bytes":growth})
+    }
     fn outcome(self) -> &'static str {
         match self.row.phase.as_str() {
             "Completed" => "completed",
@@ -32,6 +43,7 @@ impl Job<'_> {
 #[derive(Default)]
 pub(crate) struct JobIndex<'a> {
     latest: BTreeMap<&'a str, Job<'a>>,
+    previous: BTreeMap<&'a str, Job<'a>>,
     pub(crate) captures: BTreeMap<&'a str, Job<'a>>,
 }
 
@@ -40,6 +52,7 @@ impl<'a> JobIndex<'a> {
         let mut index = Self::default();
         // saved() is newest first. A later failed job must not overwrite
         // measurements for the last successfully published archive.
+        let mut newer = BTreeMap::new();
         for summary in saved {
             for (service, row) in &summary.services {
                 let job = Job { summary, row };
@@ -48,6 +61,11 @@ impl<'a> JobIndex<'a> {
                 }
                 index.latest.entry(service).or_insert(job);
                 if let Some(archive) = row.archive.as_deref() {
+                    if !index.captures.contains_key(archive) && job.outcome() == "completed" {
+                        if let Some(next) = newer.insert(service, archive) {
+                            index.previous.insert(next, job);
+                        }
+                    }
                     index.captures.entry(archive).or_insert(job);
                 }
             }
@@ -144,11 +162,13 @@ fn inspect(
     info["window_start"] = json!(due);
     info["image"] = json!(id.image);
     info["revision"] = json!(id.revision);
-    info["capacity"] = json!(if check_capacity(i).is_ok() {
-        "ok"
-    } else {
-        "low_or_unknown"
-    });
+    match check_capacity(i) {
+        Ok(pools) => {
+            info["pools"] = json!(pools);
+            info["capacity"] = json!("ok");
+        }
+        Err(_) => info["capacity"] = json!("low_or_unknown"),
+    }
     let pending = journals
         .iter()
         .find(|j| j.instance == i.name && !matches!(j.phase, Phase::Cleaned | Phase::Abandoned));
@@ -262,6 +282,7 @@ fn queued_timers() -> Vec<Value> {
             "--all",
             "--output=json",
             "backup-guests-window@*.timer",
+            "backup-guests-verify.timer",
         ])
         .output()
         .ok()
@@ -288,22 +309,60 @@ fn dispatch(row: &Value, timers: &[Value], now: u64) -> Option<u64> {
         .min()
 }
 
-// The detached host activator holds the ordinary lifecycle lock throughout
-// its trial. Only its direct health child may inspect freshness through that
-// exact marker. Other readers still see the block. This never unlocks writes.
+// Display-only identification of a live transaction. Never use this to
+// grant access to the locked operation or imply a remote check succeeded.
+fn host_command(marker: &Value) -> Option<&str> {
+    let id = marker["command"][3].as_str()?;
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let action @ ("apply" | "confirm" | "reboot" | "expire" | "automatic" | "auto-resume") =
+        marker["command"][2].as_str()?
+    else {
+        return None;
+    };
+    (marker["command"] == json!(["/run/current-system/sw/bin/backup", "_machine", action, id]))
+        .then_some(id)
+}
+fn lock_owner(owner: u32) -> bool {
+    fs::read_link(format!("/proc/{owner}/exe")).is_ok_and(|exe| {
+        exe.starts_with("/nix/store")
+            && exe
+                .file_name()
+                .is_some_and(|name| name == ".backup-guests-wrapped" || name == "backup-guests")
+    })
+}
+fn host_phase(state: &Value, id: &str, machine: &str) -> Option<Value> {
+    let phase = state["phase"].as_str()?;
+    (state["id"] == id
+        && state["machine"] == machine
+        && !machine.is_empty()
+        && matches!(
+            phase,
+            "activating" | "validating" | "trial" | "committing" | "reverting"
+        ))
+    .then(|| json!({"id":id,"phase":phase}))
+}
+fn host_operation(marker: &Value) -> Option<Value> {
+    let id = host_command(marker)?;
+    let owner = marker["id"].as_str()?.rsplit_once('-')?.1.parse().ok()?;
+    if !lock_owner(owner) {
+        return None;
+    }
+    let machine = fs::read_to_string("/etc/machine-id").ok()?;
+    ["pending", "automatic"].into_iter().find_map(|kind| {
+        let bytes = fs::read(format!("/var/lib/incus-backup/host/{kind}.json")).ok()?;
+        host_phase(&serde_json::from_slice(&bytes).ok()?, id, machine.trim())
+    })
+}
+
+// Only the detached activator's direct health child can satisfy its
+// own preflight under the lock. Other readers still fail the gate.
 fn own_host_check(marker: &Value) -> bool {
     let Ok(id) = std::env::var("INCUS_HOST_HEALTH_OWNER") else {
         return false;
     };
-    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return false;
-    }
-    let Some(action @ ("apply" | "confirm" | "reboot" | "expire" | "automatic" | "auto-resume")) =
-        marker["command"][2].as_str()
-    else {
-        return false;
-    };
-    if marker["command"] != json!(["/run/current-system/sw/bin/backup", "_machine", action, id]) {
+    if host_command(marker) != Some(id.as_str()) {
         return false;
     }
     let parent = |path: &str| {
@@ -321,12 +380,7 @@ fn own_host_check(marker: &Value) -> bool {
     marker["id"]
         .as_str()
         .is_some_and(|s| s.ends_with(&format!("-{owner}")))
-        && fs::read_link(format!("/proc/{owner}/exe")).is_ok_and(|exe| {
-            exe.starts_with("/nix/store")
-                && exe
-                    .file_name()
-                    .is_some_and(|name| name == ".backup-guests-wrapped" || name == "backup-guests")
-        })
+        && lock_owner(owner)
 }
 
 fn status_attempt(
@@ -347,6 +401,7 @@ fn status_attempt(
     let blocked = marker
         .as_ref()
         .is_some_and(|m| mode != "health" || !own_host_check(m));
+    let operation = marker.as_ref().filter(|_| blocked).and_then(host_operation);
     let now = UNIX_EPOCH.elapsed().map_err(|e| e.to_string())?.as_secs();
     let names: BTreeSet<_> = records
         .iter()
@@ -360,7 +415,14 @@ fn status_attempt(
     } else {
         Vec::new()
     };
-    let rows = fleet::map(&names, cfg.read_workers, |&name| {
+    let next_check = timers
+        .iter()
+        .find(|t| t["unit"] == "backup-guests-verify.timer")
+        .and_then(|t| t["next"].as_u64())
+        .filter(|t| *t != u64::MAX)
+        .map(|t| t / 1_000_000)
+        .filter(|t| *t >= now);
+    let mut rows = fleet::map(&names, cfg.read_workers, |&name| {
         let live = plan.instances.iter().find(|i| i.name == *name);
         let b = records
             .iter()
@@ -375,7 +437,7 @@ fn status_attempt(
             "instance":live.map(|i|&i.status),"guest_setup":"unchecked","verification":"unknown","catalog":"unchecked",
             "signed":b.is_some_and(|b|b.attested),"image":b.and_then(|b|b.reservation_revision.as_ref().map(|v|&v.1))});
         let (phase, reason, next) = match (b, live) {
-            _ if blocked => (
+            _ if blocked && operation.is_none() => (
                 "blocked",
                 "lifecycle lock or unresolved marker",
                 "backup run --plan".into(),
@@ -420,38 +482,40 @@ fn status_attempt(
                 format!("backup enroll {name} (workstation)"),
             ),
 
-            (Some(b), Some(i)) => match inspect(b, i, journals, cfg, now, remote, &mut info) {
-                Ok(state) => {
-                    info["protection"] = json!(state);
-                    match state {
-                        "current" | "due" if info["verification"] == "recent" => (
-                            "protected",
-                            "local capture completed",
-                            format!("backup status {name} --details"),
-                        ),
-                        "clock_error" => (
-                            "blocked",
-                            "future capture timestamp",
-                            "check host clock".into(),
-                        ),
-                        "pending" => (
-                            "capture",
-                            "capture pending",
-                            format!("backup run {name} --plan"),
-                        ),
-                        _ => (
-                            "capture",
-                            "fresh verified capture required",
-                            format!("backup run {name}"),
-                        ),
+            (Some(b), Some(i)) => {
+                match inspect(b, i, journals, cfg, now, remote && !blocked, &mut info) {
+                    Ok(state) => {
+                        info["protection"] = json!(state);
+                        match state {
+                            "current" | "due" if info["verification"] == "recent" => (
+                                "protected",
+                                "local capture completed",
+                                format!("backup status {name} --details"),
+                            ),
+                            "clock_error" => (
+                                "blocked",
+                                "future capture timestamp",
+                                "check host clock".into(),
+                            ),
+                            "pending" => (
+                                "capture",
+                                "capture pending",
+                                format!("backup run {name} --plan"),
+                            ),
+                            _ => (
+                                "capture",
+                                "fresh verified capture required",
+                                format!("backup run {name}"),
+                            ),
+                        }
                     }
+                    Err(_) => (
+                        "blocked",
+                        "check identity, policy and recovery pair",
+                        format!("backup run {name} --plan"),
+                    ),
                 }
-                Err(_) => (
-                    "blocked",
-                    "check identity, policy and recovery pair",
-                    format!("backup run {name} --plan"),
-                ),
-            },
+            }
         };
         if phase == "capture"
             && info["last_capture"].is_number()
@@ -516,6 +580,16 @@ fn status_attempt(
                     && (!remote || info["catalog"] == "matched")
                     && (mode != "migration" || info["signed"] == true))
         );
+        if let Some(op) = &operation {
+            info["host_operation"] = op.clone();
+            info["phase"] = json!("blocked");
+            info["healthy"] = json!(false);
+            info["retryable"] = json!(false);
+            info["automatic"] = json!("held");
+            info["reason_code"] = json!("host_operation");
+            info["reason"] = json!("Host activation in progress");
+            info["next"] = json!("deploy host pending");
+        }
         info
     });
     if initial != snapshot(root)? {
@@ -537,10 +611,24 @@ fn status_attempt(
         && !blocked
         && rows.iter().all(|r| r["healthy"] == true)
         && rows.iter().any(|r| r["phase"] != "retired");
+    let saved = operation_progress::saved();
+    let jobs = JobIndex::new(&saved);
+    for r in &mut rows {
+        if let Some(name) = r["archive"].as_str() {
+            if let Some(job) = jobs
+                .captures
+                .get(name)
+                .filter(|job| job.outcome() == "completed")
+            {
+                let observations = job.observations(jobs.previous.get(name).copied());
+                r["capture_metrics"] = observations;
+            }
+        }
+    }
     if json_output {
         println!(
             "{}",
-            json!({"schema":1,"services":rows,"healthy":healthy,"orphaned_captures":orphaned,"scheduling":cfg.scheduling,"checked_at":now,"grace_seconds":cfg.grace_seconds})
+            json!({"schema":1,"services":rows,"healthy":healthy,"orphaned_captures":orphaned,"scheduling":cfg.scheduling,"checked_at":now,"next_full_check":next_check,"host_operation":operation,"grace_seconds":cfg.grace_seconds})
         );
     } else if healthy
         && matches!(mode, "doctor" | "health")
@@ -557,8 +645,10 @@ fn status_attempt(
             println!("Scheduled capture timers are disabled.")
         }
     } else {
-        let saved = operation_progress::saved();
-        let jobs = JobIndex::new(&saved);
+        if let Some(op) = &operation {
+            println!("Host {} {} holds the lifecycle lock. Local freshness only. See deploy host pending.", op["phase"].as_str().unwrap(),op["id"].as_str().unwrap());
+        }
+
         let width = rows
             .iter()
             .filter_map(|r| r["name"].as_str())
@@ -659,6 +749,35 @@ fn status_attempt(
                         job.row.reuse()
                     );
                 }
+                let metrics = &r["capture_metrics"];
+                if let Some(hashed) = metrics["hashed_bytes"].as_u64() {
+                    let speed = metrics["hash_bytes_per_second"]
+                        .as_u64()
+                        .map(|rate| format!(" at {}/s", size(rate)))
+                        .unwrap_or_default();
+                    let change = metrics["logical_change_bytes"]
+                        .as_i64()
+                        .map(|delta| {
+                            format!(
+                                "   Logical change {}{}",
+                                if delta < 0 { "-" } else { "+" },
+                                size(delta.unsigned_abs())
+                            )
+                        })
+                        .unwrap_or_default();
+                    println!(
+                        "  Root image receipt reused {}   Snapshot hashed {}{}   {} reused{}",
+                        if metrics["root_receipt_reused"] == true {
+                            "yes"
+                        } else {
+                            "no"
+                        },
+                        size(hashed),
+                        speed,
+                        size(metrics["reused_bytes"].as_u64().unwrap_or_default()),
+                        change
+                    );
+                }
                 if let Some(used) = r["local_exclusive_bytes"].as_u64() {
                     println!(
                         "  Local ZFS  {}   {:.1} MiB exclusive",
@@ -690,7 +809,7 @@ fn status_attempt(
                     time("pending_since")
                 );
             }
-            if r["healthy"] != true {
+            if r["healthy"] != true && operation.is_none() {
                 println!(
                     "  {}   Next   {}",
                     if mode == "migration" && r["phase"] == "protected" && r["signed"] != true {
@@ -703,6 +822,27 @@ fn status_attempt(
                     text("next")
                 );
             }
+        }
+        if details || remote || only.is_some() {
+            let mut seen = BTreeSet::new();
+            for (name, pool) in rows.iter().filter_map(|r| r["pools"].as_object()).flatten() {
+                if seen.insert(name) {
+                    println!(
+                        "Local pool {name}   {} used   {} free   {} backup reserve",
+                        size(pool["used"].as_u64().unwrap()),
+                        size(pool["free"].as_u64().unwrap()),
+                        size(pool["reserve"].as_u64().unwrap())
+                    );
+                }
+            }
+        }
+        if (details || remote || only.is_some()) && cfg.scheduling {
+            println!(
+                "Next full repository check   {}",
+                next_check
+                    .map(|t| format!("{} host time", local_time(t)))
+                    .unwrap_or_else(|| "timer unavailable".into())
+            );
         }
         if orphaned > 0 {
             println!("Unresolved captures without a live service: {orphaned}. Inspect backup run --plan.");
@@ -732,6 +872,11 @@ fn status_attempt(
     } else {
         !healthy
     };
+    if failed && operation.is_some() {
+        return Err(
+            "lifecycle operations held during host activation. See deploy host pending".into(),
+        );
+    }
     if failed {
         return Err("protection requires attention".into());
     }
@@ -741,6 +886,21 @@ fn status_attempt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn host_status_requires_matching_command_machine_operation_and_active_phase() {
+        let id = "a".repeat(32);
+        let mut marker =
+            json!({"command":["/run/current-system/sw/bin/backup", "_machine", "apply", id]});
+        assert_eq!(host_command(&marker), Some(id.as_str()));
+        marker["command"][2] = json!("run");
+        assert!(host_command(&marker).is_none());
+        let mut state = json!({"id":id,"machine":"machine","phase":"trial"});
+        assert!(host_phase(&state, &id, "machine").is_some());
+        assert!(host_phase(&state, "other", "machine").is_none());
+        assert!(host_phase(&state, &id, "other").is_none());
+        state["phase"] = json!("failed");
+        assert!(host_phase(&state, &id, "machine").is_none());
+    }
     #[test]
     fn pending_dispatch_wins_over_next_nominal_window() {
         let row = json!({"windows":["night","afternoon"],"next_window":9000});
@@ -776,11 +936,14 @@ mod tests {
             job("deploy", "fleet upgrade", "Completed", None),
             job("new", "run", "Failed", None),
             job("old", "run", "Completed", Some("fixture-archive")),
+            job("older", "run", "Completed", Some("previous-archive")),
         ];
         let jobs = JobIndex::new(&saved);
         assert_eq!(jobs.latest["fixture"].outcome(), "failed");
         let capture = jobs.captures["fixture-archive"];
         assert_eq!(capture.summary.id, "old");
+        assert_eq!(jobs.previous["fixture-archive"].summary.id, "older");
+        assert!(capture.observations(None)["logical_change_bytes"].is_null());
         assert_eq!(capture.outcome(), "completed");
         assert_eq!(capture.elapsed(), "4.5s");
         assert!(!jobs.captures.contains_key("another-archive"));

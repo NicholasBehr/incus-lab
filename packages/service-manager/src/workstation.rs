@@ -14,6 +14,7 @@ mod recovery;
 mod storage;
 mod vault;
 pub use enrollment::session;
+pub(crate) use onboarding::inventory_keys;
 pub(crate) use onboarding::pin_machine;
 pub use onboarding::{profile, select_keys, terminal};
 pub use recovery::{inspect_point, point_time, recover};

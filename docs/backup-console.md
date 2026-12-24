@@ -150,7 +150,9 @@ redirected follow prints the same table at phase changes and every 15
 seconds, plus a final summary. The DONE column includes failed services
 that finished. Check STATE for success. JSON jobs returns a schema 1
 object with a jobs array. JSON follow emits one schema 1 job object per line
-including the terminal outcome. Redirecting those commands remotely uses
+including the terminal outcome. Redirecting those commands remotely or
+piping JSON from status, health, doctor, history (without `--verify`),
+`deploy status` or `deploy images` uses
 noninteractive sudo and requires existing permission. Otherwise use an
 interactive terminal or run them directly on the host.
 
@@ -177,6 +179,10 @@ Prune uses the host's interactive preview and signed removal policy.
   Keep the resulting digest independently. When no deletion has been observed,
   inventory shows `nothing to reclaim`. Use `--details` for the recorded check,
   restore drill, free capacity, reserve and any deletion grace deadline.
+- `backup inventory [NAME_OR_ID] --json` writes a schema 1 object with
+  `services`, `missing_escrow` and `ok`. Authentication still requires an
+  interactive terminal for stdin and stderr. Redirect stdout to save the
+  report. A failed inspection can produce a partial report and a nonzero exit.
 - With matching host and workstation versions, enter `host` to accept a
   repository check only if the reported date is trusted. The command offers
   this only for the exact current catalog. Enter `df` for available GiB only

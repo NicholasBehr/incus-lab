@@ -79,7 +79,7 @@ class TransferTests(unittest.TestCase):
     def test_check_keeps_native_progress_and_counter_protocol(self):
         self.job()
         with progress.Progress(self.repository, "check", counters=True) as meter:
-            meter.work = (4, 4, "archives")
+            meter.set_work(4, 4, "archives")
             self.repository.rx_bytes += 900
         self.assertEqual(self.single()["done"], 4)
         self.assertEqual(self.out.getvalue().splitlines(), ["rx 0", "rx 900"])

@@ -421,6 +421,7 @@ def create(service, kind):
     assert incus("exec", service, "--", "test", "-f", "/persist/setup") == ""
     run("backup-guests", "doctor", service)
     assert "1.0.3" in execute("status", service)
+    c["check_inventory"](service, len(json.loads(run("backup-guests", "history", service, "--json"))))
 
 
 def check_dispatch_time():
@@ -489,6 +490,14 @@ def upgrade():
             run("backup-guests", "status", "--json"))["services"]}
 
     before = baselines()
+    # A fresh file must be read during the first safety backup. Across both
+    # root changes the pinned, unchanged volume should avoid a second hash.
+    sample = "/persist-data/rotation-hash-fixture"
+    digests = {}
+    for service in before:
+        incus("exec", service, "--", "dd", "if=/dev/urandom", "of=" + sample,
+              "bs=1M", "count=4", "conv=excl,fsync")
+        digests[service] = incus("exec", service, "--", "sha256sum", sample)
     t = client("upgrade", "--all", "--detach")
     sudo(t)
     yes(t, b"upgrade 2 service(s)")
@@ -499,7 +508,10 @@ def upgrade():
     summary = json.loads(run("deploy","follow",job,"--json"))["job"]
     assert summary["state"]=="completed" and len(summary["services"])==2
     assert "Finished 2/2" in run("deploy","follow",job)
-    assert all(row["phase"]=="Completed" for row in summary["services"].values())
+    for row in summary["services"].values():
+        assert row["phase"] == "Completed" and row["versions"] == ["1.0.2", "1.0.3"], row
+        assert row["downtime_ms"] > 0 and row["offline_since_ms"] is None, row
+        assert all(row["timings_ms"][key] > 0 for key in ("Isolated rebuild", "Offline health")), row
     for kind in ("container", "virtual-machine"):
         service = "hostlab-restore-" + kind
         assert incus("config", "get", service, "volatile.base_image") == fixture["build_image"](
@@ -511,6 +523,15 @@ def upgrade():
             captures = [j["services"][service] for j in jobs if j["command"] == f"{phase} {service}"]
             assert len(captures) == 2 and len({row["archive"] for row in captures}) == 2
             assert all(row["transfer_ms"] > 0 and row["phase"] == "Completed" for row in captures)
+            if phase == "pre-upgrade":
+                assert max(row["hashed"] for row in captures) >= 4 * 2**20, captures
+            else:
+                assert all(row["reused"] >= 4 * 2**20 and not row["image_cached"]
+                           for row in captures), captures
+        assert incus("exec", service, "--", "sha256sum", sample) == digests[service]
+        status, = json.loads(run("backup", "status", service, "--json"))["services"]
+        assert status["capture_metrics"]["reused_bytes"] >= 4 * 2**20, status
+        assert status["pools"]["fast"]["reserve"] > 0, status
         detail = run("backup", "history", service, "--latest", "--details")
         assert "post-upgrade " + service in detail and "Borg average" in detail
         assert "post-upgrade " + service in run("backup", "doctor", service)

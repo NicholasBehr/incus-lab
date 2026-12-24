@@ -847,6 +847,9 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
             lock.arg("--approval").arg(token);
         }
         if action == "upgrade" {
+            if let Some(dir) = std::env::var_os("BACKUP_PROGRESS_DIR") {
+                lock.env("BACKUP_PROGRESS_DIR", dir);
+            }
             emit(name, Event::Phase("Replacing root".into()));
         }
         execute(lock.args(&args))?;
