@@ -9,49 +9,31 @@ let
     virtualMachines
     radio
     ;
-  # The default profile must fit even the smallest project budget.
-  cap =
-    requested: quota:
-    let
-      parts = builtins.match "([0-9]+)(MiB|GiB|TiB)" quota;
-      units = {
-        MiB = 1;
-        GiB = 1024;
-        TiB = 1048576;
+  profile = project: name: network: {
+    inherit project name;
+    config = {
+      "security.secureboot" = if project == "prod" then "true" else "false";
+      "security.nesting" = "false";
+      "limits.cpu" = "2";
+      "limits.memory" = "2GiB";
+      "snapshots.schedule" = "";
+    };
+    devices = {
+      eth0 = {
+        type = "nic";
+        name = "eth0";
+        inherit network;
+        "security.ipv4_filtering" = "true";
+        "security.ipv6_filtering" = "true";
       };
-      mib = lib.toInt (builtins.head parts) * units.${builtins.elemAt parts 1};
-    in
-    if mib < requested * 1024 then quota else "${toString requested}GiB";
-  profile =
-    project: name: network:
-    let
-      budget = budgets.${project};
-    in
-    {
-      inherit project name;
-      config = {
-        "security.secureboot" = if project == "prod" then "true" else "false";
-        "security.nesting" = "false";
-        "limits.cpu" = if (budget.cpu or null) == 1 then "1" else "2";
-        "limits.memory" = cap 2 budget.memory;
-        "snapshots.schedule" = "";
-      };
-      devices = {
-        eth0 = {
-          type = "nic";
-          name = "eth0";
-          inherit network;
-          "security.ipv4_filtering" = "true";
-          "security.ipv6_filtering" = "true";
-        };
-        root = {
-          type = "disk";
-          path = "/";
-          pool = "fast";
-          size = cap 32 budget.disk.fast;
-        };
+      root = {
+        type = "disk";
+        path = "/";
+        pool = "fast";
+        size = "32GiB";
       };
     };
+  };
 in
 {
   virtualisation.incus.preseed = {

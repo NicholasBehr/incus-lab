@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod isolation;
 mod quota;
 mod render;
 pub mod restore;
 pub mod storage;
+pub mod trial;
 pub mod upgrade;
 use storage::{Recovery, StoragePlan, Volume};
 
@@ -25,7 +27,6 @@ pub struct Config {
     pub checkout: PathBuf,
     pub fetch_user: String,
     capabilities: Option<Capabilities>,
-    pub sync_kinds: Option<BTreeSet<String>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -64,6 +65,8 @@ impl Capabilities {
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     pub schema: u32,
+    #[serde(default, skip_serializing_if = "upgrade::Policy::is_manual")]
+    pub upgrade: upgrade::Policy,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upgrade_via: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -542,6 +545,10 @@ pub fn recovery_spec(config: &Config, kind: &str, revision: &str) -> Result<Spec
     if let Some(policy) = &spec.backup {
         policy.validate()?;
     }
+    require(
+        spec.upgrade.is_manual() || spec.backup.as_ref().is_some_and(|p| p.mode == "scheduled"),
+        "automatic upgrades require scheduled backups",
+    )?;
     spec.validate_render_request(kind)?;
     storage::validate_layout(&spec.volumes)?;
     storage::bytes(&spec.root_size)?;
@@ -557,22 +564,6 @@ pub fn recovery_spec(config: &Config, kind: &str, revision: &str) -> Result<Spec
         "health commands must be nonempty absolute argv arrays",
     )?;
     Ok(spec)
-}
-// A cloud host normally never downloads an unsupported release. If its
-// alias is absent, give a placement diagnostic from the checkout without
-// ever accepting that checkout as a substitute for a pinned Incus image.
-pub fn placement_diagnostic(config: &Config, reference: &str) -> Result<()> {
-    let Some(kind) = reference.strip_suffix("-latest").filter(|k| name(k)) else {
-        return Ok(());
-    };
-    let revision = String::from_utf8(output(
-        as_user(config, "git")?
-            .arg("-C")
-            .arg(&config.checkout)
-            .args(["rev-parse", "--verify", "HEAD^{commit}"]),
-    )?)?;
-    spec(config, kind, revision.trim())?;
-    Ok(())
 }
 pub fn image_spec(
     config: &Config,
@@ -750,11 +741,23 @@ pub fn instance(project: &str, name: &str, spec: &Spec) -> Result<Value> {
     Ok(value)
 }
 pub fn healthy(project: &str, name: &str, spec: &Spec) -> Result<()> {
-    for _ in 0..60 {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(120) {
         let mut ok = true;
         for argv in &spec.health {
-            let result = incus(project)
-                .args(["exec", name, "--"])
+            let result = cmd("timeout")
+                .args([
+                    "-k",
+                    "3",
+                    "30",
+                    "incus",
+                    "--force-local",
+                    "--project",
+                    project,
+                    "exec",
+                    name,
+                    "--",
+                ])
                 .args(argv)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -863,6 +866,9 @@ fn operation(
             &old,
         )?);
     }
+    if project == "prod" && action == "upgrade" {
+        isolation::preflight(&plan)?;
+    }
     quota::replacement(&plan)?;
     Ok(Operation {
         previous: old_spec,
@@ -883,6 +889,26 @@ pub fn apply_operation(
     target: &str,
     approvals: Approvals<'_>,
 ) -> Result<()> {
+    apply_with_point(
+        config,
+        project,
+        name,
+        action,
+        target,
+        approvals,
+        std::env::var("INCUS_BACKUP_RECOVERY_POINT").ok(),
+    )
+}
+
+pub fn apply_with_point(
+    config: &Config,
+    project: &str,
+    name: &str,
+    action: &str,
+    target: &str,
+    approvals: Approvals<'_>,
+    point: Option<String>,
+) -> Result<()> {
     let Approvals {
         token: approval,
         backup_source,
@@ -897,8 +923,7 @@ pub fn apply_operation(
             backup_source.is_some_and(|source| *source == op.plan.source),
             "root identity changed while obtaining the backup; retry the operation",
         )?;
-        let point = std::env::var("INCUS_BACKUP_RECOVERY_POINT")
-            .map_err(|_| "fresh verified backup receipt is missing")?;
+        let point = point.ok_or("fresh verified backup receipt is missing")?;
         require(
             point.starts_with("backup-guests-"),
             "invalid backup receipt",
@@ -950,6 +975,9 @@ pub fn apply_operation(
         &format!("snapshotting persistence for {project}/{name}"),
         || storage::snapshot(project, name, &point, &recovery),
     )?;
+    if project == "prod" && action == "upgrade" {
+        return isolation::run(&op, &recovery);
+    }
     if action == "rollback" {
         // Re-read every immutable member after quiescing, before changing any
         // device. An incomplete or altered set must never be restored.
@@ -1158,6 +1186,13 @@ pub fn review_root_change(
         summary.push_str(&format!(
             "  Contract        schema {} → {}\n",
             op.previous.schema, op.spec.schema
+        ));
+    }
+    if op.previous.upgrade != op.spec.upgrade {
+        summary.push_str(&format!(
+            "  Upgrade policy  {} → {}\n",
+            op.previous.upgrade.label(),
+            op.spec.upgrade.label()
         ));
     }
     if op.previous.backup != op.spec.backup {

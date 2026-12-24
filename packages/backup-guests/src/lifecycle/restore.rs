@@ -1190,7 +1190,7 @@ fn local_points(project: &str, selected: Option<&str>) -> Result<Vec<Point>> {
             })
             .and_then(|i| storage::read(project, &name, i).ok())
             .and_then(|volumes| storage::recovery(project, &name, &record.point, &volumes).ok())
-            .is_some();
+            .is_some_and(|resolved| resolved == record);
         points.push(Point::Local {
             host: host.clone(),
             instance: name,
@@ -1688,6 +1688,7 @@ mod tests {
     fn spec() -> Spec {
         Spec {
             schema: 1,
+            upgrade: Default::default(),
             upgrade_via: vec![],
             backup: None,
             instance_type: "container".into(),

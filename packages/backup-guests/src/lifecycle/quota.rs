@@ -21,7 +21,7 @@ impl Demand {
     }
 
     fn fresh(spec: &Spec) -> Result<Self> {
-        let mut demand = Self::default();
+        let mut demand = Self::retained(spec.volumes.values())?;
         demand.add("instances", 1)?;
         demand.add(
             if spec.instance_type == "container" {
@@ -36,8 +36,13 @@ impl Demand {
         demand.add("cpu", cpu.into())?;
         demand.add("memory", bytes(&spec.memory)?)?;
         demand.disk("fast", bytes(&spec.root_size)?)?;
-        for v in spec.volumes.values() {
-            demand.disk(&v.pool, bytes(&v.size)?)?;
+        Ok(demand)
+    }
+
+    fn retained<'a>(volumes: impl Iterator<Item = &'a Volume>) -> Result<Self> {
+        let mut demand = Self::default();
+        for volume in volumes {
+            demand.disk(&volume.pool, bytes(&volume.size)?)?;
         }
         Ok(demand)
     }
@@ -119,6 +124,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_copies_charge_the_sum_of_the_configured_quotas() {
+        let v = Volume {
+            pool: "fast".into(),
+            size: "1TB".into(),
+        };
+        let state = json!({"resources": {
+            "disk": {"limit": -1},
+            "disk.fast": {"limit": 3_000_000_000_000u64, "usage": 1_500_000_000_000u64}
+        }});
+        Demand::retained([&v].into_iter())
+            .unwrap()
+            .check(&state)
+            .unwrap();
+        assert!(Demand::retained([&v, &v].into_iter())
+            .unwrap()
+            .check(&state)
+            .is_err());
+    }
+
+    #[test]
     fn growth_and_relocation_include_the_retained_source() {
         let source = BackupSource {
             uuid: "demo".into(),
@@ -166,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn kafka_fits_cloud_then_a_concurrent_reservation_exhausts_the_pool() {
+    fn kafka_fits_budget_then_a_concurrent_reservation_exhausts_the_pool() {
         let spec: Spec = serde_json::from_value(json!({
             "schema":1, "instance_type":"container", "profile":"default", "root_size":"8GiB",
             "volumes":{"persist":{"pool":"fast","size":"32GiB"}},

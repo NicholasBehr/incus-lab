@@ -1,6 +1,5 @@
 """Exercise the installed consoles with a PTY, synthetic vault and encrypted signup."""
 import base64
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,82 +16,12 @@ def check(argv, data=b""):
     return subprocess.run(argv, input=data, capture_output=True, check=True).stdout
 
 
-def fleet_transport():
-    host = sys.argv[2].removeprefix("admin@")
-    assert host in ("lab", "cloud") and "SSH_AUTH_SOCK" not in os.environ
-    identity = ("1" if host == "lab" else "2") * 32
-    mode = Path("mode").read_text()
-    if "/etc/machine-id" in sys.argv[-1]:
-        if host == "cloud" and mode == "offline":
-            raise SystemExit(255)
-        print("admin", host, "f"*32 if mode=="wrong" else identity, sep="\n")
-        print(json.dumps(dict(protocol=2 if mode=="outdated" else 1, host=host)))
-        return
-    args = sys.argv[sys.argv.index("/run/current-system/sw/bin/backup")+1:]
-    assert args[1] == host + ":" + identity
-    if args[0] == "_query":
-        if mode == "interrupt":
-            if "-n" in sys.argv:
-                print("sudo: password needed", file=sys.stderr)
-            raise SystemExit(1)
-        print("FLEET/1")
-        rows = [{"name": "photos"}] if mode == "duplicate" or host == "cloud" else []
-        print(json.dumps({"ok":True,"data":rows if args[-1]=="--json" else "host data"}))
-    else:
-        assert args[0] in ("_remote","_plain")
-        Path("routed").write_text(" ".join([host]+args[2:]))
-
-
-def routes(bins, source):
-    deploy, backup = bins/"deploy", bins/"backup"
-    path = source/"fleet.json"
-    fleet = json.loads(path.read_text())
-    move = [deploy, "migrate", "photos", "--from", "cloud", "--to", "lab"]
-    assert b"Cutover is unavailable" in interact(move, [], False)
-    assert b"different machines" in interact(move[:-1]+["cloud", "--plan"], [], False)
-    for mode in ("offline", "duplicate", "wrong", "interrupt"):
-        Path("mode").write_text(mode)
-        result = interact(move+["--plan"], [], False)
-        assert b"Cannot verify every host" in result or b"stale service placement" in result, result
-        assert not Path("routed").exists()
-    fleet["hosts"][1]["aliases"] = ["remote"]
-    path.write_text(json.dumps(fleet))
-    stale = interact([deploy,"host","recover","remote","--plan"], [], False)
-    assert b"Fleet differs from signed placement history" in stale
-    mode = Path("mode")
-    mode.write_text("ok")
-    for tool in (deploy, backup):
-        results = json.loads(check([tool,"status","--json"]))
-        assert list(results["hosts"]) == ["cloud","lab"]
-        assert all(r["ok"] for r in results["hosts"].values())
-    for args in ([deploy,"create","photos"],[backup,"run"],[deploy,"upgrade","--all"],
-                 [backup,"follow","123456"],[backup,"-H","lab","--profile","lab.json","run"]):
-        interact(args, [], False)
-    for scenario in ("duplicate","offline","wrong","outdated","interrupt"):
-        mode.write_text(scenario)
-        interact([backup,"run","photos"], [], False)
-        assert not Path("routed").exists()
-    mode.write_text("offline")
-    partial = subprocess.run([deploy,"status","--json"], capture_output=True)
-    hosts = json.loads(partial.stdout)["hosts"]
-    assert partial.returncode and hosts["lab"]["ok"] and not hosts["cloud"]["ok"]
-    mode.write_text("ok")
-    interact([backup,"run","photos"], [])
-    assert Path("routed").read_text() == "cloud run photos"
-    interact([deploy,"host","doctor","remote"], [])
-    assert Path("routed").read_text() == "cloud fleet host doctor"
-    interact([backup,"-H","lab","follow","123456"], [])
-    assert Path("routed").read_text() == "lab follow 123456"
-    fleet["placements"]["photos"]="lab"
-    path.write_text(json.dumps(fleet))
-    interact([deploy,"upgrade","photos"], [], False)
-    assert Path("routed").read_text() == "lab follow 123456"
-
-
 def transport():
-    if sys.argv[2] != "admin@fixture":
-        return fleet_transport()
     assert sys.argv[1:3] == ["ssh", "admin@fixture"]
+    if "host" in sys.argv:
+        assert "-a" in sys.argv and "SSH_AUTH_SOCK" not in os.environ
+        Path("routed").write_text(" ".join(sys.argv[sys.argv.index("_remote")+1:]))
+        return
     assert sys.argv[-5:] == ["_remote", "lab", "fleet", "bootstrap", "photos"]
     assert "-a" in sys.argv and "SSH_AUTH_SOCK" not in os.environ
     identity = check(["age-keygen"])
@@ -111,8 +40,6 @@ def vault():
     args = sys.argv[1:]
     titles = {
         "i"*26: "backup-admin-profile-lab.json",
-        "a"*26: "incus-fleet-00000001.json",
-        "b"*26: "incus-fleet-00000002.json",
     }
     if args == ["read", "--no-newline", "op://test/item/password"]:
         sys.stdout.write(Path("secret").read_text())
@@ -165,87 +92,11 @@ def interact(argv, answers, success=True):
             child.wait()
 
 
-def fleet(bins, profile):
-    # Use a real isolated signing agent with two throwaway identities.
-    for key in ("signer", "storage"):
-        check(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key])
-    os.environ["SSH_AUTH_SOCK"] = str(Path("agent.sock").resolve())
-    agent = subprocess.Popen(["ssh-agent", "-D", "-a", os.environ["SSH_AUTH_SOCK"]],
-                             stdout=subprocess.DEVNULL)
-    try:
-        for _ in range(100):
-            if Path("agent.sock").is_socket():
-                break
-            time.sleep(.02)
-        check(["ssh-add", "signer", "storage"])
-        run_fleet(bins, profile)
-    finally:
-        agent.terminate()
-        agent.wait(timeout=5)
-
-
-def run_fleet(bins, profile):
-    source = Path.home()/".config/backup-admin"
-    source.mkdir(parents=True, exist_ok=True)
-    profile["trust"]["signer"] = Path("signer.pub").read_text().strip()
-    profile["storageKey"] = Path("storage.pub").read_text().strip()
-    hosts = []
-    for n, host in enumerate(("lab", "cloud"), start=1):
-        hosts.append(dict(host=host, aliases=[], machineId=str(n)*32, profile=host+".json"))
-        cfg = dict(profile, hostAddress=host, trust=dict(profile["trust"], host=host))
-        (source/(host+".json")).write_text(json.dumps(cfg))
-    cmd = [bins/"deploy", "hosts"]
-    previous = None
-    for n, location in enumerate(("lab", "cloud"), start=1):
-        inventory = dict(version=1, hosts=hosts, placements={"photos":location})
-        (source/"fleet.json").write_text(json.dumps(inventory))
-        interact(cmd+["escrow"], [(b"[y/N]", b"y")])
-        interact(cmd+["escrow"], [])
-        doc = Path(f"incus-fleet-{n:08}.json")
-        envelope = json.loads(doc.read_bytes())
-        body = envelope["message"]["body"]
-        assert body["previous"] == previous and body["snapshot"]["fleet"] == inventory
-        canonical = json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()
-        previous = hashlib.sha256(canonical).hexdigest()
-        assert json.loads((source/".fleet-head").read_text()) == previous
-
-    # A lost host never participates in planning. The mock has no recovery
-    # records. The cloud placement must be reported as unprotected.
-    plan = [bins/"deploy", "host", "recover"]
-    Path("mode").write_text("offline")
-    interact(plan+["cloud"], [], False)
-    assert b"no host connection" in interact(plan+["lab","--plan"], [])
-    missing = interact(plan+["cloud","--plan"], [], False)
-    assert b"BLOCKED  photos" in missing and b"no usable active point" in missing
-    assert not Path("routed").exists()
-
-    # Import has only the public signer anchor and mocked vault access.
-    os.environ.update(HOME=str(Path("clean").resolve()), SSH_AUTH_SOCK="unavailable")
-    Path("signer").unlink()
-    Path("storage").unlink()
-    dest = Path.home()/".config/backup-admin"
-    restore = cmd+["import", "v"*26, "signer.pub"]
-    interact(restore+["0"*64], [], False)
-    assert not (dest/"fleet.json").exists()
-    good = doc.read_bytes()
-    doc.unlink()
-    interact(restore+[previous], [], False)
-    assert not (dest/"fleet.json").exists()
-    body["snapshot"]["fleet"]["placements"]["photos"] = "lab"
-    doc.write_text(json.dumps(envelope))
-    interact(restore+[previous], [], False)
-    assert not (dest/"fleet.json").exists()
-    doc.write_bytes(good)
-    interact(restore+[previous], [(b"[y/N]", b"y")])
-    for name in ("fleet.json", "lab.json", "cloud.json"):
-        assert json.loads((dest/name).read_bytes()) == json.loads((source/name).read_bytes())
-    assert json.loads((dest/".fleet-head").read_text()) == previous
-    routes(bins, dest)
-
-
 def suite(bins):
     with tempfile.TemporaryDirectory() as work:
         os.chdir(work)
+        os.environ.pop("NO_COLOR", None)
+        os.environ["TERM"] = "xterm"
         os.environ.update(HOME=work, PATH=work+":"+os.environ["PATH"], SSH_AUTH_SOCK="never-forward")
         for name in ["op", "tailscale"]:
             tool = Path(name)
@@ -269,7 +120,18 @@ def suite(bins):
                  [(b"email >", b"admin@example.invalid"), (b"1Password reference", b"op://test/item/password"),
                   (b"[y/N]", b"y")])
         assert Path("confirmed").exists()
-        fleet(bins, profile)
+        host = [bins/"deploy", "--profile", "profile", "host"]
+        interact(host + ["doctor"], [])
+        assert Path("routed").read_text() == "lab fleet host doctor"
+        Path("routed").unlink()
+        interact(host + ["upgrade", "--plan"], [], False)
+        pin = Path("profile.machine-id")
+        pin.write_text("malformed")
+        interact(host + ["upgrade", "--plan"], [], False)
+        assert not Path("routed").exists()
+        pin.write_text("1"*32)
+        interact(host + ["upgrade", "--plan"], [])
+        assert Path("routed").read_text() == "lab:"+"1"*32+" fleet host upgrade --plan"
 
 
 if __name__ == "__main__":

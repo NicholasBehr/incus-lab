@@ -8,8 +8,10 @@ Use [installation](installation.md) for a fresh host and firmware enrollment,
 
 Review dependency and migration changes in a PR. Use CI to validate the exact
 commit, and run individual checks sequentially on the 4 GiB T3 development
-guest as described in [AGENTS.md](../AGENTS.md). There is no unattended host
-upgrade timer.
+guest as described in [AGENTS.md](../AGENTS.md). The lab can apply
+[automatic host upgrades](host-lifecycle.md#automatic-upgrades) after a
+complete scheduled night backup. Pause automation before manual maintenance
+and inspect any pending operation first.
 
 On the physical host, use the persistent `admin` checkout. Before staging,
 require the reviewed revision and a clean worktree including untracked files,

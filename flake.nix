@@ -175,36 +175,16 @@
           ./tests/backup-lab-host.nix
         ];
       };
-      mkHost =
-        site: extra:
-        mkSystem {
-          inherit system;
-          specialArgs = { inherit lanzaboote; };
-          modules = [
-            disko.nixosModules.disko
-            impermanence.nixosModules.impermanence
-            site
-          ]
-          ++ extra;
-        };
-      hosts.incus-lab = mkHost ./hosts/incus-lab [ lanzaboote.nixosModules.lanzaboote ];
-      hosts.incus-cloud = mkHost ./hosts/incus-cloud [ ];
-      cloudInstaller =
-        fixture:
-        import ./hosts/incus-cloud/installer/bundle.nix {
-          inherit
-            pkgs
-            system
-            mkSystem
-            fixture
-            ;
-          host = hosts.incus-cloud;
-          revision =
-            if builtins.pathExists ./cloud-revision then
-              nixpkgs.lib.removeSuffix "\n" (builtins.readFile ./cloud-revision)
-            else
-              "development";
-        };
+      hosts.incus-lab = mkSystem {
+        inherit system;
+        specialArgs = { inherit lanzaboote; };
+        modules = [
+          disko.nixosModules.disko
+          impermanence.nixosModules.impermanence
+          ./hosts/incus-lab
+          lanzaboote.nixosModules.lanzaboote
+        ];
+      };
       # Keep the workshop implementation beside the bare-metal host it extends.
       hosts.incus-lab-vm = hosts.incus-lab.extendModules {
         modules = [ ./hosts/incus-lab/vm.nix ];
@@ -272,8 +252,6 @@
       packages.aarch64-linux.backup-admin = workstation "aarch64-linux";
       packages.aarch64-darwin.backup-admin = workstation "aarch64-darwin";
       packages.${system} = {
-        incus-cloud-installer = cloudInstaller false;
-        incus-cloud-test-installer = cloudInstaller true;
         deploy = deployConsole system;
         backup = backupConsole system;
         backup-admin = workstation system;
@@ -351,35 +329,12 @@
       };
 
       checks.${system} = {
-        cloud-release =
-          pkgs.runCommand "cloud-release"
-            {
-              nativeBuildInputs = [
-                pkgs.git
-                pkgs.openssh
-                pkgs.python3
-              ];
-            }
-            ''
-              export HOME=$TMPDIR
-              bash ${./tests/cloud-release.sh} ${
-                self.packages.${system}.backup-admin
-              }/bin/deploy ${./hosts/incus-cloud/prepare.sh} ${./hosts/incus-cloud/installer/manifest.py}
-              touch "$out"
-            '';
-        cloud-host =
-          assert import ./tests/cloud-host.nix {
-            inherit hosts;
+        incus-lab-policy =
+          assert import ./tests/incus-lab-policy.nix {
+            host = hosts.incus-lab;
             inherit (nixpkgs) lib;
           };
-          pkgs.runCommand "cloud-host" { } ''
-            ${pkgs.python3}/bin/python3 -B ${./tests/cloud-guard.py} ${./hosts/incus-cloud/installer/guard.py}
-            cp ${./tests/kafka-pilot.py} kafka-pilot.py
-            cp ${./tests/test_kafka_pilot.py} test_kafka_pilot.py
-            ${pkgs.python3}/bin/python3 -B test_kafka_pilot.py
-            bash ${./tests/cloud-failures.sh} ${./packages/service-manager/src/console/bootstrap.sh} ${./hosts/incus-cloud/installer/install.sh}
-            touch "$out"
-          '';
+          pkgs.runCommand "incus-lab-policy" { } "touch $out";
         backup-admin = self.packages.${system}.backup-admin;
         nix-gc = pkgs.runCommand "nix-gc-isolated" { nativeBuildInputs = [ pkgs.nix.out ]; } ''
           bash ${./tests/nix-gc.sh}
@@ -553,6 +508,24 @@
           touch "$out"
         '';
       }
+      // nixpkgs.lib.mapAttrs' (guest: _: {
+        name = "${guest}-offline";
+        value = import ./tests/guest-offline.nix {
+          inherit pkgs guest;
+          # PRs test the same payload before the release workflow adds the Git pin.
+          release = pkgs.runCommand "${guest}-offline-inputs" { } ''
+            mkdir -p "$out"
+            ln -s ${
+              self.packages.${system}."${guest}-container-image"
+            }/tarball/rootfs.tar.xz "$out/rootfs.tar.xz"
+            ln -s ${
+              self.packages.${system}."${guest}-container-metadata"
+            }/tarball/*.tar.xz "$out/metadata.tar.xz"
+            cd "$out"
+            sha256sum rootfs.tar.xz metadata.tar.xz > SHA256SUMS
+          '';
+        };
+      }) self.lib.guestReleases
       // nixpkgs.lib.mapAttrs' (name: host: {
         name = "host-${name}";
         value = host.config.system.build.toplevel;

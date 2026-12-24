@@ -40,7 +40,7 @@ fn releases(images: &Value, repo: &str) -> Result<Vec<Value>> {
             result
                 .insert(
                     (kind, version(v)?),
-                    json!({"kind":kind,"version":v,"image":fp,"revision":revision}),
+                    json!({"kind":kind,"version":v,"image":fp,"revision":revision, "attested":p["user.service.attested"] == revision}),
                 )
                 .is_none(),
             "Conflicting verified releases. Inspect image history.",
@@ -86,8 +86,36 @@ fn enrich(row: &mut Value, instances: &Value, images: &[Value]) -> Result<()> {
     row["root"] = root.clone();
     row["available"] = json!(target.map(|t| &t["version"]));
     row["upgrade"] = json!(target.filter(|_| newer).map(|i| &i["image"]));
+    if row["automatic"] == "enabled" && newer {
+        row["automatic"] = json!(automatic_status(row, images)?);
+    }
     Ok(())
 }
+// A candidate still needs the full route and live contract checks under the lifecycle guard.
+fn automatic_status(row: &Value, images: &[Value]) -> Result<&'static str> {
+    if row["instance"] != "Running" || row["phase"] != "protected" || row["signed"] != true {
+        return Ok("blocked");
+    }
+    let prefix = match row["upgrade_policy"].as_str() {
+        Some("patch") => 2,
+        Some("minor") => 1,
+        Some("all") => 0,
+        _ => return Ok("manual"),
+    };
+    let current = version(s(&row["current"])?)?;
+    for image in images.iter().filter(|i| i["kind"] == row["kind"]) {
+        let next = version(s(&image["version"])?)?;
+        if current < next && current[..prefix] == next[..prefix] {
+            return Ok(if image["attested"] == true {
+                "candidate"
+            } else {
+                "unattested"
+            });
+        }
+    }
+    Ok("approval")
+}
+
 fn inventory(selected: &[&str], images: &[Value]) -> Result<Vec<Value>> {
     let data = read(
         Command::new(DEPLOY_BIN)
@@ -289,7 +317,7 @@ fn review_service(row: &Value, images: &[Value], requested: Option<&str>) -> Res
     println!("  Volume checks   {mode}");
     println!("  Root images     full verification before and after rebuild");
     println!(
-        "  Downtime        two captures and one rebuild per step. Allow for shutdown and startup."
+        "  Downtime        two brief captures plus an offline rebuild, health check and normal boot per step."
     );
     println!("  Recovery        backup restore {service} --list   (paired root and data)");
     print!("{}", s(&response["summary"])?);
@@ -409,6 +437,8 @@ pub fn host(args: &[&str], remote: bool) -> Result<()> {
                         "available",
                         "instance",
                         "protection",
+                        "upgrade_policy",
+                        "automatic",
                         "action",
                     ][..],
                 )
@@ -727,6 +757,22 @@ mod tests {
         assert!(review_service(&current, &rows, None).unwrap().is_none());
         assert!(review_service(&current, &rows, Some("1.9.1")).is_err());
     }
+    #[test]
+    fn scheduled_status_distinguishes_manual_major_from_minor_candidate() {
+        let mut row = json!({"phase":"protected","instance":"Running","signed":true,"kind":"app","current":"1.2.1","upgrade_policy":"minor"});
+        let images = [
+            json!({"kind":"app","version":"2.0.0","attested":true}),
+            json!({"kind":"app","version":"1.3.0","attested":true}),
+            json!({"kind":"app","version":"1.2.2","attested":false}),
+        ];
+        assert_eq!(automatic_status(&row, &images[..1]).unwrap(), "approval");
+        assert_eq!(automatic_status(&row, &images).unwrap(), "candidate");
+        row["upgrade_policy"] = json!("patch");
+        assert_eq!(automatic_status(&row, &images).unwrap(), "unattested");
+        row["signed"] = json!(false);
+        assert_eq!(automatic_status(&row, &images).unwrap(), "blocked");
+    }
+
     #[test]
     fn batch_stops_at_failed_step() {
         let plans = json!([{"service":"a"},{"service":"b"},{"service":"c"}]);

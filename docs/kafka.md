@@ -1,9 +1,14 @@
 # Incus event broker
 
-The Kafka guest runs a single combined KRaft controller and broker. The Incus
+Deploy `prod/kafka` on `incus-lab`. The Kafka guest runs a single combined KRaft controller and broker. The Incus
 container gets one CPU, 2 GiB of memory and one 32 GiB native ZFS volume on
 `fast`. KRaft metadata, partition logs, the server identity and Tailscale state
 live on `/persist`. The backup contract requests seven daily points at night.
+
+The broker and its publisher share the same host. During a host outage,
+both stop. Use an independent external probe for host availability. After
+a restart, check broker health and the next publication before relying on
+the event stream.
 
 ## Access and trust
 
@@ -23,7 +28,12 @@ in event contents. Do not use an event alone to authorize actions.
 
 ## Provision the broker
 
-1. Import the verified release and follow [the deploy guide](deploy-console.md).
+1. Apply the lab configuration first. On the host, check
+   `sudo incus project get prod limits.memory` for `22GiB` and inspect
+   `sudo incus project info prod` for 2 GiB of available memory quota and
+   at least 40 GiB on `fast` plus room for the image. Check physical
+   headroom too. From the workstation run `deploy sync` and
+   `deploy images kafka`. Follow [the deploy guide](deploy-console.md).
    Review `deploy create kafka kafka-latest --plan`, then run
    `deploy create kafka kafka-latest`. Complete Tailscale enrollment during setup
    or with `deploy setup kafka tailscale`. Defer the post-enrollment capture
@@ -69,7 +79,7 @@ the tailnet while rotating trust. No automated revocation list is configured.
 
 ## Publishing state
 
-Each Incus host runs the Rust `events` tool. Enable the module on the host only
+The Rust `events` tool runs on `incus-lab`. Enable the module only
 after provisioning the broker and the root-owned TLS files under
 `/persist/etc/incus-events`. A different directory can be selected with
 `credentialDirectory`. Keep private keys outside the Nix store.
@@ -165,6 +175,16 @@ Fresh samples repopulate current state after an outage. Lost history remains
 lost. Never initialize a blank replacement as a recovery step.
 
 ## Isolated acceptance
+
+For a release image smoke test in a disposable backup-lab VM, copy the
+metadata and root archives into an empty working directory as
+`kafka-meta.tar.xz` and `kafka-root.tar.xz`. Copy
+[lab.sh](../tests/events/kafka/lab.sh), [tls.sh](../tests/events/kafka/tls.sh)
+and [negative.py](../tests/events/kafka/negative.py) alongside them. Run
+`bash lab.sh` as root with an empty nested test project. This checks the
+actual container, encrypted loopback writes, unauthorized clients and
+broker restart. Dispose of the VM including its synthetic CA afterward.
+Tailscale enrollment and the real tailnet ACLs require separate verification.
 
 Use [the nested fixture](../tests/events/kafka/mvp.nix) only on the disposable
 backup-lab bridge. [The bootstrap script](../tests/events/kafka/start-mvp.sh)

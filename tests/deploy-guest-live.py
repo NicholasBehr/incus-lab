@@ -129,9 +129,10 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
         for name, path in files.items():
             archive.write(path, name)
     data = {
-        "run": {"status": "completed", "conclusion": "success", "head_branch": "main", "head_sha": revision,
+        "run": {"id": 1, "repository": {"full_name": "synthetic/fixture"},
+                "head_repository": {"full_name": "synthetic/fixture"}, "status": "completed", "conclusion": "success", "head_branch": "main", "head_sha": revision,
                 "path": ".github/workflows/build-guest.yml", "event": "workflow_dispatch"},
-        "artifacts": {"total_count": 1, "artifacts": [{"name": f"{kind}-1.0.0-{revision[:8]}", "id": 1,
+        "artifacts": {"total_count": 1, "artifacts": [{"name": f"{kind}-1.0.0-{revision[:8]}-attested", "id": 1,
                        "expired": False, "digest": "sha256:" + digest(artifact)}]},
     }
     (work / "responses.json").write_text(json.dumps(data))
@@ -142,7 +143,15 @@ from pathlib import Path
 root = Path({str(work)!r})
 data = json.loads((root / "responses.json").read_text())
 endpoint = sys.argv[-1]
-if endpoint.endswith("/zip"):
+if sys.argv[1:3] == ["attestation", "verify"]:
+    assert Path(sys.argv[3]).read_bytes() == (root / "SHA256SUMS").read_bytes()
+    assert sys.argv[sys.argv.index("--source-digest")+1] == data["run"]["head_sha"]
+    assert sys.argv[sys.argv.index("--signer-workflow")+1] == "synthetic/fixture/.github/workflows/build-guest.yml"
+    if (root / "deny-attestation").exists():
+        sys.exit(1)
+    print(json.dumps([dict(verificationResult=dict(signature=dict(certificate=dict(
+        runInvocationURI="https://github.com/synthetic/fixture/actions/runs/1/attempts/1"))))]))
+elif endpoint.endswith("/zip"):
     if (root / "interrupt").exists():
         attempts = root / "home" / "attempts"
         count = int(attempts.read_text()) + 1 if attempts.exists() else 1
@@ -254,6 +263,10 @@ os.execv({real!r}, sys.argv)
                 artifact.rename(work / "hidden.zip")
                 assert "synthetic alias failure" in failure and "sync stopped" in failure, failure
                 shim.unlink()
+                (work / "deny-attestation").touch()
+                failure = run(executable, "sync", "prod", good=False)
+                assert "attestation verification failed" in failure, failure
+                (work / "deny-attestation").unlink()
                 assert not journal.exists() and json.loads(incus("query", endpoint))["target"] == old
                 rows = json.loads(incus("image", "list", "--format=json"))
                 [partial] = [i for i in rows if i["fingerprint"] not in images_before | {old}]
@@ -267,6 +280,7 @@ os.execv({real!r}, sys.argv)
                 target = json.loads(incus("query", endpoint))["target"]
                 assert target == partial["fingerprint"] and not journal.exists(), result
                 assert incus("image", "get-property", target, "user.service.artifact-1").strip() == "verified"
+                assert incus("image", "get-property", target, "user.service.attested").strip() == revision
                 for image in [old, target]:
                     locked("incus", "--force-local", "--project", project, "image", "delete", image)
                 run("userdel", account)

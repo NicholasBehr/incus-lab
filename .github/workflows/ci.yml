@@ -209,8 +209,13 @@ jobs:
           esac
 
   release:
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
     needs: [plan, result]
-    if: always() && github.event_name == 'push' && needs.result.result == 'success' && needs.plan.outputs.guests != '[]'
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.result.result == 'success' && needs.plan.outputs.guests != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -218,3 +223,12 @@ jobs:
     uses: ./.github/workflows/build-guest.yml
     with:
       guest: ${{ matrix.guest }}
+
+  host:
+    needs: result
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.result.result == 'success'
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/build-host.yml

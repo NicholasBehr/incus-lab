@@ -95,7 +95,13 @@ fn inspect(
     if !i.violations.is_empty() {
         return Err("service contract violation".into());
     }
-    let (policy, version) = b.policy_and_version(i)?;
+    let (policy, version, upgrade) = b.deployment(i)?;
+    info["upgrade_policy"] = json!(upgrade.label());
+    info["automatic"] = json!(if cfg.scheduling {
+        upgrade.state().unwrap_or("unknown")
+    } else {
+        "disabled"
+    });
     info["version"] = json!(version);
     let id = b.identity(i)?;
     info["repository_check"] = json!(backup_guests::archive::RepositoryCheck::load(
@@ -292,7 +298,8 @@ fn own_host_check(marker: &Value) -> bool {
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return false;
     }
-    let Some(action @ ("apply" | "confirm" | "reboot" | "expire")) = marker["command"][2].as_str()
+    let Some(action @ ("apply" | "confirm" | "reboot" | "expire" | "automatic" | "auto-resume")) =
+        marker["command"][2].as_str()
     else {
         return false;
     };

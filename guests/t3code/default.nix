@@ -209,6 +209,8 @@ in
       "t3code/policy.json".source = ./policy.json;
     };
   systemd.tmpfiles.rules = [
+    # InaccessiblePaths must also resolve when an offline boot skips tailscaled.
+    "d /run/tailscale 0755 root root -"
     "d ${home} 0700 t3code t3code -"
     "d ${home}/.t3 0700 t3code t3code -"
     "d ${home}/.t3/caches 0700 t3code t3code -"

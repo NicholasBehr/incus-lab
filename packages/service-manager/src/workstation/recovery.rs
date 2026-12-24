@@ -1,8 +1,6 @@
 //! Enumerate only authenticated escrow records, then approve a specific image
 //! and archive pair. Independent repositories use isolated Borg caches.
-mod plan;
 use super::*;
-pub use plan::recovery_plan;
 use std::cmp::Reverse;
 
 type Catalog = BTreeMap<String, String>;
@@ -61,7 +59,7 @@ fn inspect_pair(
     data: &Value,
     catalog: &Catalog,
     archive: &str,
-    mut read: impl FnMut(&str, &str) -> Result<Value>,
+    read: impl Fn(&str, &str) -> Result<Value>,
 ) -> Result<(String, String)> {
     point_timestamp(req, archive)?;
     require(catalog.contains_key(archive), "selected archive absent")?;
@@ -100,7 +98,7 @@ fn inspect_pair(
     Ok((revision.to_owned(), image.to_owned()))
 }
 
-fn archive_bytes(client: &Borg<'_>, req: &Value, archive: &str, ident: &str) -> Result<u64> {
+fn original_size(client: &Borg<'_>, req: &Value, archive: &str, ident: &str) -> Result<String> {
     let info = decode(client.call(
         &["info", "--json", &format!("{}::{archive}", url(req)?)],
         b"",
@@ -112,13 +110,9 @@ fn archive_bytes(client: &Borg<'_>, req: &Value, archive: &str, ident: &str) -> 
         row["id"] == ident && row["name"] == archive,
         "Archive changed during selection.",
     )?;
-    row["stats"]["original_size"]
+    let mut size = row["stats"]["original_size"]
         .as_u64()
-        .ok_or_else(|| "invalid archive size".into())
-}
-
-fn original_size(client: &Borg<'_>, req: &Value, archive: &str, ident: &str) -> Result<String> {
-    let mut size = archive_bytes(client, req, archive, ident)? as f64;
+        .ok_or("invalid archive size")? as f64;
     for unit in ["B", "KiB", "MiB", "GiB", "TiB", "PiB"] {
         if size < 1024. || unit == "PiB" {
             return Ok(format!("{size:.1} {unit}"));
@@ -237,35 +231,6 @@ impl<'a> Repository<'a> {
             password: self.password,
         }
     }
-    fn inspect_manifest(&self, archive: &str) -> Result<(String, String, Value)> {
-        let client = self.client();
-        let target = url(self.req)?;
-        let mut manifest = Value::Null;
-        let (revision, image) = inspect_pair(
-            self.req,
-            self.data,
-            &self.catalog,
-            archive,
-            |point, file| {
-                let value = decode(client.call(
-                    &["extract", "--stdout", &format!("{target}::{point}"), file],
-                    b"",
-                )?)?;
-                if file == "manifest.json" {
-                    manifest = value.clone();
-                }
-                Ok(value)
-            },
-        )?;
-        Ok((revision, image, manifest))
-    }
-    fn check_inventory(&self) -> Result<()> {
-        let (_, current) = self.client().inventory(&url(self.req)?, Some(self.id))?;
-        require(
-            current == self.catalog,
-            "Catalog changed during inspection. Retry.",
-        )
-    }
     fn points(&self, archive: Option<&str>) -> Result<Vec<Point<'_>>> {
         let prefix = point_prefix(self.req)?;
         let mut points = vec![];
@@ -323,57 +288,6 @@ impl Point<'_> {
             size,
         })
     }
-}
-
-/// Read the pair independently from escrow. Never send repository credentials
-/// or an extracted manifest (which can contain device paths) to another host.
-pub fn migration_snapshot(cfg: &Value, service: &Value) -> Result<Value> {
-    let work = tempfile::tempdir()?;
-    select_keys(cfg, work.path())?;
-    let sid = hexid(s(&service["service_id"])?, 32)?;
-    let records = vault_records(cfg, Some(sid))?;
-    let [record] = records.as_slice() else {
-        return Err("Ambiguous migration escrow".into());
-    };
-    let trust = &cfg["trust"];
-    let transport = transport(trust, work.path())?;
-    let storage = s(&trust["storage"])?;
-    let remote = |cmd: &str| storage_command(&transport, storage, cmd);
-    let path = format!("borg/{}", basename(&record.1)?);
-    let before = transaction(&remote, &path)?;
-    let repo = Repository::open(record, work.path(), &transport, &remote)?;
-    let archive = s(&service["archive"])?;
-    require(
-        repo.name == service["name"]
-            && repo.sid == sid
-            && repo.data["kind"] == service["kind"]
-            && service["repository"] == format!("borg/{}", basename(repo.req)?),
-        "Source service or repository differs from its escrow",
-    )?;
-    let client = repo.client();
-    let (revision, image, manifest) = repo.inspect_manifest(archive)?;
-    require(
-        service["root"] == image && service["revision"] == revision,
-        "Recovery point differs from running release",
-    )?;
-    let image_key = format!("incus-image--sha256-{image}");
-    let bytes = archive_bytes(&client, repo.req, archive, &repo.catalog[archive])?;
-    repo.check_inventory()?;
-    require(
-        before >= 0 && transaction(&remote, &path)? == before,
-        "Missing or changing transaction log",
-    )?;
-    let (evidence, revoked) =
-        maintenance::recovery_evidence(cfg, sid, repo.item, repo.id, before, &repo.catalog)?;
-    require(
-        !revoked,
-        "Signed evidence records a revoked service. Inspect backup inventory.",
-    )?;
-    Ok(
-        json!({"evidence": evidence, "repository_id":repo.id, "archive_id":repo.catalog[archive], "image_id":repo.catalog[&image_key],
-        "bytes":bytes,"volumes":manifest["volumes"],"type":manifest["instance_type"],
-        "external":manifest["recovery_metadata"]["external_dependencies"]}),
-    )
 }
 
 pub fn recover(
@@ -521,17 +435,6 @@ pub fn recover(
             "Old host fenced and writers revoked? Authorize credential import on {address}?"
         ))?;
     }
-    if !rotating && cfg.get("machineId").is_some() {
-        for row in &checked {
-            let sid = row.point.repo.sid;
-            let receipt = home()?
-                .join(".local/state/backup-admin")
-                .join(host)
-                .join(sid)
-                .join("receipt.json");
-            require(receipt.is_file(), &format!("Import prior signed evidence before fleet recovery. Run backup -H {host} evidence import {sid} --vault"))?;
-        }
-    }
     for row in checked {
         row.import(cfg, work, rotating, console)?;
     }
@@ -662,8 +565,8 @@ impl Approved<'_> {
             Some((digest(encode(&old["request"]["writer"])), envelope))
         } else {
             require(
-                !rotating && cfg.get("machineId").is_none(),
-                "rotation and fleet recovery require the current enrollment receipt",
+                !rotating,
+                "rotation requires the current enrollment receipt",
             )?;
             println!(
                 "No local receipt. Verify old writer revocation independently before continuing."
@@ -765,9 +668,8 @@ impl Approved<'_> {
             receive(reader)? == json!({"verified":repo.id}),
             "missing host confirmation",
         )?;
-        // A replacement changes the writer just like a rotation. The next
-        // audit needs the signed predecessor to preserve the evidence chain.
-        if let Some((writer_hash, prior)) = prior {
+        if rotating {
+            let (writer_hash, prior) = prior.ok_or("missing current receipt")?;
             save(&state.join(format!("prior-{writer_hash}.json")), &prior)?;
         }
         save(&previous, &envelope)

@@ -30,6 +30,7 @@ fn fleet(args: &[&str]) -> Result<Operation> {
     if let ["host", command, args @ ..] = args {
         match (*command, args) {
             ("doctor" | "pending" | "generations", []) => {}
+            ("upgrade", [] | ["--plan"]) => {}
             ("setup" | "upgrade", [rev]) | ("upgrade", [rev, "--plan"]) => {
                 valid("[0-9a-f]{40}([0-9a-f]{24})?", rev)?;
             }
@@ -230,15 +231,6 @@ impl Drop for Terminal {
         }
     }
 }
-pub fn read_only(args: &[&str]) -> bool {
-    matches!(
-        args,
-        ["deploy", "create", _, _, "--plan", "--json"]
-            | ["fleet", "images" | "status" | "jobs", ..]
-            | ["jobs" | "health" | "status" | "doctor" | "history", ..]
-    ) && !args.contains(&"--verify")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

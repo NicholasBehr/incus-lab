@@ -16,6 +16,10 @@ let
   status = "${enrollment}/bin/enroll-service status tailscale";
   runtimeStatus = lib.optional guest "${state}/bin/guest-state status";
   runtimeRequires = lib.optional guest "incus-guest-persistence.service";
+  # Offline release checks have no NIC. Require an Ethernet interface in
+  # PID 1's namespace, without depending on a lease or a connected route.
+  # Use a separate condition from application-specific ConditionPathExists.
+  guestNetwork = lib.mkIf guest "/sys/class/net/e*";
   hostname =
     if guest then
       "$(${state}/bin/guest-state identity | ${pkgs.jq}/bin/jq -er .name)"
@@ -137,6 +141,7 @@ in
     networking.firewall.interfaces.tailscale0.allowedTCPPorts =
       lib.optional httpsListener 443 ++ map lib.toInt (builtins.attrNames cfg.tcpForwards);
     systemd.services.tailscaled = {
+      unitConfig.ConditionPathExistsGlob = guestNetwork;
       requires = runtimeRequires;
       after = runtimeRequires;
       unitConfig.RequiresMountsFor = [ cfg.stateDirectory ];
@@ -144,6 +149,7 @@ in
       preStart = "${pkgs.coreutils}/bin/install -d -m 0700 ${lib.escapeShellArg cfg.stateDirectory}";
     };
     systemd.services.service-tailscale-activate = {
+      unitConfig.ConditionPathExistsGlob = guestNetwork;
       wantedBy = [ "multi-user.target" ];
       requires = [ "tailscaled.service" ] ++ runtimeRequires;
       after = [ "tailscaled.service" ] ++ runtimeRequires;
@@ -159,6 +165,7 @@ in
       };
     };
     systemd.services.service-tailscale-serve = lib.mkIf hasServe {
+      unitConfig.ConditionPathExistsGlob = guestNetwork;
       wantedBy = [ "multi-user.target" ];
       requires = [ "service-tailscale-activate.service" ] ++ cfg.upstreamServices ++ runtimeRequires;
       after = [ "service-tailscale-activate.service" ] ++ cfg.upstreamServices ++ runtimeRequires;

@@ -194,11 +194,6 @@ pub(super) fn import(
         "Destination exists. Use a fresh destination.",
     )?;
     let expected = hexid(expected.ok_or("missing independent digest")?, 64)?;
-    let stage = latest(cfg, sid, client)?;
-    copy_records(cfg, sid, stage.path(), target, true, Some(expected))
-}
-
-pub(super) fn latest(cfg: &Value, sid: &str, client: &impl Documents) -> Result<tempfile::TempDir> {
     let vault = workstation::item_id(&cfg["trust"]["vault"])?;
     let index = inventory(client, vault, sid)?;
     let (&seq, id) = index
@@ -209,5 +204,5 @@ pub(super) fn latest(cfg: &Value, sid: &str, client: &impl Documents) -> Result<
     for (filename, value) in contents(&doc, seq)? {
         save(&stage.path().join(filename), value)?;
     }
-    Ok(stage)
+    copy_records(cfg, sid, stage.path(), target, true, Some(expected))
 }

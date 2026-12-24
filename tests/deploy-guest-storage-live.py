@@ -131,9 +131,10 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
         for name, path in files.items():
             archive.write(path, name)
     data = {
-        "run": {"status": "completed", "conclusion": "success", "head_branch": "main", "head_sha": revision,
+        "run": {"id": 1, "repository": {"full_name": "synthetic/fixture"},
+                "head_repository": {"full_name": "synthetic/fixture"}, "status": "completed", "conclusion": "success", "head_branch": "main", "head_sha": revision,
                 "path": ".github/workflows/build-guest.yml", "event": "workflow_dispatch"},
-        "artifacts": {"total_count": 1, "artifacts": [{"name": f"deploy-fixture-1.0.0-{revision[:8]}", "id": 1,
+        "artifacts": {"total_count": 1, "artifacts": [{"name": f"deploy-fixture-1.0.0-{revision[:8]}-attested", "id": 1,
                        "expired": False, "digest": "sha256:" + digest(artifact)}]},
     }
     (work / "responses.json").write_text(json.dumps(data))
@@ -144,7 +145,15 @@ from pathlib import Path
 root = Path({str(work)!r})
 data = json.loads((root / "responses.json").read_text())
 endpoint = sys.argv[-1]
-if endpoint.endswith("/zip"):
+if sys.argv[1:3] == ["attestation", "verify"]:
+    assert Path(sys.argv[3]).read_bytes() == (root / "SHA256SUMS").read_bytes()
+    assert sys.argv[sys.argv.index("--source-digest")+1] == data["run"]["head_sha"]
+    assert sys.argv[sys.argv.index("--signer-workflow")+1] == "synthetic/fixture/.github/workflows/build-guest.yml"
+    if (root / "deny-attestation").exists():
+        sys.exit(1)
+    print(json.dumps([dict(verificationResult=dict(signature=dict(certificate=dict(
+        runInvocationURI="https://github.com/synthetic/fixture/actions/runs/1/attempts/1"))))]))
+elif endpoint.endswith("/zip"):
     with (root / "artifact.zip").open("rb") as f:
         import shutil
         shutil.copyfileobj(f, sys.stdout.buffer)
@@ -244,6 +253,7 @@ sys.exit(result.returncode)
         alias = result.strip().splitlines()[-1]
         fingerprint = json.loads(incus("query", f"/1.0/images/aliases/{alias}?project={project}"))["target"]
         assert len(fingerprint) == 64, result
+        assert incus("image", "get-property", fingerprint, "user.service.attested").strip() == revision
         assert before == sorted(p.name for p in Path("/var/tmp").glob("deploy-guest-*"))
         print("PASS: main-only artifact validation, checksum verification, import and temporary cleanup", flush=True)
         run(executable, "create", project, "deploy-fixture", fingerprint)
@@ -316,7 +326,7 @@ sys.exit(result.returncode)
             for name, path in files.items():
                 archive.write(path, name)
         data["run"]["head_sha"] = target_revision
-        data["artifacts"]["artifacts"][0].update(name=f"deploy-fixture-1.1.0-{target_revision[:8]}", digest="sha256:" + digest(artifact))
+        data["artifacts"]["artifacts"][0].update(name=f"deploy-fixture-1.1.0-{target_revision[:8]}-attested", digest="sha256:" + digest(artifact))
         (work / "responses.json").write_text(json.dumps(data))
         target_alias = run(executable, "import", project, "1").strip().splitlines()[-1]
         assert target_alias == alias == "deploy-fixture-latest"

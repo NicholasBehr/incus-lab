@@ -32,6 +32,7 @@ in
   # operator's off-host backup repository.
   services.serviceDeployment.sync = lib.mkForce false;
   services.incusBackup.enable = lib.mkForce false;
+  lab.incusHost.scheduled = lib.mkForce false;
   boot = {
     initrd.availableKernelModules = [
       "virtio_pci"

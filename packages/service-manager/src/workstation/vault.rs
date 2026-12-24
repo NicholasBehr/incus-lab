@@ -133,27 +133,7 @@ fn validate_record(cfg: &Value, sid: &str, data: &Value) -> Result<Value> {
     valid(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", s(&data["source"])?)?;
     Ok(req)
 }
-// The two sites may share a vault. A selection is always scoped to one
-// logical host, even when a foreign service ID was supplied explicitly.
-fn in_scope(cfg: &Value, data: &Value, specific: bool) -> Result<bool> {
-    let own = name(s(&data["host"])?)? == s(&cfg["trust"]["host"])?;
-    require(!specific || own, "Recovery item belongs to another host")?;
-    Ok(own)
-}
-
 pub fn vault_records(cfg: &Value, selected: Option<&str>) -> Result<Vec<(String, Value, Value)>> {
-    let records = scoped_records(cfg, selected)?;
-    require(
-        !records.is_empty(),
-        "no matching recovery items in pinned vault",
-    )?;
-    Ok(records)
-}
-
-pub(super) fn scoped_records(
-    cfg: &Value,
-    selected: Option<&str>,
-) -> Result<Vec<(String, Value, Value)>> {
     let vault = s(&cfg["trust"]["vault"])?;
     let rows = items(vault)?;
     let mut seen = BTreeSet::new();
@@ -169,12 +149,8 @@ pub(super) fn scoped_records(
         }
         let id = item_id(&row["id"])?;
         let data = read_item(vault, title, id)?;
-        require(seen.insert(sid.to_owned()), "duplicate escrow service ID")?;
-        if !in_scope(cfg, &data, selected.is_some())? {
-            continue;
-        }
         let req = validate_record(cfg, sid, &data)?;
-        for identity in [s(&data["repository"])?, s(&data["url"])?] {
+        for identity in [sid, s(&data["repository"])?, s(&data["url"])?] {
             require(
                 seen.insert(identity.to_owned()),
                 "duplicate escrow identity",
@@ -182,6 +158,10 @@ pub(super) fn scoped_records(
         }
         records.push((id.to_owned(), req, data));
     }
+    require(
+        !records.is_empty(),
+        "no matching recovery items in pinned vault",
+    )?;
     Ok(records)
 }
 
@@ -227,11 +207,6 @@ mod tests {
             "password":"c".repeat(64)
         });
         validate_record(&cfg, &sid, &data)?;
-        assert!(in_scope(&cfg, &data, false)?);
-        let foreign = json!({"host":"another"});
-        assert!(!in_scope(&cfg, &foreign, false)?);
-        assert!(in_scope(&cfg, &foreign, true).is_err());
-        assert!(in_scope(&cfg, &Value::Null, false).is_err());
         for field in [
             "url",
             "absolute_path",

@@ -46,6 +46,12 @@ in
       type = types.nullOr types.str;
       default = null;
     };
+    automaticHost = lib.mkEnableOption "automatic host upgrades after a complete nightly fleet backup";
+    automaticGuests = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Upgrade eligible guests after scheduled backups.";
+    };
     scheduled = mkOption {
       type = types.bool;
       default = true;
@@ -63,7 +69,7 @@ in
           && lib.all (b: builtins.attrNames b.disk == lib.sort builtins.lessThan cfg.pools) (
             builtins.attrValues cfg.budgets
           );
-        message = "Every project needs exactly one quota per declared pool, including fast.";
+        message = "Declare disk caps for every pool including fast.";
       }
     ];
     services.serviceDeployment.capabilities = capabilities;

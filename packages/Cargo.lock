@@ -86,6 +86,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "service-manager",
 ]
 
 [[package]]

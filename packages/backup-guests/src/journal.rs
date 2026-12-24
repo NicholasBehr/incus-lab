@@ -212,7 +212,7 @@ pub struct JournalStore {
     wait: bool,
     access: Access,
     acquired: std::time::Instant,
-    permitted_lifecycle: Option<String>,
+    permitted_lifecycle: Option<(String, bool)>,
 }
 
 impl Drop for JournalStore {
@@ -256,7 +256,11 @@ impl JournalStore {
                     .as_str()
                     .filter(|value| safe_name(value))
                     .ok_or_else(|| format!("invalid lifecycle ID in {}", marker.display()))?;
-                if self.permitted_lifecycle.as_deref() == Some(id) {
+                if self
+                    .permitted_lifecycle
+                    .as_ref()
+                    .is_some_and(|(owner, _)| owner == id)
+                {
                     Ok(())
                 } else {
                     Err(self.lifecycle_guidance(id))
@@ -327,10 +331,11 @@ Inspect the marker and reconcile the service before clearing it:\n"
     }
 
     pub fn is_final_backup(&self) -> bool {
-        self.permitted_lifecycle.is_some()
+        matches!(self.permitted_lifecycle, Some((_, true)))
     }
 
-    /// In-memory permission for the lock supervisor's own final stopped backup.
+    /// In-memory permission for the lock supervisor's final stopped backup
+    /// or its verified post-upgrade captures.
     /// Other processes still see the durable marker and remain blocked.
     pub fn permit_lifecycle(&mut self, id: &str) -> Result<(), String> {
         self.require_exclusive()?;
@@ -341,7 +346,7 @@ Inspect the marker and reconcile the service before clearing it:\n"
         if record["id"].as_str() != Some(id) {
             return Err("lifecycle ID mismatch".into());
         }
-        self.permitted_lifecycle = Some(id.into());
+        self.permitted_lifecycle = Some((id.into(), record["command"][0] != "scheduled-upgrades"));
         Ok(())
     }
 
@@ -411,20 +416,24 @@ Inspect the marker and reconcile the service before clearing it:\n"
     }
 
     pub fn open_with_wait(root: &Path, wait: bool) -> Result<Self, String> {
-        Self::open_mode(root, wait, Access::Exclusive)
+        Self::open_mode(root, wait, Access::Exclusive, false)
     }
 
     // Only per-repository backups and remote reads may share the lifecycle
     // barrier. The directory flock still admits exactly one capture runner.
     pub fn capture(root: &Path, wait: bool) -> Result<Self, String> {
-        Self::open_mode(root, wait, Access::Capture)
+        Self::open_mode(root, wait, Access::Capture, false)
     }
 
     pub fn inspection(root: &Path, wait: bool) -> Result<Self, String> {
-        Self::open_mode(root, wait, Access::Inspect)
+        Self::open_mode(root, wait, Access::Inspect, false)
     }
 
-    fn open_mode(root: &Path, wait: bool, access: Access) -> Result<Self, String> {
+    pub fn host_recovery(root: &Path, wait: bool) -> Result<Self, String> {
+        Self::open_mode(root, wait, Access::Exclusive, true)
+    }
+
+    fn open_mode(root: &Path, wait: bool, access: Access, recovery: bool) -> Result<Self, String> {
         let mut builder = DirBuilder::new();
         builder.recursive(true).mode(0o700);
         builder
@@ -451,6 +460,17 @@ Inspect the marker and reconcile the service before clearing it:\n"
             None
         };
         acquire(&lock, access != Access::Exclusive, wait)?;
+        if !recovery
+            && access != Access::Inspect
+            && root
+                .parent()
+                .is_some_and(|p| p.join("host/automatic.json").try_exists().unwrap_or(true))
+        {
+            return Err(
+                "automatic host change pending. Inspect deploy host pending before making changes"
+                    .into(),
+            );
+        }
         let lock = std::sync::Arc::new(lock);
         if root == Path::new("/var/lib/incus-backup/journals") {
             *FLEET_LOCK.lock().unwrap() = std::iter::once(&lock)

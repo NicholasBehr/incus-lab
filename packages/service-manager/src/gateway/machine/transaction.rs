@@ -1,9 +1,13 @@
 use super::*;
 use std::{os::unix::fs::symlink, thread, time::Instant};
+pub(super) mod automatic;
 
 const TRIAL: Duration = Duration::from_secs(300);
 pub(super) fn pending_path() -> PathBuf {
     Path::new(ROOT).join("pending.json")
+}
+pub(super) fn busy() -> Result<bool> {
+    Ok(pending_path().try_exists()? || automatic::path().try_exists()?)
 }
 fn file(id: &str, kind: &str) -> PathBuf {
     Path::new(ROOT).join(format!("{id}.{kind}"))
@@ -32,9 +36,13 @@ fn store(state: &mut Value, phase: &str) -> Result<()> {
     save(&pending_path(), state)
 }
 fn finish(state: &mut Value, phase: &str) -> Result<()> {
+    archive(&pending_path(), state, phase)
+}
+fn archive(path: &Path, state: &mut Value, phase: &str) -> Result<()> {
     let id = s(&state["id"])?.to_owned();
-    store(state, phase)?;
-    fs::rename(pending_path(), file(&id, "json"))?;
+    state["phase"] = json!(phase);
+    save(path, state)?;
+    fs::rename(path, file(&id, "json"))?;
     fs::File::open(ROOT)?.sync_all()?;
     // Nix system generations retain the previous and selected systems. Keep
     // explicit pins until the transaction is durably complete.
@@ -67,6 +75,10 @@ fn select(path: &Path) -> Result<()> {
 }
 
 pub(super) fn pending() -> Result<()> {
+    automatic::policy()?;
+    if automatic::path().try_exists()? {
+        return automatic::pending();
+    }
     if !pending_path().try_exists()? {
         println!("No pending host operation.");
         return Ok(());
@@ -115,11 +127,10 @@ fn await_result(id: &str, ready: bool) -> Result<()> {
         }
         let v = load(id)?;
         if ready && (v["phase"] == "trial" || v["phase"] == "staged") {
-            let host = checks::host()?;
             if v["phase"] == "trial" {
-                println!("Reconnect independently within five minutes and run deploy host confirm {host} {id}. To undo immediately use deploy host expire {host} {id}.");
+                println!("Reconnect independently within five minutes and run deploy host confirm {id}. To undo immediately use deploy host expire {id}.");
             } else {
-                println!("Staged for the next boot. Arrange console access and run deploy host reboot {host} {id}. After reboot run deploy host confirm {host} {id}.");
+                println!("Staged for the next boot. Arrange console access and run deploy host reboot {id}. After reboot run deploy host confirm {id}.");
             }
             return Ok(());
         }
@@ -138,10 +149,7 @@ pub(super) fn start(
     fs::set_permissions(ROOT, fs::Permissions::from_mode(0o700))?;
     let lock = fs::File::open(ROOT)?;
     lock.try_lock()?;
-    require(
-        !pending_path().try_exists()?,
-        "A host operation is already pending",
-    )?;
+    require(!busy()?, "A host operation is already pending")?;
     checks::quiet()?;
     let id = random(16)?;
     let state = json!({"id":id,"machine":machine()?,"from":from,"target":target,"revision":revision,
@@ -168,6 +176,9 @@ pub(super) fn start(
     await_result(&id, true)
 }
 pub(super) fn signal(action: &str, id: &str) -> Result<()> {
+    if automatic::path().try_exists()? {
+        return automatic::recover(action, id);
+    }
     let state = load(id)?;
     if state["phase"] == "trial" && active(id)? {
         require(
@@ -259,6 +270,16 @@ fn trial(state: &mut Value) -> Result<()> {
     }
     Err("Host trial expired".into())
 }
+fn remember(state: &Value) -> Result<()> {
+    let history = Path::new(ROOT).join("revisions.json");
+    let mut revisions = if history.try_exists()? {
+        value(&history)?
+    } else {
+        json!({})
+    };
+    revisions[s(&state["target"])?] = state["revision"].clone();
+    save(&history, &revisions)
+}
 fn apply(state: &mut Value) -> Result<()> {
     let id = s(&state["id"])?.to_owned();
     require(
@@ -274,14 +295,7 @@ fn apply(state: &mut Value) -> Result<()> {
         state["boot"] == checks::compatible(&from, &target)?,
         "Boot classification changed",
     )?;
-    let history = Path::new(ROOT).join("revisions.json");
-    let mut revisions = if history.try_exists()? {
-        value(&history)?
-    } else {
-        json!({})
-    };
-    revisions[s(&state["target"])?] = state["revision"].clone();
-    save(&history, &revisions)?;
+    remember(state)?;
     if state["boot"] == true {
         store(state, "staging")?;
         select(&target)?;
@@ -311,6 +325,11 @@ fn apply(state: &mut Value) -> Result<()> {
 }
 
 pub(super) fn worker(args: &[&str]) -> Result<()> {
+    match args {
+        ["auto-plan", since] => return automatic::plan(since),
+        ["auto-boot"] => return automatic::boot(),
+        _ => {}
+    }
     let [action, id] = args else {
         return Err("Invalid internal host worker".into());
     };
@@ -332,6 +351,11 @@ pub(super) fn worker(args: &[&str]) -> Result<()> {
         return setup_locked(id);
     }
     hexid(id, 32)?;
+    match *action {
+        "automatic" => return automatic::apply(id),
+        "auto-resume" => return automatic::resume(id),
+        _ => {}
+    }
     let mut state = load(id)?;
     match *action {
         "apply" => apply(&mut state),

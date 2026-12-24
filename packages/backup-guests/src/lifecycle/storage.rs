@@ -183,13 +183,65 @@ fn capacity(project: &str, required: BTreeMap<String, u64>) -> Result<BTreeMap<S
 fn check_capacity(capacity: BTreeMap<String, Capacity>) -> Result<()> {
     for (pool, capacity) in capacity {
         require(capacity.available_bytes >= capacity.required_free_bytes,
-            &format!("insufficient free space on {pool}: {} available, {} required; plan budgets cross-pool logical data and 64 MiB free headroom per pool", capacity.available_bytes, capacity.required_free_bytes))?;
+            &format!("insufficient free space on {pool}: {} available, {} required including safety headroom", capacity.available_bytes, capacity.required_free_bytes))?;
     }
     Ok(())
 }
 
 // These are filesystem volumes: quotas are limits, not allocated copies.
 const MIN_HEADROOM: u64 = 64 * 1024 * 1024;
+
+fn trial_free(total: u64, delta: u64) -> Result<u64> {
+    require(total > 0, "unknown pool size")?;
+    total
+        .div_ceil(5)
+        .checked_add(delta)
+        .ok_or_else(|| "trial space overflow".into())
+}
+
+// An admission threshold, not a reservation. Allow 5% of live logical
+// data to diverge per step, with a 64 MiB minimum per volume.
+#[derive(Default)]
+pub(super) struct TrialSpace(BTreeMap<String, u64>);
+impl TrialSpace {
+    pub(super) fn add(
+        &mut self,
+        name: &str,
+        volumes: &BTreeMap<String, Volume>,
+        steps: usize,
+    ) -> Result<()> {
+        for (role, vol) in volumes {
+            let ds = dataset("prod", &vol.pool, &format!("{name}-{role}"))?;
+            let live = crate::local::zfs("logicalreferenced", &ds)?.parse::<u64>()?;
+            let delta = live
+                .div_ceil(20)
+                .max(MIN_HEADROOM)
+                .checked_mul(steps.try_into()?)
+                .ok_or("trial space overflow")?;
+            let available = crate::local::zfs("available", &ds)?.parse::<u64>()?;
+            require(
+                available >= delta,
+                &format!(
+                    "{name}-{role} has {available} bytes available, \
+                     upgrade needs at least {delta} bytes of snapshot headroom"
+                ),
+            )?;
+            let pool = self.0.entry(vol.pool.clone()).or_default();
+            *pool = pool.checked_add(delta).ok_or("trial space overflow")?;
+        }
+        Ok(())
+    }
+    fn estimate(self) -> Result<BTreeMap<String, Capacity>> {
+        let mut pools = capacity("prod", self.0)?;
+        for space in pools.values_mut() {
+            space.required_free_bytes = trial_free(space.total_bytes, space.required_free_bytes)?;
+        }
+        Ok(pools)
+    }
+    pub(super) fn check(self) -> Result<()> {
+        check_capacity(self.estimate()?)
+    }
+}
 
 pub fn dataset(project: &str, pool: &str, name: &str) -> Result<String> {
     let info = query(project, &format!("storage-pools/{pool}"))?;
@@ -235,6 +287,14 @@ pub fn check_create(project: &str, spec: &Spec) -> Result<()> {
     check_capacity(capacity(project, required)?)
 }
 
+pub(super) fn require_clone(project: &str, pool: &str) -> Result<()> {
+    let pool = query(project, &format!("storage-pools/{pool}"))?;
+    require(
+        pool["config"]["zfs.clone_copy"].as_str().unwrap_or("true") == "true",
+        "same-pool recovery requires native ZFS clone copies",
+    )
+}
+
 impl StoragePlan {
     fn required_space(&self) -> Result<BTreeMap<String, u64>> {
         let mut required = BTreeMap::<String, u64>::new();
@@ -260,11 +320,7 @@ impl StoragePlan {
                 .parse::<u64>()?
             } else {
                 if self.operation == "rollback" {
-                    let pool = query(&self.project, &format!("storage-pools/{}", to.pool))?;
-                    require(
-                        pool["config"]["zfs.clone_copy"].as_str().unwrap_or("true") == "true",
-                        "same-pool rollback requires native ZFS clone copies",
-                    )?;
+                    require_clone(&self.project, &to.pool)?;
                 }
                 0 // In-place quota changes and ZFS clones allocate no full copy.
             };
@@ -296,6 +352,11 @@ impl StoragePlan {
     }
 
     fn capacity(&self) -> Result<BTreeMap<String, Capacity>> {
+        if self.project == "prod" && self.operation == "upgrade" && !self.changed() {
+            let mut space = TrialSpace::default();
+            space.add(&self.instance, &self.from, 1)?;
+            return space.estimate();
+        }
         capacity(&self.project, self.required_space()?)
     }
 
@@ -579,7 +640,11 @@ fn verify_replica(project: &str, from: &str, to: &str, name: &str, point: &str) 
         guid(&source_snapshot)? == guid(&destination_snapshot)?,
         "copied recovery snapshot has a different ZFS identity",
     )?;
-    // zfs diff needs a mounted filesystem. The destination is unattached and
+    check_head(&destination, &destination_snapshot)
+}
+
+pub(super) fn check_head(destination: &str, destination_snapshot: &str) -> Result<()> {
+    // zfs diff needs a mounted filesystem. The filesystem is idle and
     // the guest is stopped; mount it read-only solely for this native check.
     let temporary = Temp::new()?;
     let mountpoint = temporary.0.join("replica");
@@ -587,7 +652,7 @@ fn verify_replica(project: &str, from: &str, to: &str, name: &str, point: &str) 
     execute(
         cmd("mount")
             .args(["-t", "zfs", "-o", "ro,nosuid,nodev,noexec"])
-            .arg(&destination)
+            .arg(destination)
             .arg(&mountpoint),
     )?;
     struct Mount(Option<PathBuf>);
@@ -599,14 +664,13 @@ fn verify_replica(project: &str, from: &str, to: &str, name: &str, point: &str) 
         }
     }
     let mut mount = Mount(Some(mountpoint.clone()));
-    let verification = output(cmd("zfs").args([
-        "diff",
-        "-H",
-        &destination_snapshot,
-        &destination,
-    ]))
-    .and_then(|diff| require(diff.is_empty(),
-        "moved volume contents/metadata differ from the quiesced source; original remains attached and service stopped"));
+    let verification = output(cmd("zfs").args(["diff", "-H", destination_snapshot, destination]))
+        .and_then(|diff| {
+            require(
+                diff.is_empty(),
+                "volume differs from its quiesced snapshot; service remains stopped",
+            )
+        });
     // Cutover must wait for successful cleanup on both verification paths.
     execute(cmd("umount").arg(&mountpoint))?;
     mount.0 = None;
@@ -828,6 +892,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn trial_reserves_a_fifth_of_each_pool_plus_the_whole_batch() {
+        assert_eq!(trial_free(1001, 17).unwrap(), 218);
+        assert!(trial_free(0, 17).is_err());
+        assert!(trial_free(100, u64::MAX).is_err());
+    }
     #[test]
     fn capacity_refuses_insufficient_available_space() {
         let capacity = |available, required| {

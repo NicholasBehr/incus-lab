@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ -e /etc/incus-backup-synthetic-host-lab ]]
 case "$(hostname -s):$(cat /etc/fleet-generation)" in
-  backup-guests-lab:east|fleet-west:west) ;;
+  backup-guests-lab:east) ;;
   *) exit 1 ;;
 esac
 systemctl start incus-preseed fleet-fixture

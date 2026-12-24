@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Run only on a disposable Incus host. No NIC, external volumes or real keys.
+set -euo pipefail
+umask 077
+[[ $# == 2 && -f /etc/incus-backup-synthetic-host-lab ]]
+kind=$1
+release=$(realpath "$2")
+roles=(persist)
+nesting=false
+probe=application
+case "$kind" in
+  immich|nextcloud|paperless) roles+=(persist-data) ;;
+  t3code) nesting=true ;;
+  kafka) probe=broker ;;
+  home-assistant) ;;
+  *) echo "Unsupported release guest" >&2; exit 1 ;;
+esac
+cd "$release"
+fingerprint=$(cat metadata.tar.xz rootfs.tar.xz | sha256sum | cut -d' ' -f1)
+work=$(mktemp -d)
+name="offline-$kind-${RANDOM}"
+localTest() { incus --force-local --project test "$@"; }
+guest() { localTest exec "$name" -- "/run/current-system/sw/bin/$1" "${@:2}"; }
+created=false
+imported=false
+volumes=()
+# shellcheck disable=SC2329
+cleanup() {
+  local result=$?
+  trap - EXIT
+  if "$created"; then
+    if (( result != 0 )); then
+      guest systemctl --no-pager --failed || true
+      guest guest-health --json || true
+    fi
+    localTest delete "$name" --force || result=1
+  fi
+  for volume in "${volumes[@]}"; do
+    localTest storage volume delete fast "$volume" || result=1
+  done
+  if "$imported"; then localTest image delete "$fingerprint" || result=1; fi
+  rm -rf "$work"
+  exit "$result"
+}
+trap cleanup EXIT
+if ! localTest image info "$fingerprint" >/dev/null 2>&1; then
+  localTest image import metadata.tar.xz rootfs.tar.xz
+  imported=true
+fi
+localTest init "$fingerprint" "$name" --no-profiles --storage fast -d root,size=14GiB -c limits.cpu=2 -c limits.memory=4GiB \
+  -c user.service.project=test -c "user.service.kind=$kind" -c security.guestapi=true \
+  -c security.privileged=false -c "security.nesting=$nesting"
+created=true
+for role in "${roles[@]}"; do
+  volume="$name-$role"
+  localTest storage volume create fast "$volume" --type filesystem zfs.block_mode=false size=2GiB
+  volumes+=("$volume")
+  localTest config device add "$name" "$role" disk pool=fast source="$volume" path="/$role"
+done
+localTest list "$name" --format json | jq -e --arg image "$fingerprint" '
+  length == 1 and (.[0] |
+    .config["volatile.base_image"] == $image and
+    (.expanded_devices | all(.type == "disk")))' >/dev/null
+localTest start "$name"
+for _ in {1..60}; do
+  if guest guest-state identity >/dev/null 2>&1; then break; fi
+  sleep 2
+done
+guest guest-state prepare --initialize
+if [[ $kind == kafka ]]; then
+  # Use the normal production TLS checks and topic reconciler. Never accept
+  # the initial setup exemption in kafka-deployment-health.
+  cd "$work"
+  echo kafka.invalid >hostname
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=fixture-ca \
+    -keyout ca.key -out ca.pem 2>/dev/null
+  openssl req -new -newkey rsa:2048 -nodes -subj /CN=kafka.invalid \
+    -keyout server.key -out server.csr 2>/dev/null
+  echo subjectAltName=DNS:kafka.invalid >extensions
+  openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
+    -days 1 -extfile extensions -out server.pem
+  guest install -d -m0700 /persist/kafka/tls
+  localTest file push ca.pem server.pem server.key hostname "$name/persist/kafka/tls/"
+fi
+localTest restart "$name" --timeout 120
+deadline=$((SECONDS + 300))
+while (( SECONDS < deadline )); do
+  if guest guest-health --json 2>/dev/null | jq -e --arg probe "$probe" '
+      (.status=="healthy" or .status=="degraded") and .checks.persistence=="healthy" and .checks[$probe]=="healthy"' >/dev/null; then
+    # The embedded commands run in the guest.
+    # shellcheck disable=SC2016
+    guest bash -ec '
+      test ! -e /sys/class/net/eth0
+      for unit in tailscaled service-tailscale-activate service-tailscale-serve; do
+        test "$(/run/current-system/sw/bin/systemctl show "$unit.service" -p ActiveState --value)" = inactive
+      done
+    '
+    guest guest-health --json
+    localTest stop "$name" --timeout 120
+    echo "Verified $kind $fingerprint offline"
+    exit 0
+  fi
+  sleep 2
+done
+echo "Guest health did not pass for $kind $fingerprint" >&2
+exit 1
