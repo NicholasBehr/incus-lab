@@ -542,6 +542,20 @@ fn status_attempt(
             "{}",
             json!({"schema":1,"services":rows,"healthy":healthy,"orphaned_captures":orphaned,"scheduling":cfg.scheduling,"checked_at":now,"grace_seconds":cfg.grace_seconds})
         );
+    } else if healthy
+        && matches!(mode, "doctor" | "health")
+        && std::env::var("INCUS_HOST_PREFLIGHT").as_deref() == Ok("1")
+    {
+        let count = rows.iter().filter(|r| r["phase"] != "retired").count();
+        let evidence = if remote {
+            "remote catalogs and images matched"
+        } else {
+            "local evidence only"
+        };
+        println!("Backup preflight   {count} protected   {evidence}   Details: backup {mode}");
+        if !cfg.scheduling {
+            println!("Scheduled capture timers are disabled.")
+        }
     } else {
         let saved = operation_progress::saved();
         let jobs = JobIndex::new(&saved);

@@ -168,12 +168,11 @@ pub(super) fn quiet() -> Result<()> {
 pub(super) fn system_health() -> Result<()> {
     let system = current()?;
     let platform = platform(&system)?;
-    println!(
-        "Host {}   system {}   revision {}",
-        host()?,
-        system.display(),
-        revision_for(&system)
-    );
+    println!("Host {}   system {}", host()?, system.display());
+    let rev = revision_for(&system);
+    if rev != "unknown" {
+        println!("Revision {rev}");
+    }
     transaction::automatic::policy()?;
     disks(&platform)?;
     read("systemctl", &["is-active", "incus.service"])?;
@@ -210,7 +209,8 @@ pub(super) fn doctor(locked: Option<&str>) -> Result<()> {
     let live = guests()?;
     if live != json!({}) {
         let mut cmd = Command::new(RUNNER);
-        cmd.arg(if locked.is_none() { "doctor" } else { "health" });
+        cmd.env("INCUS_HOST_PREFLIGHT", "1")
+            .arg(if locked.is_none() { "doctor" } else { "health" });
         if let Some(id) = locked {
             cmd.env("INCUS_HOST_HEALTH_OWNER", id);
         }

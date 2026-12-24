@@ -73,6 +73,40 @@ pub fn guest(gh: &mut Command, repo: &str, sha: &str, run_id: u64, sums: &[u8]) 
     verify(gh, repo, "build-guest", sha, run_id, sums)
 }
 
+fn main_push(run: &Value) -> bool {
+    run["event"] == "push"
+        && run["head_branch"] == "main"
+        && run["path"] == ".github/workflows/ci.yml"
+        && run["repository"]["full_name"] == REPOSITORY
+        && run["head_repository"]["full_name"] == REPOSITORY
+}
+
+// Advisory only. An older run keeps its original workflow run number
+// when retried. Never select a release from this query.
+fn newer_notice(latest: &Value, selected: &Value) -> Option<String> {
+    let run = &latest["workflow_runs"][0];
+    let sha = revision(run["head_sha"].as_str()?).ok()?;
+    let id = run["id"].as_u64()?;
+    if !main_push(run)
+        || id == 0
+        || selected["head_sha"] == sha
+        || run["run_number"].as_u64()? <= selected["run_number"].as_u64()?
+    {
+        return None;
+    }
+    let status = match run["status"].as_str()? {
+        "queued" | "requested" | "waiting" | "pending" => "is pending",
+        "in_progress" => "is still running",
+        "completed" if run["conclusion"] == "success" => "just completed. Run the plan again",
+        "completed" => "did not succeed",
+        _ => return None,
+    };
+    Some(format!(
+        "Newer main revision {}   CI {status}\nhttps://github.com/{REPOSITORY}/actions/runs/{id}",
+        &sha[..12]
+    ))
+}
+
 fn main_run(runs: &Value, requested: Option<&str>) -> Result<(String, u64)> {
     let [run] = list(&runs["workflow_runs"])? else {
         return Err("No successful main CI push found for this revision".into());
@@ -83,11 +117,7 @@ fn main_run(runs: &Value, requested: Option<&str>) -> Result<(String, u64)> {
         id > 0
             && run["status"] == "completed"
             && run["conclusion"] == "success"
-            && run["event"] == "push"
-            && run["head_branch"] == "main"
-            && run["path"] == ".github/workflows/ci.yml"
-            && run["repository"]["full_name"] == REPOSITORY
-            && run["head_repository"]["full_name"] == REPOSITORY
+            && main_push(run)
             && requested.is_none_or(|x| sha == x),
         "Expected a completed, successful main CI push from the pinned repository",
     )?;
@@ -110,7 +140,33 @@ fn platform(
     .map_err(|e| {
         format!("Cannot read GitHub Actions. Check gh authentication and Actions read access ({e})")
     })?;
-    let (sha, id) = main_run(&decode(body)?, requested)?;
+    let runs = decode(body)?;
+    let (sha, id) = main_run(&runs, requested)?;
+    if requested.is_none() {
+        let latest = format!(
+            "repos/{REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1"
+        );
+        let read_latest = || -> Result<Value> {
+            let (code, data, _) = capture(
+                gh().args(["api", "--hostname", "github.com", &latest]),
+                &[],
+                LIMIT,
+                10,
+            )?;
+            require(code == 0, "CI status unavailable")?;
+            decode(data)
+        };
+        match read_latest() {
+            Ok(data) => {
+                if let Some(message) = newer_notice(&data, &runs["workflow_runs"][0]) {
+                    println!("{message}");
+                }
+            }
+            Err(_) => eprintln!(
+                "Could not check for newer main builds. Checking the last successful release."
+            ),
+        }
+    }
     let (code, data, _) = capture(
         gh().args([
             "release",
@@ -181,7 +237,11 @@ mod tests {
                 .env("DENY",deny.to_string()).args(["-c",r#"
                 set -eu
                 case "$1" in
-                  api) echo "$RUNS" ;;
+                  api)
+                    case "$4" in
+                      *status=success*) echo "$RUNS" ;;
+                      *) exit 1 ;;
+                    esac ;;
                   release)
                     test "$3" = "host-$SHA" && test "$7" = host.json || exit 1
                     echo "$BODY" ;;
@@ -196,9 +256,46 @@ mod tests {
         };
         assert_eq!(
             platform(|| fake(false), Some(&sha), "incus-lab").unwrap(),
+            (sha.clone(), path.clone())
+        );
+        // Failure of the optional status lookup cannot prevent verification.
+        assert_eq!(
+            platform(|| fake(false), None, "incus-lab").unwrap(),
             (sha.clone(), path)
         );
         assert!(platform(|| fake(true), None, "incus-lab").is_err());
+    }
+
+    #[test]
+    fn newer_ci_is_informational_only() {
+        let repo = json!({"full_name":REPOSITORY});
+        let older = json!({"run_number":10,"head_sha":"a".repeat(64)});
+        let mut latest = json!({"workflow_runs":[{"id":42,"run_number":11,"repository":repo,"head_repository":repo,"head_sha":"b".repeat(64),"status":"in_progress","event":"push","head_branch":"main","path":".github/workflows/ci.yml"}]});
+        for (state, expected) in [
+            ("in_progress", "still running"),
+            ("queued", "pending"),
+            ("completed", "did not succeed"),
+        ] {
+            latest["workflow_runs"][0]["status"] = json!(state);
+            let message = newer_notice(&latest, &older).unwrap();
+            assert!(
+                message.contains(expected)
+                    && message.contains("bbbbbbbbbbbb")
+                    && message.ends_with("/runs/42")
+            );
+            assert!(main_run(&latest, None).is_err());
+        }
+        for (k, v) in [
+            ("run_number", json!(9)),
+            ("head_sha", older["head_sha"].clone()),
+            ("head_sha", json!("bad")),
+            ("event", json!("pull_request")),
+            ("repository", Value::Null),
+        ] {
+            let mut bad = latest.clone();
+            bad["workflow_runs"][0][k] = v;
+            assert!(newer_notice(&bad, &older).is_none());
+        }
     }
 
     #[test]
