@@ -1,6 +1,7 @@
 mod download;
 mod releases;
 mod remove;
+mod sync;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -153,30 +154,22 @@ fn release_contract(config: &Config, kind: &str, revision: &str, version: &str) 
     )
 }
 
-fn prepare_import(
-    config: &Config,
-    run: &str,
-    guest: Option<&str>,
-    temp: &Temp,
-) -> Result<PreparedImport> {
-    require(
-        !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()),
-        "invalid GitHub Actions run ID",
-    )?;
-    progress(&format!("checking GitHub Actions run {run}"));
-    let info = download::metadata(config, &format!("actions/runs/{run}"))?;
-    let revision = run_revision(&info)?;
-    let run_id = run.parse::<u64>()?;
+struct Run {
+    revision: String,
+    items: Vec<Value>,
+}
+
+fn load_run(config: &Config, run_id: u64, info: &Value) -> Result<Run> {
+    let revision = run_revision(info)?;
     require(
         info["id"] == run_id
             && info["repository"]["full_name"] == config.repository
             && info["head_repository"]["full_name"] == config.repository,
         "GitHub run identity mismatch",
     )?;
-    progress("locating the run's unexpired service artifact");
     let artifacts = download::metadata(
         config,
-        &format!("actions/runs/{run}/artifacts?per_page=100"),
+        &format!("actions/runs/{run_id}/artifacts?per_page=100"),
     )?;
     let items = artifacts["artifacts"]
         .as_array()
@@ -185,66 +178,106 @@ fn prepare_import(
         artifacts["total_count"].as_u64() == Some(items.len() as u64),
         "artifact pagination is unsupported",
     )?;
-    let matches: Vec<_> = items
-        .iter()
-        .filter(|a| {
-            a["expired"] == false
-                && a["name"].as_str().is_some_and(|artifact_name| {
-                    releases::release(artifact_name, revision)
-                        .is_ok_and(|(kind, _)| guest.is_none_or(|g| g == kind))
-                })
+    Ok(Run {
+        revision: revision.into(),
+        items: items.clone(),
+    })
+}
+
+struct Release {
+    run_id: u64,
+    revision: String,
+    kind: String,
+    version: String,
+    id: u64,
+    digest: String,
+    size: Option<u64>,
+}
+impl Run {
+    fn select(&self, run_id: u64, guest: Option<&str>) -> Result<Release> {
+        let mut matches = self.items.iter().filter_map(|a| {
+            let (kind, version) = releases::release(a["name"].as_str()?, &self.revision).ok()?;
+            (a["expired"] == false && guest.is_none_or(|g| g == kind)).then_some((a, kind, version))
+        });
+        let missing = "expected one unexpired release; specify a service for multi-guest runs";
+        let (artifact, kind, version) = matches.next().ok_or(missing)?;
+        require(matches.next().is_none(), missing)?;
+        let digest = artifact["digest"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("sha256:"))
+            .filter(|d| hex(d, &[64]))
+            .ok_or("invalid GitHub artifact digest")?;
+        Ok(Release {
+            run_id,
+            revision: self.revision.clone(),
+            kind: kind.into(),
+            version: version.into(),
+            id: artifact["id"].as_u64().ok_or("invalid artifact ID")?,
+            digest: digest.into(),
+            size: artifact["size_in_bytes"].as_u64(),
         })
-        .collect();
-    require(
-        matches.len() == 1,
-        "expected one unexpired release; specify a service for multi-guest runs",
-    )?;
-    let artifact = matches[0];
-    let (kind, version) =
-        releases::release(artifact["name"].as_str().ok_or("missing name")?, revision)?;
-    let kind = kind.to_owned();
-    progress(&format!(
-        "run succeeded for {kind} at {revision}; validating its service definition"
-    ));
-    progress("fetching the exact source commit for provenance checks");
-    execute(as_user(config, "git")?.args([
-        "-C",
-        config.checkout.to_str().ok_or("non-UTF-8 checkout")?,
-        "fetch",
-        "--no-tags",
-        "--no-write-fetch-head",
-        "origin",
-        revision,
-    ]))?;
-    release_contract(config, &kind, revision, version)?;
-    let id = artifact["id"].as_u64().ok_or("invalid artifact ID")?;
-    let digest = artifact["digest"]
-        .as_str()
-        .and_then(|s| s.strip_prefix("sha256:"))
-        .ok_or("GitHub artifact digest is missing")?;
-    let zip = download::artifact(
-        config,
-        id,
-        digest,
-        artifact["size_in_bytes"].as_u64(),
-        &temp.0,
-    )?;
-    let verification = Instant::now();
+    }
+}
+
+fn fetch_revision(config: &Config, revision: &str) -> Result<()> {
+    progress(&format!("fetching source revision {revision}"));
+    execute(
+        as_user(config, "git")?
+            .arg("-C")
+            .arg(&config.checkout)
+            .args([
+                "fetch",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "origin",
+                revision,
+            ]),
+    )
+}
+
+fn verify(
+    config: &Config,
+    release: &Release,
+    temp: &Temp,
+    zip: &Path,
+    mut remaining: u64,
+) -> Result<PreparedImport> {
+    let revision = release.revision.as_str();
+    let version = release.version.as_str();
+    let kind = release.kind.clone();
+
     let files = archive_files(&String::from_utf8(output(
-        cmd("unzip").arg("-Z1").arg(&zip.path),
+        cmd("unzip").arg("-Z1").arg(zip),
     )?)?)?;
-    progress("checking release file checksums and source provenance");
+
     for file in &files {
         // Extract individually to pre-opened files: never trust ZIP paths/symlinks/modes.
-        execute(
-            cmd("unzip")
-                .arg("-p")
-                .arg(&zip.path)
-                .arg(file)
-                .stdout(File::create(temp.0.join(file))?),
-        )?;
+        sync::check()?;
+        let mut child = cmd("unzip")
+            .arg("-p")
+            .arg(zip)
+            .arg(file)
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let extraction = (|| -> Result<()> {
+            use std::io::Read;
+            let mut input = child
+                .stdout
+                .take()
+                .ok_or("missing unzip output")?
+                .take(remaining + 1);
+            let mut output = File::create(temp.0.join(file))?;
+            let written = std::io::copy(&mut input, &mut output)?;
+            remaining = remaining
+                .checked_sub(written)
+                .ok_or("artifact exceeded extraction budget")?;
+            Ok(())
+        })();
+        let status = child.wait()?;
+        extraction?;
+        require(status.success(), "artifact extraction failed")?;
     }
-    progress("verifying GitHub attestation for guest checksums");
+
     let sums = temp.0.join("SHA256SUMS");
     require(
         sums.metadata()?.len() <= 4096,
@@ -255,7 +288,7 @@ fn prepare_import(
         &mut as_user(config, "gh")?,
         &config.repository,
         revision,
-        run_id,
+        release.run_id,
         sums.as_bytes(),
     )
     .map_err(|e| e.to_string())?;
@@ -269,14 +302,14 @@ fn prepare_import(
         fs::read_to_string(temp.0.join("source-revision.txt"))?.trim() == revision,
         "artifact revision differs from workflow revision",
     )?;
-    let release = fields(&fs::read_to_string(temp.0.join("release.txt"))?)?;
-    let metadata = release.get("metadata").ok_or("missing metadata name")?;
+    let declaration = fields(&fs::read_to_string(temp.0.join("release.txt"))?)?;
+    let metadata = declaration.get("metadata").ok_or("missing metadata name")?;
     require(
-        release.len() == 5
-            && release.get("version").map(String::as_str) == Some(version)
-            && release.get("guest").map(String::as_str) == Some(kind.as_str())
-            && release.get("project").map(String::as_str) == Some("runtime")
-            && release.get("payload").map(String::as_str) == Some("rootfs.tar.xz")
+        declaration.len() == 5
+            && declaration.get("version").map(String::as_str) == Some(version)
+            && declaration.get("guest").map(String::as_str) == Some(kind.as_str())
+            && declaration.get("project").map(String::as_str) == Some("runtime")
+            && declaration.get("payload").map(String::as_str) == Some("rootfs.tar.xz")
             && ["metadata.tar.gz", "metadata.tar.xz"].contains(&metadata.as_str())
             && files.contains(metadata),
         "unsupported release declaration",
@@ -291,11 +324,6 @@ fn prepare_import(
         String::from_utf8(embedded)?.trim() == revision,
         "image metadata lacks the matching source pin",
     )?;
-    drop(zip);
-    progress(&format!(
-        "verified artifact in {:.1}s",
-        verification.elapsed().as_secs_f64()
-    ));
     Ok(PreparedImport {
         directory: temp.0.clone(),
         kind,
@@ -303,7 +331,7 @@ fn prepare_import(
         metadata: metadata.clone(),
         version: version.into(),
         fingerprint: releases::fingerprint(&temp.0, metadata)?,
-        artifact_id: id,
+        artifact_id: release.id,
     })
 }
 
@@ -579,7 +607,7 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
         });
     }
     if args == ["sync", "prod"] {
-        return releases::sync(&config()?);
+        return sync::run(&config()?);
     }
     let locked = args.first().is_some_and(|s| s == "--locked");
     if locked {

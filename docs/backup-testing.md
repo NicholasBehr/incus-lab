@@ -1156,6 +1156,12 @@ a clean local chain using an independently held digest. Before configuring
 the synthetic host, run `python3 tests/deploy-guest-live.py --catalog-only
 PACKAGE guests/t3code/deployment.nix` with the deploy-guest store path in a
 fresh nested lab for the separate alias publication and retry test.
+The fixture also stages four distinct synthetic releases from one commit.
+It checks peak download and attestation concurrency, cancellation during
+stalled transfers, access to the lifecycle lock, cache exclusion, plain
+journal output, terminal redraws and idempotent publication. The GitHub
+responses are synthetic. Incus imports and alias updates use the nested
+daemon and real ZFS pools.
 
 The test substitutes loopback OpenSSH for Tailscale and a temporary vault for
 1Password. It exercises sudo, the unprivileged relay, a real SSH agent, SFTP

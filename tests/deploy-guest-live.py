@@ -28,6 +28,110 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def concurrent_catalog(work, executable, data, files, revision, kinds, incus, locked):
+    """Run on the synthetic host only. Use real Incus, ZFS and unprivileged transfers."""
+    import time
+    import pty
+
+    items = []
+    for i, kind in enumerate(kinds, 10):
+        payload = {name: path.read_bytes() for name, path in files.items() if name != "SHA256SUMS"}
+        payload["release.txt"] = re.sub(rb"(?m)^guest=.*$", f"guest={kind}".encode(), payload["release.txt"])
+        # Each service must have a distinct Incus fingerprint.
+        with tarfile.open(work / f"root-{i}", "w:xz") as tar:
+            entry = tarfile.TarInfo("./fixture")
+            entry.size = len(kind)
+            tar.addfile(entry, io.BytesIO(kind.encode()))
+        payload["rootfs.tar.xz"] = (work / f"root-{i}").read_bytes()
+        manifest = "".join(f"{hashlib.sha256(body).hexdigest()}  {name}\n" for name, body in payload.items())
+        payload["SHA256SUMS"] = manifest.encode()
+        (work / f"sums-{i}").write_text(manifest)
+        path = work / f"{i}.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            for name, body in payload.items():
+                archive.writestr(name, body)
+        items.append(dict(id=i, name=f"{kind}-1.0.0-{revision[:8]}-attested", expired=False,
+                          digest="sha256:" + digest(path), size_in_bytes=path.stat().st_size,
+                          workflow_run=data["artifacts"]["artifacts"][0]["workflow_run"]))
+    data["artifacts"] = dict(total_count=len(items), artifacts=items)
+    (work / "responses.json").write_text(json.dumps(data))
+    (work / "interrupt").unlink()
+    log = work / "home" / "activity"
+    hold = work / "stall"
+    hold.touch()
+    command = [executable, "sync", "prod"]
+    before = sorted(Path("/var/tmp").glob("deploy-guest-*"))
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        try:
+            for _ in range(300):
+                if log.exists() and log.read_text().count("download start") == 4:
+                    break
+                assert proc.poll() is None, proc.stdout.read()
+                time.sleep(.1)
+            else:
+                raise AssertionError("four downloads did not overlap")
+            # The lifecycle lock must still be available during preparation.
+            locked("true")
+            assert "owns the artifact cache" in run(*command, good=False)
+        finally:
+            proc.terminate()
+            output = proc.communicate(timeout=10)[0]
+    assert proc.returncode and b"cancelled" in output, output
+    assert before == sorted(Path("/var/tmp").glob("deploy-guest-*"))
+    hold.unlink()
+    log.unlink()
+    (work / "deny-attestation").touch()
+    failed = run(*command, good=False)
+    assert "Images published 0/4" in failed and failed.count("attestation verification failed") == 1, failed
+    assert not any(i["properties"].get("user.service.kind") in kinds
+                   for i in json.loads(incus("image", "list", "--format=json")))
+    # A rejected peer blocks publication, but the other three downloads
+    # should have passed verification. Start the measured run with a cold cache.
+    cache = Path("/var/cache/incus-backup/deploy-artifacts")
+    for item in items[1:]:
+        (cache / (item["digest"][7:] + ".zip")).unlink()
+    (work / "deny-attestation").unlink()
+    log.unlink()
+    master, slave = pty.openpty()
+    try:
+        with subprocess.Popen(command, stdout=slave, stderr=slave) as proc:
+            os.close(slave)
+            output = bytearray()
+            while True:
+                try:
+                    block = os.read(master, 8192)
+                except OSError as e:
+                    if e.errno != 5:
+                        raise
+                    break
+                if not block:
+                    break
+                output.extend(block)
+            assert proc.wait() == 0, output
+    finally:
+        os.close(master)
+    assert b"RECEIVED MB" in output and b"Images published 4/4" in output, output
+    assert output.count(b"fetching source revision") == 1, output
+    events = log.read_text().splitlines()
+    assert events.count("run") == events.count("artifacts") == 1, events
+    for stage, expected in (("download", 4), ("verify", 2)):
+        active = peak = 0
+        for event in events:
+            active += (event == stage + " start") - (event == stage + " end")
+            peak = max(peak, active)
+        assert active == 0 and peak == expected, events
+        print(f"PASS {stage} peak {peak}")
+    assert not run(*command).strip()
+    for item, kind in zip(items, kinds):
+        endpoint = f"/1.0/images/aliases/{kind}-latest?project=prod"
+        image = json.loads(incus("query", endpoint))["target"]
+        assert incus("image", "get-property", image, "user.service.attested").strip() == revision
+        locked("incus", "--force-local", "--project", "prod", "image", "delete", image)
+        (Path("/var/cache/incus-backup/deploy-artifacts") / (item["digest"][7:] + ".zip")).unlink()
+    assert before == sorted(Path("/var/tmp").glob("deploy-guest-*"))
+    print("PASS cancellation, concurrent cache exclusion, shared metadata, dashboard and batch retry")
+
+
 def main():
     assert Path("/etc/incus-backup-synthetic-host-lab").is_file(), "disposable host only"
     catalog_only = sys.argv[1] == "--catalog-only"
@@ -94,6 +198,10 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
         guest_spec = re.sub(rf'\b{field}\s*=\s*"[^"]+";', f'{field} = "{size}";', guest_spec)
     (guest_dir / "deployment.nix").write_text(guest_spec)
     (guest_dir / "VERSION").write_text("1.0.0\n")
+    kinds = ["sync-a", "sync-b", "sync-c", "sync-d"]
+    if catalog_only:
+        for extra in kinds:
+            shutil.copytree(guest_dir, repo / "guests" / extra)
     run("git", "init", repo)
     run("git", "-C", repo, "add", ".")
     run("git", "-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=Synthetic fixture",
@@ -143,11 +251,25 @@ from pathlib import Path
 root = Path({str(work)!r})
 data = json.loads((root / "responses.json").read_text())
 endpoint = sys.argv[-1]
+import time
+parallel = len(data["artifacts"]["artifacts"]) == 4
+def log(event):
+    if parallel:
+        with (root / "home" / "activity").open("a") as stream:
+            print(event, file=stream)
 if sys.argv[1:3] == ["attestation", "verify"]:
-    assert Path(sys.argv[3]).read_bytes() == (root / "SHA256SUMS").read_bytes()
+    log("verify start")
+    if parallel:
+        assert Path(sys.argv[3]).read_bytes() in [p.read_bytes() for p in root.glob("sums-*")]
+        time.sleep(.5)
+    else:
+        assert Path(sys.argv[3]).read_bytes() == (root / "SHA256SUMS").read_bytes()
+    log("verify end")
     assert sys.argv[sys.argv.index("--source-digest")+1] == data["run"]["head_sha"]
     assert sys.argv[sys.argv.index("--signer-workflow")+1] == "synthetic/fixture/.github/workflows/build-guest.yml"
-    if (root / "deny-attestation").exists():
+    if (root / "deny-attestation").exists() and (
+        not parallel or Path(sys.argv[3]).read_bytes() == (root / "sums-10").read_bytes()
+    ):
         sys.exit(1)
     print(json.dumps([dict(verificationResult=dict(signature=dict(certificate=dict(
         runInvocationURI="https://github.com/synthetic/fixture/actions/runs/1/attempts/1"))))]))
@@ -159,12 +281,20 @@ elif endpoint.endswith("/zip"):
         if count == 1:
             sys.stdout.buffer.write(b"partial zip")
             sys.exit("unexpected EOF")
-    with (root / "artifact.zip").open("rb") as f:
+    log("download start")
+    if parallel:
+        time.sleep(60 if (root / "stall").exists() else .8)
+    archive = endpoint.split("/")[-2] + ".zip" if parallel else "artifact.zip"
+    with (root / archive).open("rb") as f:
         import shutil
         shutil.copyfileobj(f, sys.stdout.buffer)
+    log("download end")
 elif "artifacts?" in endpoint:
+    if "/runs/" in endpoint:
+        log("artifacts")
     print(json.dumps(data["artifacts"]))
 else:
+    log("run")
     if endpoint.endswith("/2"): data["run"]["head_branch"] = "feature"
     print(json.dumps(data["run"]))
 ''')
@@ -283,15 +413,16 @@ os.execv({real!r}, sys.argv)
                 assert incus("image", "get-property", target, "user.service.attested").strip() == revision
                 for image in [old, target]:
                     locked("incus", "--force-local", "--project", project, "image", "delete", image)
+                concurrent_catalog(work, executable, data, files, revision, kinds, incus, locked)
                 run("userdel", account)
                 shutil.rmtree(work)
                 print("PASS: sync preflight, transfer retry and speed, cache repair and reuse, failed publication isolation, alias repair and idempotent retry")
                 return
         else:
             result = run(executable, "import", project, "1")
-        alias = result.strip().splitlines()[-1]
-        assert alias == f"{kind}-latest", result
-        assert run(executable, "import", project, "1", kind).strip().splitlines()[-1] == alias
+        alias = f"{kind}-latest"
+        assert alias in result.splitlines(), result
+        assert alias in run(executable, "import", project, "1", kind).splitlines()
         fingerprint = json.loads(run("incus", "--force-local", "query",
                                      f"/1.0/images/aliases/{alias}?project={project}"))["target"]
         assert re.fullmatch(r"[0-9a-f]{64}", fingerprint), fingerprint
