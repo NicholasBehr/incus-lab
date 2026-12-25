@@ -61,13 +61,18 @@ comparing the independent console machine ID.
   using the reviewed fingerprint and accept setup. Complete Tailscale
   approval when prompted. If interrupted, run `deploy setup kafka`.
 
-The pinned workstation initiates enrollment. Check the displayed broker
-name and approve the brief backup interruption. The host checks the guest
-UUID, image and online tagged identity under the lifecycle lock.
-It bootstraps the broker listener locally. On a publisher host without the
-broker, use `deploy setup kafka --publisher` with that host's pinned
-profile instead. This skips broker provisioning and the broker backup.
-Subsequent renewals also work without local Incus access to Kafka.
+On the workstation, `deploy setup kafka` offers the guest's declared
+credentials in order. Approve Tailscale first, then `broker`, then the brief
+backup interruption. The host verifies the guest identity under the
+lifecycle lock. The guest verifies its own online tag and DNS name before
+advertising the listener. To complete this from the Kafka guest's root
+console after Tailscale enrollment, run `enroll-service enroll broker`,
+check `enroll-service status broker` and use `deploy resume kafka` from
+the workstation to capture the configured state.
+
+On **each publishing host**, run `sudo enroll-service enroll kafka` in
+the host shell and check `sudo enroll-service status kafka`. This is
+independent of broker placement and needs no Incus access to the broker.
 Each publisher discovers the single tagged broker. The broker generates a
 256-bit password and sends it to the authorized peer over Tailscale. Kafka stores
 the SCRAM verifier in KRaft. Only the host retains the password in the
@@ -84,8 +89,8 @@ switches its credential directory atomically. The broker removes the prior
 grants and overwrites the retired password with a discarded random value.
 A failed probe leaves the
 previous host credential installed and removes the candidate. Inspect
-interrupted changes and the lifecycle marker before retrying. A daily timer
-rotates passwords at 90 days. Use `deploy setup kafka` to force rotation,
+interrupted changes before retrying. A daily timer
+rotates passwords at 90 days. Use `sudo enroll-service enroll kafka` on the publisher to force rotation,
 including after restoring an older broker or replacing the host. Rotation
 does not require a new TLS certificate. Previously authenticated sessions
 may persist until disconnected. Removal of the old ACL cuts off writes.
@@ -128,8 +133,7 @@ identity gets a separate policy. Remove the role tag when retiring a node.
 The broker checks the administrator capability on each request, rejects a
 changed baseline and updates literal Kafka ACLs for the active slots.
 It stores policy in `/persist/kafka-access/policies.json`. After a change
-repeat `deploy setup NAME kafka` for a reader or
-`deploy setup kafka --publisher` for a host. The returned topic selection
+run `sudo enroll-service enroll kafka` on each affected reader or publisher. The returned topic selection
 controls the client probes and work until the next renewal. Existing
 clients may report delivery failures until refreshed. A denied topic stays
 denied at the broker even if the client has a previous selection.

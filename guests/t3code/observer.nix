@@ -38,6 +38,23 @@ in
     isSystemUser = true;
     group = "t3code";
   };
+  services.serviceEnrollment.providers.kafka.binary = pkgs.writeShellScript "enroll-observer" ''
+    set -eu
+    case "$1" in
+      status)
+        slot=$(${enroll}/bin/observe-enroll status)
+        if [[ $slot == none ]]; then
+          echo "kafka: optional, automatic diagnostics can incur model charges"
+          exit 1
+        fi
+        echo "kafka: observer enrolled"
+        ;;
+      enroll)
+        echo "Automatic diagnostics can incur model charges" >&2
+        exec ${enroll}/bin/observe-enroll enable
+        ;;
+    esac
+  '';
   environment.systemPackages = [
     cli
     enroll

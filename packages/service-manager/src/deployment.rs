@@ -557,14 +557,6 @@ pub fn host(args: &[&str], remote: bool) -> Result<()> {
             inventory(values, &catalog()?)?[0]["phase"] != "escrow",
             "Use deploy resume on your trusted workstation for escrow.",
         )?,
-        "setup" if values.get(1) == Some(&"kafka") => {
-            require(remote, "Use the pinned workstation")?;
-            return kafka::observer_setup(values[0]);
-        }
-        "setup" if values == ["kafka", "publisher"] => {
-            require(remote, "Use the pinned workstation")?;
-            return enroll_kafka(false);
-        }
         "setup" => return setup(values[0], values.get(1).copied()),
         "bootstrap" => {
             require(remote, "Start bootstrap on the trusted workstation")?;
@@ -642,40 +634,6 @@ fn yes(question: &str) -> Result<bool> {
         "y" | "yes"
     ))
 }
-pub(crate) mod kafka;
-
-fn enroll_kafka(local: bool) -> Result<()> {
-    kafka::enroll(false, local)?;
-    if local {
-        require(
-            Command::new(DEPLOY_BIN)
-                .args(["resume", "prod", "kafka"])
-                .status()?
-                .success(),
-            "Verify Kafka health and run deploy resume kafka before starting the publisher",
-        )?;
-    }
-    for action in ["doctor", "publish"] {
-        require(
-            Command::new("events").arg(action).status()?.success(),
-            "Check the Kafka Tailscale grant and run events doctor and events publish on the host",
-        )?;
-    }
-    require(
-        Command::new("systemctl")
-            .args(["restart", "incus-events.target"])
-            .status()?
-            .success(),
-        "Could not start host publisher",
-    )?;
-    if local {
-        println!("Kafka enrolled, recovery point verified and host publishing enabled.");
-    } else {
-        println!("Host publishing enabled.");
-    }
-    Ok(())
-}
-
 fn setup(n: &str, key: Option<&str>) -> Result<()> {
     let (kind, uid, fp) = destination(n)?;
     println!("Setup   {n}   {kind}   {fp}");
@@ -683,9 +641,6 @@ fn setup(n: &str, key: Option<&str>) -> Result<()> {
         io::stdin().is_terminal(),
         "Setup requires an interactive terminal",
     )?;
-    let broker = n == "kafka" && kind == "kafka";
-    let scram = broker && key == Some("scram");
-    let key = if scram { Some("tailscale") } else { key };
     health(n)?;
     if key.is_some() {
         keys(n, key)?;
@@ -700,15 +655,6 @@ fn setup(n: &str, key: Option<&str>) -> Result<()> {
     )?;
     if !guest(n, "enroll-service").arg("status").status()?.success() {
         std::process::exit(3)
-    }
-    if scram {
-        return enroll_kafka(true);
-    }
-    if broker {
-        return Err(
-            "Finish publisher enrollment with deploy setup kafka on your updated workstation."
-                .into(),
-        );
     }
     if yes("Check health and capture enrolled state now? Running guests briefly stop.")? {
         return Err(Command::new(DEPLOY_BIN)

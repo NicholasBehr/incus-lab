@@ -143,6 +143,12 @@ in
     project = null;
     service = null;
     instanceType = "container";
+    providers.broker = {
+      required = true;
+      binary = pkgs.writeShellScript "enroll-broker" ''
+        exec ${enroll}/bin/kafka-enroll "$1"
+      '';
+    };
   };
   users.users.broker = {
     isSystemUser = true;

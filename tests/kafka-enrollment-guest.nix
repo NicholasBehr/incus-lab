@@ -18,7 +18,9 @@ let
         printf synthetic >"$state"
         ;;
       "status --json"|"status --json --peers=false")
-        if test -s "$state"; then
+        if test -f /run/fixture-identity; then
+          ${pkgs.coreutils}/bin/cat /run/fixture-identity
+        elif test -s "$state"; then
           echo '{"BackendState":"Running","HaveNodeKey":true,"Self":{"Online":true,"DNSName":"kafka.example.ts.net.","Tags":["tag:kafka"]}}'
         else
           echo '{"BackendState":"NeedsLogin","HaveNodeKey":false}'

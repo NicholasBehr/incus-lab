@@ -88,7 +88,17 @@ and privacy before login, then checks provider status. Existing valid credential
 are retained. Client-managed state persists; the CLI and declaration rotate with
 the root. The CLI has no daemon, listener or privilege grant for agents.
 
-Providers currently cover Tailscale, Codex, GitHub CLI and Incus. The Incus
+Service-specific providers declare a unique name and a store executable
+under `services.serviceEnrollment.providers`. The CLI verifies root and
+the persistence mount before invoking `status` or interactive `enroll`.
+The provider owns validation, private state and rotation. Required
+providers gate aggregate status. Optional integrations remain explicitly
+queryable. Kafka requires `broker` after Tailscale. T3 and publisher hosts
+offer optional `kafka` enrollment directly over the tailnet. Repeating
+the explicit shell enrollment rotates a client credential. Keep application
+protocols and credential transfer out of the guest deployment gateway.
+
+Built-in providers include Tailscale, Codex, GitHub CLI and Incus. The Incus
 certificate must be restricted by the server to `test`; selecting a default
 project is insufficient. Verification requires access to `test` and explicit
 denial of `prod` and `default`. Revocation and server-side permissions remain

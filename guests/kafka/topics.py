@@ -305,20 +305,32 @@ def set_password(user, password):
     admin.alter_user_scram_credentials([change], request_timeout=10)[user].result()
 
 
+def broker_name():
+    state = json.loads(
+        subprocess.check_output(["tailscale", "status", "--json"], timeout=10)
+    )
+    peer = state.get("Self") or {}
+    name = peer.get("DNSName", "").removesuffix(".")
+    if (
+        state.get("BackendState") != "Running"
+        or peer.get("Online") is not True
+        or "tag:kafka" not in (peer.get("Tags") or [])
+        or len(name) > 64
+        or not re.fullmatch(
+            r"kafka(?:-[0-9]+)?[.][a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.]ts[.]net", name
+        )
+    ):
+        raise SystemExit("Expected an online Kafka Tailscale identity with tag:kafka")
+    return name
+
+
 def advertise(host):
     if host == "--loopback":
         identity = json.loads(subprocess.check_output(["guest-state", "identity"]))
         if identity["project"] != "test" or hostname.exists():
             raise SystemExit("loopback setup requires an isolated test guest")
         return
-    if not re.fullmatch(r"[a-z0-9-]+[.][a-z0-9-]+[.]ts[.]net", host):
-        raise SystemExit("invalid broker name")
-    state = json.loads(subprocess.check_output(["tailscale", "status", "--json"]))
-    if (
-        state["Self"]["DNSName"].rstrip(".") != host
-        or not state["Self"]["Online"]
-        or "tag:kafka" not in state["Self"]["Tags"]
-    ):
+    if broker_name() != host:
         raise SystemExit("broker identity mismatch")
     if hostname.exists():
         if hostname.read_text().strip() != host:
@@ -388,10 +400,19 @@ def enroll(command, user, *args):
 
 
 if sys.argv[2] == "enroll":
-    if len(sys.argv) == 5 and sys.argv[3] == "bootstrap":
-        if sys.argv[4] == "--loopback":
+    if sys.argv[3:] == ["status"]:
+        if not hostname.exists() or hostname.read_text().strip() != broker_name():
+            raise SystemExit("broker: enrollment needed")
+        subprocess.run(
+            ["systemctl", "is-active", "--quiet", "service-tailscale-serve"], check=True
+        )
+        print("broker: ready")
+    elif sys.argv[3:] == ["enroll"] or (
+        len(sys.argv) == 5 and sys.argv[3] == "bootstrap"
+    ):
+        if sys.argv[-1] == "--loopback":
             raise SystemExit("require the broker DNS name")
-        advertise(sys.argv[4])
+        advertise(sys.argv[4] if len(sys.argv) == 5 else broker_name())
         subprocess.run(["systemctl", "start", "service-tailscale-serve"], check=True)
         subprocess.run(
             ["systemctl", "is-active", "--quiet", "service-tailscale-serve"], check=True

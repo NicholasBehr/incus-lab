@@ -102,13 +102,25 @@ def interrupt_enrollment():
     t = client("setup", "kafka")
     sudo(t)
     yes(t, b"Enroll tailscale on kafka")
-    t.read(b"Configure Kafka and capture enrolled state")
+    t.read(b"Enroll broker on kafka")
     t.answer("n")
-    t.read(b"Cancelled.")
+    t.read(b"broker: enrollment needed")
     assert t.proc.wait(timeout=30) != 0
     os.close(t.fd)
     guest("test", "-f", "/persist/tailscale/tailscaled.state")
     guest("test", "!", "-e", "/persist/kafka/hostname")
+    for invalid in ({"Tags": ["tag:app"]}, {"DNSName": "other.example.ts.net."},
+                    {"DNSName": "kafka.example.ts.net.."}, {"Online": False}):
+        identity = {"Online": True, "DNSName": dns + ".", "Tags": ["tag:kafka"]} | invalid
+        incus("exec", "kafka", "--", "/run/current-system/sw/bin/tee",
+              "/run/fixture-identity", data=json.dumps({"BackendState": "Running", "Self": identity}))
+        try:
+            guest("kafka-enroll", "enroll")
+        except subprocess.CalledProcessError:
+            guest("test", "!", "-e", "/persist/kafka/hostname")
+        else:
+            raise AssertionError("Invalid broker identity accepted")
+    guest("rm", "/run/fixture-identity")
     ca = Path("/var/lib/kafka-test.pem")
     ca.write_text(guest("cat", "/persist/kafka/fixture.pem") + "\n")
     ca.chmod(0o644)
@@ -118,11 +130,17 @@ def interrupt_enrollment():
 
 
 def setup(renew):
-    t = client("setup", "kafka", *(["scram"] if renew else []))
+    assert "broker" in guest("enroll-service", "list").splitlines()
+    t = client("setup", "kafka")
     sudo(t)
-    yes(t, b"Configure Kafka and capture enrolled state")
-    t.read(b"Kafka enrolled, recovery point verified and host publishing enabled.", 600)
-    t.finish()
+    if not renew:
+        yes(t, b"Enroll broker on kafka")
+    yes(t, b"Check health and capture enrolled state")
+    t.finish(600)
+    assert "broker: ready" in guest("enroll-service", "status", "broker")
+    if not renew:
+        assert not publisher.exists()
+    remote_publisher()
     run("deploy", "health", "kafka")
     run("backup", "doctor", "kafka")
     lab["c"]["check_inventory"]("kafka", 3 if renew else 2)
@@ -291,13 +309,14 @@ def exercise_policy():
 
 
 def remote_publisher():
-    before = credentials()
-    t = client("setup", "kafka", "--publisher")
-    sudo(t)
+    before = credentials() if publisher.exists() else None
+    assert "kafka" in run("enroll-service", "list").splitlines()
+    t = lab["c"]["Terminal"]("enroll-service", "enroll", "kafka")
     yes(t, b"Enroll this host to publish")
     t.finish(180)
-    probe(before, False)
-    run("events", "doctor")
+    if before:
+        probe(before, False)
+    run("enroll-service", "status", "kafka")
     print("PASS standalone publisher enrollment")
 
 

@@ -57,8 +57,8 @@ old writer key, journal, machine ID or Borg cache from an untrusted host.
    point per service. Review the credential imports, new restricted writers
    and each restore plan separately. Recover dependencies first. Verify
    guest identity, volume mounts and application health after each restore.
-   After restoring [Kafka](kafka.md), run `deploy setup kafka` on the
-   workstation to issue a fresh publisher password and retire the other
+   After restoring [Kafka](kafka.md), run `sudo enroll-service enroll kafka` on the
+   replacement host to issue a fresh publisher password and retire the other
    credential. The old host's password is outside guest backups. Check
    `sudo events doctor` and `sudo events status` on the replacement host.
 6. Run a fresh verified backup, renew each signed inventory with

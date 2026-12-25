@@ -80,6 +80,7 @@ let
     '';
 in
 {
+  imports = [ ./service-enrollment.nix ];
   options.services.incusEvents = {
     enable = lib.mkEnableOption "periodic Incus state publication to Kafka";
     releaseListener = lib.mkOption {
@@ -129,6 +130,16 @@ in
           "NicholasBehr/incus-lab";
       inherit (cfg) broker testCAFile;
       requiredFiles = lib.optionals managed requiredFiles;
+    };
+    services.serviceEnrollment.providers.kafka = lib.mkIf managed {
+      binary = pkgs.writeShellScript "enroll-publisher" ''
+        set -eu
+        export PATH=/run/current-system/sw/bin
+        case "$1" in
+          status) test -s ${cfg.credentialDirectory}/password && exec events doctor ;;
+          enroll) exec backup _enroll-publisher ;;
+        esac
+      '';
     };
     environment.systemPackages = [ package ];
     systemd.services =

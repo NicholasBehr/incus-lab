@@ -1356,7 +1356,7 @@ python3 tests/hostlab-console.py setup
 python3 tests/hostlab-kafka.py meta.tar.xz root.tar.xz
 ```
 
-Check for recovery from interrupted enrollment, verified recovery points,
+Check for recovery from interrupted guest enrollment, independent host shell enrollment, verified recovery points,
 positive and advancing offsets on all seven topics, and a stable cluster across
 manual and scheduled password rotations. Old passwords must be rejected. Discard the outer VM after testing.
 
@@ -1432,5 +1432,5 @@ the synthetic peer directory. Copy that metadata and root as `t3-meta.tar.xz`
 and `t3-root.tar.xz` in the working directory. Run
 `python3 tests/hostlab-observe.py` with the workstation tools on PATH.
 The test uses the private test CA and a CLI double for thread creation.
-It exercises real credentials, denied writes and rotation without a live
+It exercises workstation setup, guest shell rotation, real credentials and denied writes without a live
 T3 model session. Discard the disposable VM after testing.

@@ -26,9 +26,9 @@ Change a root
   jobs [--json]    follow JOB [--log | --json]
 
 Use the workstation for creation, escrow, Immich setup --admin and retirement.
-Use deploy setup NAME kafka on the pinned workstation to enable T3 observation and diagnostics.
-Use deploy setup kafka --publisher on a host with a remote broker. GitHub enrolls per run.
-On the pinned workstation, deploy setup kafka enrolls or rotates the host SCRAM credential.
+Use deploy setup NAME kafka for T3 observation. Automatic diagnostics can incur model charges.
+Run sudo enroll-service enroll kafka on each publishing host. GitHub enrolls per run.
+Use deploy setup kafka for Tailscale and broker enrollment.
 Use backup restore NAME for a matching root and data, backup recover-host after host loss.
 IMAGE is an alias or full fingerprint. Create defaults to NAME-latest.
 Upgrade selects newer verified releases, including required intermediate versions.
