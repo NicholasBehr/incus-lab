@@ -45,6 +45,10 @@ let
         ;;
       "serve --bg --tls-terminated-tcp=9092 tcp://127.0.0.1:19093")
         test -s "$state"
+        # Model a slow tailnet after the setup capture restarts the broker.
+        if test -e /persist/fixture-delay && ! test -e /run/fixture-skip; then
+          ${pkgs.coreutils}/bin/sleep 30
+        fi
         ${ctl} start fixture-kafka.service
         ;;
       "serve status"|"serve status --json")

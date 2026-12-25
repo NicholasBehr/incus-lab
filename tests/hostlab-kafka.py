@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 # This imports the console's root, lab hostname, synthetic marker and loopback
 # storage guards before any mutation. The inner prod project exists only here.
@@ -130,6 +131,8 @@ def interrupt_enrollment():
 
 
 def setup(renew):
+    if not renew:
+        guest("touch", "/persist/fixture-delay", "/run/fixture-skip")
     assert "broker" in guest("enroll-service", "list").splitlines()
     t = client("setup", "kafka")
     sudo(t)
@@ -137,6 +140,9 @@ def setup(renew):
         yes(t, b"Enroll broker on kafka")
     yes(t, b"Check health and capture enrolled state")
     t.finish(600)
+    if not renew:
+        guest("rm", "/persist/fixture-delay")
+        assert b"Waiting for guest enrollment" in t.buffer
     assert "broker: ready" in guest("enroll-service", "status", "broker")
     if not renew:
         assert not publisher.exists()
@@ -152,6 +158,30 @@ def setup(renew):
     assert (publisher / "password").stat().st_mode & 0o077 == 0
     cluster = guest("grep", "^cluster.id=", "/persist/kafka/kraft/meta.properties")
     return cluster, credentials()
+
+
+def persistent_failure():
+    # Hold the provider offline after the restart. Readiness may poll, but
+    # must neither repeat the capture nor make the backup disappear.
+    guest("touch", "/persist/fixture-delay")
+    t = lab["c"]["Terminal"]("deploy-guest", "resume", "prod", "kafka")
+    try:
+        t.read(b"Waiting for guest enrollment", 240)
+        started = time.monotonic()
+        incus("exec", "kafka", "--", "/run/current-system/sw/bin/tee",
+              "/run/fixture-identity", data=json.dumps({"BackendState": "NeedsLogin"}))
+        t.finish(timeout=90, allow_setup=True)
+        assert t.proc.returncode == 3
+        assert 50 <= time.monotonic() - started < 90
+        assert b"A required credential is not enrolled" in t.buffer
+        assert b"Waiting for guest enrollment" not in t.buffer
+    finally:
+        guest("rm", "-f", "/run/fixture-identity", "/persist/fixture-delay")
+    guest("enroll-service", "status")
+    assert not Path("/var/lib/incus-backup/journals/.lifecycle").exists()
+    run("backup", "doctor", "kafka")
+    lab["c"]["check_inventory"]("kafka", 4)
+    print("PASS bounded pending status, one verified capture and recovery without re-enrollment")
 
 
 def credentials():
@@ -348,3 +378,4 @@ if __name__ == "__main__":
     remote_publisher()
     second_identity()
     exercise_policy()
+    persistent_failure()
