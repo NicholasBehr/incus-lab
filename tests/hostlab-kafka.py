@@ -56,7 +56,7 @@ def prepare(metadata, rootfs):
   upgrade = { mode = "automatic"; allow = "minor"; };
 }
 """)
-    (guest / "VERSION").write_text("2.0.0\n")
+    (guest / "VERSION").write_text("3.0.0\n")
     run("chown", "-R", "nobody", guest)
     git = ["runuser", "-u", "nobody", "--", "git", "-C", checkout]
     run(*git, "add", "guests/kafka")
@@ -64,7 +64,7 @@ def prepare(metadata, rootfs):
         "commit", "-qm", "Synthetic Kafka guest")
     rev = run(*git, "rev-parse", "HEAD")
     incus("image", "import", metadata, rootfs, "--alias", "kafka-latest",
-          "user.service.version=2.0.0", "user.service.artifact-1=verified",
+          "user.service.version=3.0.0", "user.service.artifact-1=verified",
           "user.service.kind=kafka", "user.service.repository=lab/fixture",
           "user.service.revision=" + rev, "user.service.attested=" + rev)
     image, = [image for image in json.loads(incus("image", "list", "--format=json"))
@@ -166,6 +166,83 @@ def publish():
     return high
 
 
+def github_rotation():
+    # The workstation fixture prepends $HOME to PATH. Never contact GitHub.
+    stub = admin / "gh"
+    saved = admin / "github-secret"
+    lab["c"]["fixture"]["script"](stub, r"""#!/run/current-system/sw/bin/python3
+import json, os, re, sys
+from pathlib import Path
+os.umask(0o077)
+args = sys.argv[1:]
+if args[:3] == ["api", "--hostname", "github.com"]:
+    suffix = args[3].removeprefix("repos/NicholasBehr/incus-lab/environments/release-publisher")
+    print(json.dumps({
+        "": {"deployment_branch_policy": {"custom_branch_policies": True}},
+        "/deployment-branch-policies": {"total_count": 1, "branch_policies": [
+            {"name": "main", "type": "branch"}]},
+        "/variables/KAFKA_BOOTSTRAP_SERVERS": {"value": "kafka.example.ts.net:9092"},
+    }[suffix]))
+else:
+    assert args == ["secret", "set", "KAFKA_CREDENTIAL", "--repo",
+                    "github.com/NicholasBehr/incus-lab", "--env", "release-publisher"]
+    data = sys.stdin.read()
+    assert re.fullmatch("github-release-[ab]:[0-9a-f]{64}", data)
+    if Path("reject-secret").exists():
+        sys.exit(1)
+    Path("github-secret").write_text(data)
+""")
+    def rotate(fail=False):
+        t = client("setup", "kafka", "--github")
+        yes(t, b"Rotate KAFKA_CREDENTIAL")
+        sudo(t)
+        if fail:
+            t.read(b"Candidate revoked")
+            assert t.proc.wait(timeout=30) != 0
+            os.close(t.fd)
+        else:
+            t.finish()
+        assert saved.read_bytes().split(b":")[1] not in t.buffer
+        assert not Path("/var/lib/incus-backup/journals/.lifecycle").exists()
+        return saved.read_bytes()
+
+    first = rotate()
+    assert first.startswith(b"github-release-a:")
+    (admin / "reject-secret").touch()
+    assert rotate(True) == first
+    (admin / "reject-secret").unlink()
+    second = rotate()
+    assert second.startswith(b"github-release-b:")
+    assert guest("kafka-enroll", "next-github") == "github-release-a"
+    for record, expected in [(first, False), (second, True)]:
+        user, password = record.split(b":")
+        result = subprocess.run(["incus", "--project", "prod", "exec", "kafka", "--",
+                                 "/run/current-system/sw/bin/kafka-enroll", "probe", user.decode()],
+                                input=password, capture_output=True, timeout=20)
+        assert (result.returncode == 0) == expected
+    guest("python3", "-c", """
+from confluent_kafka.admin import (
+    AclBindingFilter, AclOperation, AclPermissionType,
+    AdminClient, ResourcePatternType, ResourceType,
+)
+broker = AdminClient({"bootstrap.servers": "127.0.0.1:19092"})
+query = AclBindingFilter(ResourceType.ANY, None, ResourcePatternType.ANY,
+                         None, None, AclOperation.ANY, AclPermissionType.ANY)
+grants = broker.describe_acls(query, request_timeout=10).result()
+assert len(grants) == 9
+assert {(g.principal, g.operation) for g in grants if g.name == "github.releases.v1"} == {
+    ("User:github-release-b", AclOperation.WRITE),
+    ("User:incus-lab-a", AclOperation.READ),
+}
+assert all(g.principal == "User:incus-lab-a" and g.operation == AclOperation.WRITE
+           for g in grants if g.name != "github.releases.v1")
+""")
+    run("install", "-m", "0600", saved, "/root/github-credential")
+    saved.unlink()
+    stub.unlink()
+    print("PASS GitHub publisher enrollment, rejected secret update and rotation")
+
+
 if __name__ == "__main__":
     metadata, rootfs = sys.argv[1:]
     create(prepare(metadata, rootfs))
@@ -191,3 +268,4 @@ if __name__ == "__main__":
     after = publish()
     assert all(after[topic] > before[topic] for topic in topics)
     print("PASS manual and scheduled SCRAM rotation preserved cluster and rejected old passwords")
+    github_rotation()

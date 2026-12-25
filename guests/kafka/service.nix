@@ -37,6 +37,16 @@ let
             "max.compaction.lag.ms" = "86400000";
           }
         )
+      // {
+        "github.releases.v1" = {
+          "cleanup.policy" = "delete";
+          "retention.ms" = "604800000";
+          "retention.bytes" = "67108864";
+          "segment.bytes" = "8388608";
+          "segment.ms" = "3600000";
+          "max.message.bytes" = "16384";
+        };
+      }
     )
   );
   manage = "${python}/bin/python3 ${./topics.py} ${topics}";

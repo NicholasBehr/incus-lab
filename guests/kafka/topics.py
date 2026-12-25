@@ -29,7 +29,10 @@ from confluent_kafka.admin import (
 admin = AdminClient({"bootstrap.servers": "127.0.0.1:19092"})
 with open(sys.argv[1]) as definition:
     topics = json.load(definition)
-writers = {"incus-lab-a", "incus-lab-b"}
+host_slots = {"incus-lab-a", "incus-lab-b"}
+github_slots = {"github-release-a", "github-release-b"}
+writers = host_slots | github_slots
+release = "github.releases.v1"
 mechanism = ScramMechanism.SCRAM_SHA_512
 hostname = Path("/persist/kafka/hostname")
 
@@ -78,9 +81,14 @@ def grants(users):
     return {
         AclBinding(
             ResourceType.TOPIC, name, ResourcePatternType.LITERAL,
-            "User:" + user, "*", AclOperation.WRITE, AclPermissionType.ALLOW,
+            "User:" + user, "*",
+            AclOperation.READ if name == release and user in host_slots else AclOperation.WRITE,
+            AclPermissionType.ALLOW,
         )
         for user in users for name in topics
+        if (user in github_slots and name == release)
+        or (user in host_slots)
+        or (user == "CN=incus-publisher" and name != release)
     }
 
 
@@ -121,6 +129,15 @@ def authorized(migrate=False):
     # ACLs select live slots. An inactive slot may have a randomized verifier.
     current = managed_acls()
     users = {acl.principal.removeprefix("User:") for acl in current}
+    # Add release reads only for a complete 2.0 publisher grant. Never
+    # repair a partial grant or bless unknown principals during migration.
+    if migrate and current != grants(users):
+        if current != {acl for acl in grants(users) if acl.name != release}:
+            raise SystemExit("incomplete publisher ACLs")
+        if not users <= credentials():
+            raise SystemExit("publisher credential mismatch")
+        update_acls(users)
+        current = managed_acls()
     if migrate and "CN=incus-publisher" in users:
         users.remove("CN=incus-publisher")
         update_acls(users)
@@ -178,7 +195,8 @@ def enroll(command, user, *args):
             "sasl.username": user,
             "sasl.password": password.decode(),
         })
-        if not set(topics) <= client.list_topics(timeout=5).topics.keys():
+        expected = {release} if user in github_slots else set(topics)
+        if not expected <= client.list_topics(timeout=5).topics.keys():
             raise SystemExit("publisher access unavailable")
         return
     if command == "apply":
@@ -202,7 +220,13 @@ def enroll(command, user, *args):
 
 
 if sys.argv[2] == "enroll":
-    enroll(*sys.argv[3:])
+    if sys.argv[3:] == ["next-github"]:
+        active = authorized() & github_slots
+        if len(active) > 1:
+            raise SystemExit("inspect interrupted GitHub rotation before retrying")
+        print(sorted(github_slots - active)[0])
+    else:
+        enroll(*sys.argv[3:])
     sys.exit(0)
 if sys.argv[2] == "apply":
     reconcile()

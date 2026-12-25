@@ -37,10 +37,13 @@ pub(super) fn run(config: &Config) -> Result<()> {
     drop(catalog_lock(Path::new(JOURNALS))?);
     let images = inventory("prod")?;
     let mut runs = BTreeMap::new();
-    let mut selected = BTreeSet::new();
-    let mut plan = Vec::new();
-    let mut page = 1;
-    loop {
+    let (mut releases, host) = mirrors::list(config)?;
+    let mut discovered: BTreeSet<_> = releases
+        .iter()
+        .map(|r| (r.kind.clone(), r.revision.clone()))
+        .collect();
+    // Pre-mirror releases remain usable until Actions retention expires.
+    for page in 1.. {
         let response = download::metadata(
             config,
             &format!("actions/artifacts?per_page=100&page={page}"),
@@ -54,32 +57,44 @@ pub(super) fn run(config: &Config) -> Result<()> {
                 continue;
             }
             let revision = run["head_sha"].as_str().unwrap_or_default();
-            let Ok((kind, number)) =
-                release(artifact["name"].as_str().unwrap_or_default(), revision)
+            let Ok((kind, _)) = release(artifact["name"].as_str().unwrap_or_default(), revision)
             else {
                 continue;
             };
-            let id = artifact["id"]
-                .as_u64()
-                .ok_or("invalid artifact ID")?
-                .to_string();
-            if images.iter().any(|image| {
-                let p = &image["properties"];
-                p["user.service.repository"] == config.repository
-                    && p["user.service.kind"] == kind
-                    && p["user.service.version"] == number
-                    && p["user.service.revision"] == revision
-                    && p[format!("user.service.artifact-{id}")] == "verified"
-                    && p["user.service.attested"] == revision
-                    && retained(image).is_ok()
-            }) {
+            if discovered.contains(&(kind.to_string(), revision.to_string())) {
                 continue;
             }
             let run_id = run["id"].as_u64().ok_or("invalid run ID")?;
+            let candidate = Run {
+                revision: revision.into(),
+                items: vec![artifact.clone()],
+            }
+            .select(run_id, Some(kind))?;
+            releases.push(candidate);
+        }
+        if artifacts.len() < 100 {
+            break;
+        }
+    }
+    discovered.clear();
+    let mut accepted = Vec::new();
+    let mut plan = Vec::new();
+    for candidate in releases {
+        let run_id = candidate.run_id;
+        let retained_here = images.iter().any(|image| {
+            let p = &image["properties"];
+            p["user.service.repository"] == config.repository
+                && p["user.service.kind"] == candidate.kind
+                && p["user.service.version"] == candidate.version
+                && p["user.service.revision"] == candidate.revision
+                && p[format!("user.service.artifact-{}", candidate.id)] == "verified"
+                && p["user.service.attested"] == candidate.revision
+                && retained(image).is_ok()
+        });
+        if !retained_here {
             if let std::collections::btree_map::Entry::Vacant(slot) = runs.entry(run_id) {
                 let info = download::metadata(config, &format!("actions/runs/{run_id}"))?;
-                // Only CI pushes qualify. Cache rejected runs too.
-                slot.insert(if info["event"] == "push" && run_revision(&info).is_ok() {
+                slot.insert(if run_revision(&info).is_ok() {
                     Some(load_run(config, run_id, &info)?)
                 } else {
                     None
@@ -89,22 +104,40 @@ pub(super) fn run(config: &Config) -> Result<()> {
                 continue;
             };
             require(
-                source.revision == revision,
+                source.revision == candidate.revision,
                 "run revision changed during discovery",
             )?;
-            let release = source.select(run_id, Some(kind))?;
-            require(
-                release.id.to_string() == id && release.version == number,
-                "artifact changed during discovery",
-            )?;
-            if selected.insert(release.id) {
-                plan.push(release);
+            if candidate.assets.is_empty() {
+                let actual = source.select(run_id, Some(&candidate.kind))?;
+                require(
+                    candidate.id == actual.id
+                        && candidate.version == actual.version
+                        && candidate.digest == actual.digest
+                        && candidate.size == actual.size,
+                    "artifact changed during discovery",
+                )?;
             }
         }
-        if artifacts.len() < 100 {
-            break;
+        if discovered.insert((candidate.kind.clone(), candidate.revision.clone())) {
+            if !retained_here {
+                plan.push(candidate.clone());
+            }
+            accepted.push(candidate);
         }
-        page += 1;
+    }
+    mirrors::catalog(&accepted, host.clone())?;
+    if let Some(sha) = host {
+        progress(&format!(
+            "Published host manifest {}. Check deploy host upgrade --plan for eligibility.",
+            &sha[..12]
+        ));
+    }
+    if !plan.is_empty() {
+        progress(&format!(
+            "Discovered {} guest releases, {} to import",
+            accepted.len(),
+            plan.len()
+        ));
     }
     process(config, "prod", &plan)
 }
@@ -377,6 +410,8 @@ mod tests {
             version: "1.0.0".into(),
             digest: "b".repeat(64),
             size,
+            assets: vec![],
+            checksums: None,
         }
     }
     #[test]

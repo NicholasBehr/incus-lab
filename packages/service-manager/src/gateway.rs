@@ -246,6 +246,9 @@ pub fn main(argv: &[String]) -> Result<()> {
         ["_kafka", uid, fp, host, work] if root => {
             return deployment::kafka::install(uid, fp, host, Path::new(work))
         }
+        ["_github", uid, fp, host] if root => {
+            return deployment::kafka::github_install(uid, fp, host)
+        }
         ["_rotate-kafka"] if root => return deployment::kafka::rotate(true),
         ["_bootstrap", n] if root => return deployment::receive_admin(name(n)?),
         ["_setup", n, uid, fp] | ["_setup", n, uid, fp, _] if root => {
@@ -254,7 +257,7 @@ pub fn main(argv: &[String]) -> Result<()> {
         ["_machine", tail @ ..] if root => return machine::internal(tail),
         ["_worker", id] if root => return self::Job(hexid(id, 16)?).worker(),
         [mode @ ("_remote" | "_plain" | "_mono"), host, tail @ ..] => {
-            if matches!(tail, ["fleet", "setup", "kafka", "scram"]) {
+            if matches!(tail, ["fleet", "setup", "kafka", "scram" | "github"]) {
                 require(
                     host.contains(':'),
                     "Kafka enrollment requires a pinned machine",
@@ -291,7 +294,7 @@ pub fn main(argv: &[String]) -> Result<()> {
         match args {
             [verb @ ("inventory" | "audit" | "enroll" | "init" | "profile" | "check-profile" | "evidence" | "revoke-writer" | "rotate-writer" | "compact" | "recover-host" | "--profile"), ..] =>
                 return Err(format!("Run backup {verb} on your trusted workstation with 1Password. For host-side checks use backup doctor.").into()),
-            ["fleet","setup","kafka","scram"] | ["fleet", "host", "setup", ..] | ["fleet", "create", ..] | ["fleet","setup",_, "--admin"] =>
+            ["fleet","setup","kafka","scram" | "github"] | ["fleet", "host", "setup", ..] | ["fleet", "create", ..] | ["fleet","setup",_, "--admin"] =>
                 return Err("Start this deploy command on your trusted workstation.".into()),
             _ => {}
         }

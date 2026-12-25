@@ -203,6 +203,19 @@ fn image_sync() -> &'static str {
     }
 }
 
+// GitHub discovery is informational. Only locally verified images enter review.
+fn upstream(catalog: &Value, row: &mut Value, time: i64) {
+    let seen = catalog["observed_at"]
+        .as_i64()
+        .filter(|t| *t > 0 && *t <= time);
+    let stale = seen.is_none_or(|t| time - t >= 25 * 3600);
+    let entry = &catalog["guests"][row["kind"].as_str().unwrap_or("")];
+    let release = entry["version"].as_str().filter(|v| version(v).is_ok());
+    row["github"] = json!(release.filter(|_| !stale));
+    row["github_observed_at"] = json!(seen);
+    row["github_stale"] = json!(stale);
+    row["github_run_id"] = json!(entry["run_id"].as_u64());
+}
 fn table(rows: &[Value], cols: &[&str]) {
     let mut data = vec![cols.iter().map(|k| k.to_uppercase()).collect::<Vec<_>>()];
     for r in rows {
@@ -438,7 +451,23 @@ pub fn host(args: &[&str], remote: bool) -> Result<()> {
                     }
                 }
                 let mut rows = inventory(values, &images)?;
+                let upstream_catalog = fs::read("/var/lib/incus-backup/releases.json")
+                    .ok()
+                    .and_then(|bytes| decode(bytes).ok())
+                    .unwrap_or(Value::Null);
+                let time = now();
+                if flag == Some("--details") {
+                    if let Some(sha) = upstream_catalog["host_revision"].as_str().filter(|sha| {
+                        matches("[0-9a-f]{40}(?:[0-9a-f]{24})?", sha)
+                            && upstream_catalog["observed_at"]
+                                .as_i64()
+                                .is_some_and(|seen| seen <= time && seen > time - 25 * 3600)
+                    }) {
+                        println!("Last published host manifest {}   Check deploy host upgrade --plan for eligibility.",&sha[..12]);
+                    }
+                }
                 for r in &mut rows {
+                    upstream(&upstream_catalog, r, time);
                     r["image_sync"] = json!(sync);
                     r["action"] = json!(next(r))
                 }
@@ -448,6 +477,7 @@ pub fn host(args: &[&str], remote: bool) -> Result<()> {
                         "name",
                         "current",
                         "available",
+                        "github",
                         "instance",
                         "protection",
                         "upgrade_policy",
@@ -466,6 +496,19 @@ pub fn host(args: &[&str], remote: bool) -> Result<()> {
             table(&rows, cols);
             if flag == Some("--details") {
                 for row in &rows {
+                    if row["github_stale"] == true {
+                        println!(
+                            "  {}   GitHub catalog missing or stale. Run deploy sync.",
+                            cell(row, "name")
+                        );
+                    } else if let Some(v) = row["github"].as_str() {
+                        println!(
+                            "  {}   GitHub {v}   run {}   observed {} min ago",
+                            cell(row, "name"),
+                            row["github_run_id"],
+                            (now() - row["github_observed_at"].as_i64().unwrap_or_default()) / 60
+                        );
+                    }
                     if let Some(reason) = row["automatic_reason"].as_str() {
                         let name = cell(row, "name");
                         println!("  {name}   {reason}");
@@ -514,6 +557,10 @@ pub fn host(args: &[&str], remote: bool) -> Result<()> {
             inventory(values, &catalog()?)?[0]["phase"] != "escrow",
             "Use deploy resume on your trusted workstation for escrow.",
         )?,
+        "setup" if values == ["kafka", "github"] => {
+            require(remote, "Start GitHub enrollment on the pinned workstation")?;
+            return kafka::github_setup();
+        }
         "setup" => return setup(values[0], values.get(1).copied()),
         "bootstrap" => {
             require(remote, "Start bootstrap on the trusted workstation")?;
@@ -610,7 +657,7 @@ fn enroll_kafka() -> Result<()> {
     }
     require(
         Command::new("systemctl")
-            .args(["start", "incus-events.target"])
+            .args(["restart", "incus-events.target"])
             .status()?
             .success(),
         "Could not start host publisher",
@@ -767,6 +814,21 @@ pub fn receive_admin(n: &str) -> Result<()> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discovery_cannot_authorize_upgrade() {
+        let mut row = json!({"kind":"nextcloud","available":"2.0.0"});
+        let cat = json!({"observed_at":100,"guests":{"nextcloud":{"version":"3.0.0","run_id":7}}});
+        upstream(&cat, &mut row, 101);
+        assert_eq!(row["github"], "3.0.0");
+        assert_eq!(row["available"], "2.0.0");
+        assert!(row["upgrade"].is_null());
+        for time in [99, 90100] {
+            upstream(&cat, &mut row, time);
+            assert!(row["github"].is_null());
+            assert_eq!(row["github_stale"], true);
+        }
+    }
+
     use super::*;
     #[test]
     fn scheduled_sync_state_keeps_running_distinct_from_success() {

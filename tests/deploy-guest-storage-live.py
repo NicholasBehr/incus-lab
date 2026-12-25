@@ -133,7 +133,7 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
     data = {
         "run": {"id": 1, "repository": {"full_name": "synthetic/fixture"},
                 "head_repository": {"full_name": "synthetic/fixture"}, "status": "completed", "conclusion": "success", "head_branch": "main", "head_sha": revision,
-                "path": ".github/workflows/build-guest.yml", "event": "workflow_dispatch"},
+                "path": ".github/workflows/ci.yml", "event": "push"},
         "artifacts": {"total_count": 1, "artifacts": [{"name": f"deploy-fixture-1.0.0-{revision[:8]}-attested", "id": 1,
                        "expired": False, "digest": "sha256:" + digest(artifact)}]},
     }
@@ -153,6 +153,8 @@ if sys.argv[1:3] == ["attestation", "verify"]:
         sys.exit(1)
     print(json.dumps([dict(verificationResult=dict(signature=dict(certificate=dict(
         runInvocationURI="https://github.com/synthetic/fixture/actions/runs/1/attempts/1"))))]))
+elif "/releases?" in endpoint:
+    print(json.dumps(data.get("releases", [])))
 elif endpoint.endswith("/zip"):
     with (root / "artifact.zip").open("rb") as f:
         import shutil

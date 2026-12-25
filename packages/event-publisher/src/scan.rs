@@ -280,6 +280,9 @@ fn guest_data(t: Topic, g: &Value, report: &Value) -> Value {
                             &[
                                 "current",
                                 "available",
+                                "github",
+                                "github_observed_at",
+                                "github_stale",
                                 "image_sync",
                                 "action",
                                 "upgrade_policy",

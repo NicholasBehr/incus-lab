@@ -48,6 +48,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           python3 tests/test-guest-releases.py
+          bash tests/deploy-guest-mirror.sh
+          bash tests/release-notify.sh
           python3 tests/event-contracts.py "$BASE"
           python3 tests/guest-releases.py "$BASE" --head "$RUNNER_TEMP/nix-source"
       - name: Check formatting
@@ -212,7 +214,7 @@ jobs:
   release:
     permissions:
       actions: read
-      contents: read
+      contents: write
       id-token: write
       attestations: write
     needs: [plan, result]

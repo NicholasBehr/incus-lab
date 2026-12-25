@@ -49,24 +49,59 @@ fn reject_malformed_credentials_without_disclosing_contents() {
     assert_eq!(credential("example+value=\n").unwrap(), "example+value=");
 }
 
-fn connect(broker: &str, ca: &str) -> Result<BaseProducer<Receipts>> {
+pub(super) fn host_config(broker: &str, ca: &str) -> Result<ClientConfig> {
     let dir = PathBuf::from(env::var("CREDENTIALS_DIRECTORY")?);
     let username = fs::read_to_string(dir.join("username"))?;
     let password = fs::read_to_string(dir.join("password"))?;
-    Ok(ClientConfig::new()
-        .set("bootstrap.servers", broker)
+    config(broker, ca, &username, &password)
+}
+
+fn config(broker: &str, ca: &str, username: &str, password: &str) -> Result<ClientConfig> {
+    let mut cfg = ClientConfig::new();
+    cfg.set("bootstrap.servers", broker)
         .set("security.protocol", "SASL_SSL")
         .set("sasl.mechanism", "SCRAM-SHA-512")
-        .set("sasl.username", credential(&username)?)
-        .set("sasl.password", credential(&password)?)
+        .set("sasl.username", credential(username)?)
+        .set("sasl.password", credential(password)?)
         .set("ssl.ca.location", ca)
         .set("enable.ssl.certificate.verification", "true")
         .set("ssl.endpoint.identification.algorithm", "https")
+        .set("allow.auto.create.topics", "false");
+    Ok(cfg)
+}
+
+pub(super) fn hint(broker: &str, ca: &str, key: &str, body: &[u8]) -> Result<()> {
+    let p: BaseProducer<Receipts> = config(
+        broker,
+        ca,
+        &env::var("KAFKA_USERNAME")?,
+        &env::var("KAFKA_PASSWORD")?,
+    )?
+    .set("acks", "all")
+    .set("enable.idempotence", "false")
+    .set("retries", "3")
+    .set("message.timeout.ms", "30000")
+    .create_with_context(Receipts::default())?;
+    p.send(
+        BaseRecord::to(event_contract::release::TOPIC)
+            .key(key)
+            .payload(body),
+    )
+    .map_err(|(e, _)| e)?;
+    p.flush(Duration::from_secs(35))?;
+    if p.client().context().0.load(Ordering::Relaxed) != 1 {
+        return Err("release hint not acknowledged".into());
+    }
+    println!("GitHub release hint acknowledged");
+    Ok(())
+}
+
+fn connect(broker: &str, ca: &str) -> Result<BaseProducer<Receipts>> {
+    Ok(host_config(broker, ca)?
         .set("acks", "all")
         .set("retries", "0")
         .set("message.timeout.ms", "4000")
         .set("queue.buffering.max.kbytes", "4096")
-        .set("allow.auto.create.topics", "false")
         .create_with_context(Receipts::default())?)
 }
 pub fn doctor(broker: &str, ca: &str) -> Result<()> {

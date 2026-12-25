@@ -455,6 +455,93 @@ fn bootstrap(cfg: &Value, n: &str) -> Result<()> {
     )
 }
 
+fn github_environment() -> Result<String> {
+    let get = |suffix: &str| -> Result<Value> {
+        let endpoint =
+            format!("repos/NicholasBehr/incus-lab/environments/release-publisher{suffix}");
+        decode(crate::protocol::run(
+            Command::new("gh").args(["api", "--hostname", "github.com", &endpoint]),
+            &[],
+        )?)
+    };
+    let env = get("")?;
+    let policies = get("/deployment-branch-policies")?;
+    require(
+        env["deployment_branch_policy"]["custom_branch_policies"] == true
+            && policies["total_count"] == 1
+            && policies["branch_policies"][0]["type"] == "branch"
+            && policies["branch_policies"][0]["name"] == "main",
+        "Restrict the release-publisher GitHub environment to the main branch only",
+    )?;
+    let var = get("/variables/KAFKA_BOOTSTRAP_SERVERS")?;
+    let broker = s(&var["value"])?;
+    valid(r"kafka(?:-[0-9]+)?\.[a-z0-9-]+\.ts\.net:9092", broker)?;
+    Ok(broker.to_owned())
+}
+
+fn github_publisher(cfg: &Value, profile: &Path) -> Result<()> {
+    api::terminal()?;
+    let mut pinned = cfg.clone();
+    api::pin_machine(&mut pinned, profile, "kafka")?;
+    let broker = github_environment()
+        .map_err(|e| format!("Check gh access and release-publisher configuration. {e}"))?;
+    approve(&format!("Rotate KAFKA_CREDENTIAL for NicholasBehr/incus-lab environment release-publisher on {broker}?"))?;
+    let mut console = Console::open(&pinned, &["fleet", "setup", "kafka", "github"])?;
+    let event = console.marker(true)?.ok_or("GitHub enrollment declined")?;
+    if event.len() != 4 || event[0] != "github" || event[2] != broker {
+        writeln!(console.child.stdin.as_mut().unwrap(), "cancel")?;
+        console.child.wait()?;
+        return Err("Unexpected Kafka enrollment target".into());
+    }
+    let user = &event[1];
+    valid("github-release-[ab]", user)?;
+    valid("age1pq1[a-z0-9]{1952}", &event[3])?;
+    let password = Zeroizing::new(random(32)?);
+    let packet = STANDARD.encode(crate::protocol::run(
+        Command::new("age").args(["-r", &event[3]]),
+        password.as_bytes(),
+    )?);
+    require(packet.len() < 3800, "Credential too large for terminal")?;
+    writeln!(console.child.stdin.as_mut().unwrap(), "{packet}")?;
+    require(
+        console
+            .marker(false)?
+            .is_some_and(|r| r == ["verified", user]),
+        "Kafka verification failed",
+    )?;
+    let secret = Zeroizing::new(format!("{user}:{}", password.as_str()));
+    let updated = capture(
+        Command::new("gh").env("GH_PROMPT_DISABLED", "1").args([
+            "secret",
+            "set",
+            "KAFKA_CREDENTIAL",
+            "--repo",
+            "github.com/NicholasBehr/incus-lab",
+            "--env",
+            "release-publisher",
+        ]),
+        secret.as_bytes(),
+        LIMIT,
+        45,
+    )
+    .is_ok_and(|(code, _, _)| code == 0);
+    writeln!(
+        console.child.stdin.as_mut().unwrap(),
+        "{}",
+        if updated { "installed" } else { "cancel" }
+    )?;
+    require(
+        console.marker(false)?.is_none() && console.child.wait()?.success(),
+        "Inspect GitHub publisher enrollment and the lifecycle marker",
+    )?;
+    require(
+        updated,
+        "GitHub secret update unconfirmed. Candidate revoked. Check gh access and retry.",
+    )?;
+    println!("GitHub publisher {user} verified locally and secret updated. Confirm delivery after the next successful main CI run.");
+    Ok(())
+}
+
 fn enroll_kafka(cfg: &Value, profile: &Path) -> Result<()> {
     let mut pinned = cfg.clone();
     api::pin_machine(&mut pinned, profile, "kafka")?;
@@ -462,6 +549,9 @@ fn enroll_kafka(cfg: &Value, profile: &Path) -> Result<()> {
 }
 
 fn deploy(cfg: &Value, args: &[&str], profile: &Path) -> Result<()> {
+    if args == ["setup", "kafka", "--github"] {
+        return github_publisher(cfg, profile);
+    }
     if matches!(args, ["setup", "kafka"] | ["setup", "kafka", "scram"]) {
         api::terminal()?;
         return enroll_kafka(cfg, profile);

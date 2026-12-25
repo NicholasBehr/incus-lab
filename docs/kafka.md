@@ -14,7 +14,7 @@ the event stream.
 
 Allow administrators to assign `tag:kafka`. Enable MagicDNS and HTTPS
 certificates for the tailnet. Certificate names appear in public certificate
-transparency logs. Grant only `tag:incus-host` access to `tag:kafka` on
+transparency logs. Grant `tag:incus-host` access to `tag:kafka` on
 TCP 9092. Keep LAN access and Funnel disabled.
 
 Clients bootstrap with the broker's full MagicDNS name on 9092, using
@@ -34,8 +34,8 @@ Use the updated host and workstation together. Check the machine pin with
 comparing the independent console machine ID.
 
 * **Existing Tailscale-only 1.1.0 guest** – use `deploy sync`, then review
-  `deploy upgrade kafka 2.0.0 --plan`. The new authentication protocol
-  requires an explicit major upgrade. Run `deploy upgrade kafka 2.0.0`
+  `deploy upgrade kafka 3.0.0 --plan`. The new authentication protocol
+  requires an explicit major upgrade. Run `deploy upgrade kafka 3.0.0`
   and check `deploy health kafka` before `deploy setup kafka`. Keep the
   original guest, persistence, Tailscale identity and backup enrollment.
   The new guest initializes KRaft only on first startup with no Kafka
@@ -77,6 +77,65 @@ Check `deploy health kafka`, `backup doctor kafka` and on the host
 `systemctl list-timers 'incus-events*'`. Doctor checks metadata. Publishing
 checks actual write acknowledgements. During recovery verify the expected
 tailnet name and new credentials before trusting fresh observations.
+
+## GitHub release notifications
+
+Kafka 3.0.0 requires a reviewed major upgrade. The 2.0.0 broker rejects
+the new ACLs at startup even though existing publisher passwords and the
+Kafka data format remain unchanged. Review `deploy upgrade kafka 3.0.0 --plan`
+and run `deploy upgrade kafka 3.0.0`. A failed offline trial restores the
+previous root and shutdown snapshots together. After network release, use
+the paired restore procedure and account for newer writes and offset changes.
+
+Kafka 3.0.0 adds a single-partition `github.releases.v1` topic. It retains
+one week or 64 MiB of notifications, whichever limit is reached first,
+with 8 MiB segments and a 16 KiB message limit. Kafka enforces retention
+asynchronously. The host slots can read this topic and write the seven
+observation topics. The GitHub slots can only write release notifications.
+All grants are literal and topic-specific. There is no consumer group grant.
+
+The workflow publishes a hint after successful main push CI. It cannot
+select a download URL or authorize an upgrade. The host checks GitHub
+independently on every reconciliation. Keep scheduled reconciliation
+enabled even if GitHub notifications appear reliable.
+
+1. Update the host and workstation and use Kafka 3.0.0 or later. A broker
+   upgrading from 2.0.0 adds read access to the existing host publisher at
+   startup. Keep that identity. On a fresh installation run
+   `deploy setup kafka` before GitHub setup.
+2. Create the GitHub environment `release-publisher` on
+   `NicholasBehr/incus-lab`. Configure **Selected branches and tags** with
+   exactly one branch rule named `main`. Avoid tag rules and wildcards.
+   Protect changes to the default branch and workflow files.
+3. Configure a [Tailscale federated workload identity](https://github.com/tailscale/github-action#workload-identity-federation)
+   restricted to this repository and environment. Grant writable auth keys
+   only for `tag:github-release`. Allow this tag to reach `tag:kafka` on
+   TCP 9092 only. Keep it out of all other grants. Configure environment
+   variables `TS_CLIENT_ID`, `TS_AUDIENCE` and `KAFKA_BOOTSTRAP_SERVERS`
+   (the exact broker MagicDNS name followed by `:9092`).
+4. Authenticate the GitHub CLI on the trusted workstation with access to
+   read environment settings, policies and variables and update environment
+   secrets. Run `deploy setup kafka --github` and review the broker address.
+   The workstation checks the environment and machine pin, creates a random
+   password and delivers it encrypted to the host. The broker checks the
+   candidate locally. The workstation writes the username and password
+   together as the environment secret `KAFKA_CREDENTIAL` via `gh secret set`
+   on stdin. The host revokes the previous slot after GitHub acknowledges the
+   update. No GitHub token is sent to the host.
+5. Set the **repository** variable `RELEASE_NOTIFICATIONS` to `true`.
+   Check the next **Notify release** run and the host journals for
+   `incus-release-listener.service` and `guest-image-sync.service`. A successful
+   secret update alone does not verify tailnet connectivity or delivery.
+
+Repeat `deploy setup kafka --github` to rotate independently of host password
+rotation. If the secret write fails or times out, the host revokes the
+candidate. An ambiguous remote write can interrupt publication until retry.
+If an interrupted session leaves a lifecycle marker, inspect the journal and
+the two GitHub slots before reconciliation. Disable notifications, fence
+both GitHub slots under the lifecycle lock if their status is uncertain,
+and rotate again once reconciled. After a paired restore rotate both
+host and GitHub credentials. A 2.0.0 broker cannot manage the new principals,
+so recover its matching pre-upgrade volume with the previous root.
 
 ## Publishing state
 
@@ -159,7 +218,7 @@ backup journals and signed recovery evidence as the authority.
 
 ## Streams and recovery
 
-All topics have one partition and one replica. Six compact by key, with a
+All topics have one partition and one replica. Six observation topics compact by key, with a
 maximum compaction lag setting of one day. Resources use delete retention
 of seven days or 2 GiB, whichever limit is reached first. Segments roll at
 16 MiB or one hour. Compaction is asynchronous and does not bound the number

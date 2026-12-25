@@ -239,7 +239,7 @@ os.execv("/run/current-system/sw/bin/systemctl", ["systemctl", *sys.argv[1:]])
     data = {
         "run": {"id": 1, "repository": {"full_name": "synthetic/fixture"},
                 "head_repository": {"full_name": "synthetic/fixture"}, "status": "completed", "conclusion": "success", "head_branch": "main", "head_sha": revision,
-                "path": ".github/workflows/build-guest.yml", "event": "workflow_dispatch"},
+                "path": ".github/workflows/ci.yml", "event": "push"},
         "artifacts": {"total_count": 1, "artifacts": [{"name": f"{kind}-1.0.0-{revision[:8]}-attested", "id": 1,
                        "expired": False, "digest": "sha256:" + digest(artifact)}]},
     }
@@ -273,6 +273,11 @@ if sys.argv[1:3] == ["attestation", "verify"]:
         sys.exit(1)
     print(json.dumps([dict(verificationResult=dict(signature=dict(certificate=dict(
         runInvocationURI="https://github.com/synthetic/fixture/actions/runs/1/attempts/1"))))]))
+elif endpoint.endswith("/releases/assets/42"):
+    assert "Accept: application/octet-stream" in sys.argv
+    sys.stdout.buffer.write((root / "hidden.zip").read_bytes())
+elif "/releases?" in endpoint:
+    print(json.dumps(data.get("releases", [])))
 elif endpoint.endswith("/zip"):
     if (root / "interrupt").exists():
         attempts = root / "home" / "attempts"
@@ -413,6 +418,29 @@ os.execv({real!r}, sys.argv)
                 assert incus("image", "get-property", target, "user.service.attested").strip() == revision
                 for image in [old, target]:
                     locked("incus", "--force-local", "--project", project, "image", "delete", image)
+                # GitHub has expired the Actions ZIP. Reject incomplete mirrors and
+                # require exactly the original attestation before publication.
+                catalog = json.loads(Path("/var/lib/incus-backup/releases.json").read_text())
+                assert catalog["guests"][kind] == dict(version="1.0.0", revision=revision, run_id=1)
+                first = data["artifacts"]["artifacts"][0]
+                first["expired"] = True
+                manifest = dict(revision=revision, run_id=1, artifact_id=1, digest=checksum,
+                                size=first["size_in_bytes"], checksums=digest(sums))
+                mirror = dict(tag_name=f"guest-{kind}-1.0.0", target_commitish=revision, draft=False,
+                              prerelease=False, body=json.dumps(manifest), assets=[])
+                data["releases"] = [mirror]
+                responses.write_text(json.dumps(data))
+                assert "part count" in run(executable, "sync", "prod", good=False)
+                mirror["assets"].append(dict(id=42, state="uploaded", size=manifest["size"], name="guest.zip.0000"))
+                responses.write_text(json.dumps(data))
+                (work / "deny-attestation").touch()
+                assert "attestation verification failed" in run(executable, "sync", "prod", good=False)
+                (work / "deny-attestation").unlink()
+                run(executable, "import", "prod", "1", kind)
+                assert json.loads(incus("query", endpoint))["target"] == target
+                assert not run(executable, "sync", "prod").strip()
+                locked("incus", "--force-local", "--project", project, "image", "delete", target)
+                del data["releases"]
                 concurrent_catalog(work, executable, data, files, revision, kinds, incus, locked)
                 run("userdel", account)
                 shutil.rmtree(work)

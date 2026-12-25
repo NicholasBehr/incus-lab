@@ -6,5 +6,12 @@ fn main() -> std::io::Result<()> {
             format!("{}\n", serde_json::to_string_pretty(&topic.schema())?),
         )?;
     }
+    std::fs::write(
+        format!("schemas/{}.json", event_contract::release::TOPIC),
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&event_contract::release::ReleaseHint::schema())?
+        ),
+    )?;
     Ok(())
 }
