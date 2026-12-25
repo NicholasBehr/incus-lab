@@ -27,6 +27,10 @@ assert c.services.serviceTailscale.tcpForwards == { };
 assert c.services.serviceTailscale.tlsTerminatedUpstream == "tcp://127.0.0.1:19093";
 assert c.services.serviceTailscale.tlsTerminatedPort == 9092;
 assert c.networking.firewall.allowedTCPPorts == [ ];
-assert c.networking.firewall.interfaces.tailscale0.allowedTCPPorts == [ 9092 ];
+assert
+  builtins.sort builtins.lessThan c.networking.firewall.interfaces.tailscale0.allowedTCPPorts == [
+    9092
+    9094
+  ];
 assert !c.services.openssh.enable;
 true

@@ -118,6 +118,7 @@
       t3codeServer = pkgs.callPackage ./guests/t3code/package.nix { };
       t3codeCodex = pkgs.callPackage ./guests/t3code/codex.nix { };
       t3codeSkills = {
+        incus-observe = ./guests/t3code/skills/incus-observe;
         incus-test = ./guests/t3code/skills/incus-test;
         project-bootstrap = ./guests/t3code/skills/project-bootstrap;
       };

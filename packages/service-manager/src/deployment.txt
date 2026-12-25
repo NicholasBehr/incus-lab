@@ -26,6 +26,7 @@ Change a root
   jobs [--json]    follow JOB [--log | --json]
 
 Use the workstation for creation, escrow, Immich setup --admin and retirement.
+Use deploy setup NAME kafka on the pinned workstation to enable T3 observation and diagnostics.
 Use deploy setup kafka --github to rotate the GitHub release publisher secret.
 On the pinned workstation, deploy setup kafka enrolls or rotates the host SCRAM credential.
 Use backup restore NAME for a matching root and data, backup recover-host after host loss.

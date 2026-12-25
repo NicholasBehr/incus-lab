@@ -281,6 +281,49 @@ pub(crate) fn github_install(uid: &str, fp: &str, host: &str) -> Result<()> {
     Ok(())
 }
 
+// Only the local T3 guest is involved. Its tailnet identity authorizes
+// enrollment directly with the broker, wherever that broker is hosted.
+pub(crate) fn observer_setup(n: &str) -> Result<()> {
+    let (kind, uid, fp) = destination(name(n)?)?;
+    require(kind == "t3code", "Expected a T3 guest")?;
+    require(yes(&format!("Automatic diagnostics can incur model charges. Grant {n} read-only access via its kafka-reader tag and renew every 90 days?"))?, "Cancelled")?;
+    require(
+        runner()
+            .args(["with-lock", "--", BIN, "_observer", n, &uid, &fp])
+            .status()?
+            .success(),
+        "Inspect the observer and lifecycle marker before retrying",
+    )?;
+    require(
+        observer_status(n)? != "none",
+        "Check the reader tag and single online Kafka broker",
+    )?;
+    println!("Kafka observer ready on {n}");
+    Ok(())
+}
+
+fn observer_status(n: &str) -> Result<String> {
+    let slot = text(run(guest(n, "observe-enroll").arg("status"), &[])?)?;
+    require(
+        matches!(slot.trim(), "none" | "a" | "b"),
+        "Unexpected observer slot",
+    )?;
+    Ok(slot.trim().to_owned())
+}
+
+pub(crate) fn observer_install(n: &str, uid: &str, fp: &str) -> Result<()> {
+    let (kind, current, image) = destination(name(n)?)?;
+    require(
+        kind == "t3code" && current == uid && image == fp,
+        "Observer identity changed",
+    )?;
+    let result = text(run(guest(n, "observe-enroll").arg("enable"), &[])?)?;
+    require(
+        result.trim() == "installed",
+        "Check Tailscale reader authorization and broker availability",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

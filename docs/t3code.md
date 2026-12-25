@@ -151,3 +151,66 @@ path in `SHELL`. T3 uses that variable to choose the web terminal's shell; an
 inherited `nologin` shell exits as soon as the terminal opens. The shell and
 server environment are part of the immutable image. Shared dependency pins are
 documented in [dependencies](dependencies.md).
+
+## Read-only production observations
+
+Update the host and workstation first. Review and install Kafka 4.0 and T3
+2.3 or newer. On the pinned workstation finish `deploy setup kafka` and
+verify host publication. Add `tag:kafka-reader` alongside `tag:t3` using
+the [reader policy](kafka.md#one-broker-for-multiple-hosts). Then run
+`deploy setup t3-lab kafka` from the workstation targeting the T3 host.
+Replace t3-lab with the actual T3 instance name. Enrollment enables
+automatic diagnostics on that instance. Use one designated observer to
+avoid duplicate reports.
+
+The host checks the T3 guest identity under the lifecycle lock. The
+guest discovers the shared broker over Tailscale. The broker issues
+a dedicated SCRAM-SHA-512 principal with literal read grants for seven
+Incus topics and github.releases.v1. No consumer group grant is needed.
+A systemd probe authenticates over TLS before switching slots. The guest
+checks for renewal twice daily and rotates after 90 days. Repeat setup
+after restoring either side or for immediate rotation. Inspect a failed
+lifecycle marker before retrying. A rollback to an older Kafka image
+requires matching pre-enrollment data. Preserve newer writes first.
+
+The root-only directory `/persist/observer-client` holds the active secret.
+Only the dedicated feed and probe receive loaded client credentials. T3
+reads the SQLite projection in `/var/lib/incus-observe` and stores watches
+under its own userdata. Treat everyone with T3 account access as trusted
+to see cached telemetry and manage watches. No production Incus token
+is installed. Keep `incus-test` restricted to test.
+
+```console
+observe status
+observe health paperless
+observe history paperless --since 24h
+observe watch backup --host incus-lab --until completed
+observe watch health --guest paperless --until healthy
+observe watches
+observe cancel 1
+```
+
+Use `--host incus-lab` on reads and watches to select the source. The
+allowlist currently contains only incus-lab. GitHub hints appear on the
+first source. Fresh state requires an allowed source, valid record and
+timestamp, and matching current inventory for guests. Stale rows describe
+the past. The cache starts with at most 512 offsets per topic, resumes
+locally after restarts, and retains roughly 50,000 historical samples or
+seven days, trimming earlier under space pressure. Kafka compaction and
+sampling can hide transitions. Backup and deploy watches match newly
+finished jobs seen in operations, including manual runs. Health and
+deployment watches match a new qualifying observation. Watches expire
+after seven days. The history command reads only the local cache.
+
+The diagnostic rules in `guests/t3code/observer.nix` cover recent failed
+backup jobs and five minutes of continuously observed unhealthy state.
+The dispatcher checks every ten seconds and coalesces reports. It targets
+the existing `/var/lib/t3code/projects/incus-lab` checkout. A dedicated
+thread avoids inadvertently answering an approval in an existing session.
+Only fixed diagnostic prompts and validated identifiers cross that boundary.
+T3 uses the project's configured provider and permissions. The read-only
+prompt provides guidance only. Allow for inference costs.
+Delivery is limited to six batches per hour. Pending requests expire after
+15 minutes. Inspect uncertain attempts with `observe watches` before
+retrying manually. Stop observe-dispatch.service to suspend delivery
+until restart. An independent external probe is needed for host outages.

@@ -24,6 +24,12 @@ let
           echo '{"BackendState":"NeedsLogin","HaveNodeKey":false}'
         fi
         ;;
+      "whois --json "*)
+        ip="''${3%:*}"
+        tag=tag:kafka-reader
+        if test -e /run/deny-reader; then tag=tag:app; fi
+        printf '{"Node":{"StableID":"nFixture","Tags":["%s"],"Addresses":["%s/32"]}}\n' "$tag" "$ip"
+        ;;
       "serve reset")
         ${ctl} stop fixture-kafka.service
         ;;
@@ -48,7 +54,13 @@ in
     Type = lib.mkForce "simple";
     ExecStart = lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
   };
-  networking.firewall.interfaces.eth0.allowedTCPPorts = [ 9092 ];
+  # The synthetic CLI reads a state file instead of talking to tailscaled.
+  systemd.services.kafka-readers.serviceConfig.InaccessiblePaths = lib.mkForce [ ];
+  systemd.services.kafka-readers.environment.READER_INTERFACE = lib.mkForce "eth0";
+  networking.firewall.interfaces.eth0.allowedTCPPorts = [
+    9092
+    9094
+  ];
   systemd.services.fixture-kafka.serviceConfig = {
     ExecStart = "${pkgs.socat}/bin/socat OPENSSL-LISTEN:9092,bind=10.78.0.2,fork,reuseaddr,cert=/persist/kafka/fixture.pem,key=/persist/kafka/fixture.key,verify=0 TCP4:127.0.0.1:19093";
     Restart = "on-failure";

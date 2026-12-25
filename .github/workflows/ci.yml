@@ -48,6 +48,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           python3 tests/test-guest-releases.py
+          python3 tests/test-observe.py
+          python3 tests/test-reader.py
           bash tests/deploy-guest-mirror.sh
           bash tests/release-notify.sh
           python3 tests/event-contracts.py "$BASE"

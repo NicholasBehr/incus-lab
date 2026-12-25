@@ -549,6 +549,12 @@ fn enroll_kafka(cfg: &Value, profile: &Path) -> Result<()> {
 }
 
 fn deploy(cfg: &Value, args: &[&str], profile: &Path) -> Result<()> {
+    if let ["setup", n, "kafka"] = args {
+        api::terminal()?;
+        let mut pinned = cfg.clone();
+        api::pin_machine(&mut pinned, profile, "kafka")?;
+        return remote(&pinned, &["fleet", "setup", name(n)?, "kafka"]);
+    }
     if args == ["setup", "kafka", "--github"] {
         return github_publisher(cfg, profile);
     }
