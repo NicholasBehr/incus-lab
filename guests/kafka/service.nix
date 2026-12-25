@@ -45,36 +45,26 @@ let
     ${pkgs.systemd}/bin/systemctl is-active --quiet kafka-topics.service
     exec ${manage} check
   '';
-  # Create and setup check the contract before interactive network enrollment.
-  # Keep the independently sampled guest-health report strict throughout.
-  bootstrap = pkgs.writeShellScriptBin "kafka-deployment-health" ''
+  enroll = pkgs.writeShellScriptBin "kafka-enroll" ''
     set -eu
-    bin=/run/current-system/sw/bin
-    "$bin/guest-state" status
-    if [[ ! -e /persist/kafka && ! -L /persist/kafka ]]; then
-      state=$("$bin/enroll-service" status tailscale 2>/dev/null || true)
-      if [[ "$state" == "tailscale: not enrolled" ]]; then
-        echo "Initial setup only. Broker unavailable until Tailscale and Kafka TLS provisioning." >&2
-        exit 0
-      fi
-    fi
-    exec "$bin/guest-health"
+    export PATH=/run/current-system/sw/bin
+    guest-state status >/dev/null
+    exec ${python}/bin/python3 ${./topics.py} ${topics} enroll "$@"
+  '';
+  bootstrap = pkgs.writeShellScriptBin "kafka-deployment-health" ''
+    exec /run/current-system/sw/bin/guest-health
   '';
   properties = pkgs.writeText "kraft.properties" ''
     process.roles=broker,controller
     node.id=1
     controller.quorum.voters=1@127.0.0.1:9093
-    listeners=INTERNAL://127.0.0.1:19092,CONTROLLER://127.0.0.1:9093,EVENTS://${
-      if synthetic then "0.0.0.0" else "127.0.0.1"
-    }:9092
+    listeners=INTERNAL://127.0.0.1:19092,CONTROLLER://127.0.0.1:9093,EVENTS://127.0.0.1:19093
     controller.listener.names=CONTROLLER
     inter.broker.listener.name=INTERNAL
-    listener.security.protocol.map=CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EVENTS:SSL
-    listener.name.events.ssl.client.auth=required
-    listener.name.events.ssl.keystore.type=PEM
-    listener.name.events.ssl.keystore.location=/run/kafka/server.pem
-    listener.name.events.ssl.truststore.type=PEM
-    listener.name.events.ssl.truststore.location=/run/kafka/ca.pem
+    listener.security.protocol.map=CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EVENTS:SASL_PLAINTEXT
+    listener.name.events.sasl.enabled.mechanisms=SCRAM-SHA-512
+    listener.name.events.scram-sha-512.sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required;
+    connections.max.reauth.ms=300000
     authorizer.class.name=org.apache.kafka.metadata.authorizer.StandardAuthorizer
     super.users=User:ANONYMOUS
     allow.everyone.if.no.acl.found=false
@@ -114,6 +104,7 @@ in
     server
     python
     health
+    enroll
   ]
   ++ lib.optional (!synthetic) bootstrap;
   services.incusGuestPersistence = {
@@ -132,7 +123,8 @@ in
     enable = true;
     tag = "tag:kafka";
     stateDirectory = "/persist/tailscale";
-    tcpForwards."9092" = "tcp://127.0.0.1:9092";
+    tlsTerminatedPort = 9092;
+    tlsTerminatedUpstream = "tcp://127.0.0.1:19093";
     upstreamServices = [ "kafka-topics.service" ];
   };
   services.serviceEnrollment = lib.mkIf (!synthetic) {
@@ -148,10 +140,9 @@ in
   };
   users.groups.broker.gid = 27801;
   systemd.services.service-tailscale-serve = lib.mkIf (!synthetic) {
-    unitConfig.ConditionPathExists = "/persist/kafka/tls/server.key";
+    unitConfig.ConditionPathExists = "/persist/kafka/hostname";
   };
   systemd.services.kafka = {
-    unitConfig.ConditionPathExists = "/persist/kafka";
     wantedBy = [ "multi-user.target" ];
     wants = [ "kafka-topics.service" ];
     path = [
@@ -159,7 +150,6 @@ in
       pkgs.coreutils
       pkgs.gnugrep
       pkgs.findutils
-      pkgs.openssl
     ];
     environment = {
       KAFKA_HEAP_OPTS = "-Xms256m -Xmx768m";
@@ -174,42 +164,45 @@ in
       LimitNOFILE = 65536;
       Restart = "on-failure";
       RestartSec = 30;
-      ExecStopPost = "+${pkgs.coreutils}/bin/rm -rf -- /run/kafka-tls";
       ExecStartPre = lib.mkAfter [
         "+${pkgs.writeShellScript "prepare-kafka" ''
           set -eu
           test "$(findmnt -n -M /persist -o FSTYPE)" = zfs
-          install -d -m 0755 -o root -g root /persist/kafka
-          install -d -m 0700 -o broker -g broker /persist/kafka/kraft /persist/kafka/logs
-          # Incus can suppress systemd LoadCredential in unprivileged containers.
-          # Use a fresh root-owned path outside the writable broker directory.
-          rm -rf -- /run/kafka-tls
-          install -d -m 0750 -o root -g broker /run/kafka-tls
-          cd /persist/kafka/tls
-          test "$(pwd -P)" = /persist/kafka/tls
-          for file in server.key server.pem ca.pem hostname; do
-            test -f "$file" && test ! -L "$file" || exit 1
-            install -m 0640 -o root -g broker "$file" /run/kafka-tls/
+          cd /persist
+          for name in kafka kafka/kraft kafka/logs kafka/hostname .kafka-initialized; do
+            test ! -L "$name"
           done
+          # A new guest, including a Tailscale-only 1.1 installation, has
+          # no Kafka directory. Never format over an incomplete existing pair.
+          if [[ ! -e kafka && ! -e .kafka-initialized ]]; then
+            install -d -m 0755 -o root -g root kafka
+            install -d -m 0700 -o broker -g broker kafka/kraft kafka/logs
+            touch .kafka-initialized
+            touch /run/kafka/initialize
+          else
+            test -s kafka/kraft/meta.properties
+            test -s kafka/logs/meta.properties
+            touch .kafka-initialized
+          fi
         ''}"
       ];
     };
     script = ''
       set -eu
-      cd /run/kafka-tls
-      host=$(cat hostname)
-      [[ $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$ ]]
-      openssl verify -CAfile ca.pem -purpose sslserver ${
-        if synthetic then "-verify_ip" else "-verify_hostname"
-      } "$host" server.pem
-      cat server.key server.pem >/run/kafka/server.pem
-      cp ca.pem /run/kafka/ca.pem
       cd /run/kafka
+      # Until enrollment only the guest can connect. Keep broker startup
+      # independent of Tailscale and DNS during an isolated root upgrade.
+      endpoint=127.0.0.1:19093
+      if test -e /persist/kafka/hostname; then
+        host=$(cat /persist/kafka/hostname)
+        [[ $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$ ]]
+        endpoint="$host:9092"
+      fi
       cat ${properties} >server.properties
-      echo "advertised.listeners=INTERNAL://127.0.0.1:19092,EVENTS://$host:9092" >>server.properties
+      echo "advertised.listeners=INTERNAL://127.0.0.1:19092,EVENTS://$endpoint" >>server.properties
       a=/persist/kafka/kraft
       b=/persist/kafka/logs
-      if [ -z "$(find "$a" "$b" -mindepth 1 -print -quit)" ]; then
+      if test -e initialize; then
         id=$(${server}/bin/kafka-storage.sh random-uuid)
         ${server}/bin/kafka-storage.sh format --cluster-id "$id" --config /run/kafka/server.properties
       fi
@@ -219,7 +212,6 @@ in
     '';
   };
   systemd.services.kafka-topics = {
-    unitConfig.ConditionPathExists = "/persist/kafka";
     requires = [ "kafka.service" ];
     after = [ "kafka.service" ];
     partOf = [ "kafka.service" ];

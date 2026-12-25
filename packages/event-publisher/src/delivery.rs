@@ -23,22 +23,44 @@ impl ProducerContext for Receipts {
         }
     }
 }
-fn connect(broker: &str) -> Result<BaseProducer<Receipts>> {
-    let dir = PathBuf::from(env::var("CREDENTIALS_DIRECTORY")?);
-    let mut client = ClientConfig::new();
-    for (opt, file) in [
-        ("ssl.ca.location", "ca.pem"),
-        ("ssl.certificate.location", "client.pem"),
-        ("ssl.key.location", "client.key"),
+fn credential(input: &str) -> Result<&str> {
+    let line = input.strip_suffix('\n').unwrap_or(input);
+    if line.is_empty() || line.len() > 256 || !line.bytes().all(|c| c.is_ascii_graphic()) {
+        return Err("invalid Kafka SCRAM credential".into());
+    }
+    Ok(line)
+}
+
+#[test]
+fn reject_malformed_credentials_without_disclosing_contents() {
+    for bad in [
+        "",
+        "\n",
+        " secret",
+        "secret\nextra",
+        "secret\0",
+        "secret\r\n",
     ] {
-        client.set(
-            opt,
-            dir.join(file).to_str().ok_or("invalid credential path")?,
+        assert_eq!(
+            credential(bad).unwrap_err().to_string(),
+            "invalid Kafka SCRAM credential"
         );
     }
-    Ok(client
+    assert_eq!(credential("example+value=\n").unwrap(), "example+value=");
+}
+
+fn connect(broker: &str, ca: &str) -> Result<BaseProducer<Receipts>> {
+    let dir = PathBuf::from(env::var("CREDENTIALS_DIRECTORY")?);
+    let username = fs::read_to_string(dir.join("username"))?;
+    let password = fs::read_to_string(dir.join("password"))?;
+    Ok(ClientConfig::new()
         .set("bootstrap.servers", broker)
-        .set("security.protocol", "ssl")
+        .set("security.protocol", "SASL_SSL")
+        .set("sasl.mechanism", "SCRAM-SHA-512")
+        .set("sasl.username", credential(&username)?)
+        .set("sasl.password", credential(&password)?)
+        .set("ssl.ca.location", ca)
+        .set("enable.ssl.certificate.verification", "true")
         .set("ssl.endpoint.identification.algorithm", "https")
         .set("acks", "all")
         .set("retries", "0")
@@ -47,8 +69,8 @@ fn connect(broker: &str) -> Result<BaseProducer<Receipts>> {
         .set("allow.auto.create.topics", "false")
         .create_with_context(Receipts::default())?)
 }
-pub fn doctor(broker: &str) -> Result<()> {
-    let p = connect(broker)?;
+pub fn doctor(broker: &str, ca: &str) -> Result<()> {
+    let p = connect(broker, ca)?;
     let metadata = p.client().fetch_metadata(None, Duration::from_secs(6))?;
     for t in ALL {
         if !metadata.topics().iter().any(|m| {
@@ -62,22 +84,29 @@ pub fn doctor(broker: &str) -> Result<()> {
     }
     Ok(())
 }
-pub fn send(topic: Topic, host: &str, broker: &str) -> Result<()> {
-    let p = connect(broker)?;
+pub fn send(topic: Topic, host: &str, broker: &str, ca: &str) -> Result<()> {
+    let p = connect(broker, ca)?;
     let name = topic.name();
+    let mut keys = keys::Keys::open(topic, host)?;
     let mut sent = 0;
     for line in io::stdin().lock().lines() {
         let line = line?;
+        if let (Some(state), Some(count)) = (&mut keys, line.strip_prefix("END ")) {
+            state.finish(count.parse()?)?;
+            continue;
+        }
         if line.len() > 512 * 1024 {
             return Err("sample too large".into());
         }
         let obs: Observation = serde_json::from_str(&line)?;
-        if obs.source != host
-            || obs.schema != 1
-            || obs.valid_for_seconds != topic.ttl()
-            || now().abs_diff(obs.observed_at_ms) > topic.ttl() * 1000
-        {
-            return Err("invalid or expired observation".into());
+        topic.validate(&obs, host, now())?;
+        if let Some(state) = &mut keys {
+            state.observe(&obs)?;
+        }
+        // Serialize the validated value so duplicate JSON keys cannot reach consumers.
+        let line = serde_json::to_vec(&obs)?;
+        if line.len() > 512 * 1024 {
+            return Err("sample too large".into());
         }
         p.send(BaseRecord::to(&name).key(&obs.key()).payload(&line))
             .map_err(|(e, _)| e)?;
@@ -86,11 +115,23 @@ pub fn send(topic: Topic, host: &str, broker: &str) -> Result<()> {
     if sent == 0 {
         return Err("no observations collected".into());
     }
+    if let Some(state) = &keys {
+        for guest in state.removed()? {
+            let key = format!("{host}/guest/{guest}");
+            // A Kafka tombstone has a key and no payload, not JSON null.
+            p.send(BaseRecord::<str, [u8]>::to(&name).key(&key))
+                .map_err(|(e, _)| e)?;
+            sent += 1;
+        }
+    }
     p.flush(Duration::from_secs(5))?;
     let ack = p.client().context().0.load(Ordering::Relaxed);
     println!("{name}  {ack}/{sent} acknowledged");
     if ack != sent {
         return Err("unconfirmed observations discarded".into());
+    }
+    if let Some(state) = keys {
+        state.commit()?;
     }
     Ok(())
 }

@@ -23,7 +23,9 @@ assert deployment.health == [ [ "/run/current-system/sw/bin/kafka-deployment-hea
 assert c.services.guestHealth.checks ? broker;
 assert c.services.serviceTailscale.stateDirectory == "/persist/tailscale";
 assert c.services.serviceTailscale.tag == "tag:kafka";
-assert c.services.serviceTailscale.tcpForwards == { "9092" = "tcp://127.0.0.1:9092"; };
+assert c.services.serviceTailscale.tcpForwards == { };
+assert c.services.serviceTailscale.tlsTerminatedUpstream == "tcp://127.0.0.1:19093";
+assert c.services.serviceTailscale.tlsTerminatedPort == 9092;
 assert c.networking.firewall.allowedTCPPorts == [ ];
 assert c.networking.firewall.interfaces.tailscale0.allowedTCPPorts == [ 9092 ];
 assert !c.services.openssh.enable;

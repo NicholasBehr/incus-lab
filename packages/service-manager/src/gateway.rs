@@ -243,6 +243,10 @@ pub fn main(argv: &[String]) -> Result<()> {
             print!("{DEPLOY}");
             return Ok(());
         }
+        ["_kafka", uid, fp, host, work] if root => {
+            return deployment::kafka::install(uid, fp, host, Path::new(work))
+        }
+        ["_rotate-kafka"] if root => return deployment::kafka::rotate(true),
         ["_bootstrap", n] if root => return deployment::receive_admin(name(n)?),
         ["_setup", n, uid, fp] | ["_setup", n, uid, fp, _] if root => {
             return deployment::configure(name(n)?, uid, hexid(fp, 64)?, a.get(4).copied())
@@ -250,6 +254,12 @@ pub fn main(argv: &[String]) -> Result<()> {
         ["_machine", tail @ ..] if root => return machine::internal(tail),
         ["_worker", id] if root => return self::Job(hexid(id, 16)?).worker(),
         [mode @ ("_remote" | "_plain" | "_mono"), host, tail @ ..] => {
+            if matches!(tail, ["fleet", "setup", "kafka", "scram"]) {
+                require(
+                    host.contains(':'),
+                    "Kafka enrollment requires a pinned machine",
+                )?;
+            }
             let host = if let Some((logical, id)) = host.split_once(':') {
                 require(
                     fs::read_to_string("/etc/machine-id")?.trim() == hexid(id, 32)?,
@@ -281,7 +291,7 @@ pub fn main(argv: &[String]) -> Result<()> {
         match args {
             [verb @ ("inventory" | "audit" | "enroll" | "init" | "profile" | "check-profile" | "evidence" | "revoke-writer" | "rotate-writer" | "compact" | "recover-host" | "--profile"), ..] =>
                 return Err(format!("Run backup {verb} on your trusted workstation with 1Password. For host-side checks use backup doctor.").into()),
-            ["fleet", "host", "setup", ..] | ["fleet", "create", ..] | ["fleet","setup",_, "--admin"] =>
+            ["fleet","setup","kafka","scram"] | ["fleet", "host", "setup", ..] | ["fleet", "create", ..] | ["fleet","setup",_, "--admin"] =>
                 return Err("Start this deploy command on your trusted workstation.".into()),
             _ => {}
         }

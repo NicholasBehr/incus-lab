@@ -15,6 +15,8 @@ serviceRustPlatform.buildRustPackage {
       ./Cargo.toml
       ./Cargo.lock
       ./src
+      ./contract
+      ./schemas
       ../operation-progress
     ];
   };

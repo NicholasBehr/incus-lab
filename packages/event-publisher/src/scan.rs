@@ -289,6 +289,12 @@ fn guest_data(t: Topic, g: &Value, report: &Value) -> Value {
                     }
                 })
                 .unwrap_or(json!({"status":"unknown"}));
+            if t == Topic::Backup {
+                // Only expose the check time. Repository and catalog IDs stay local.
+                if let Some(time) = entry.and_then(|e| e["repository_check"]["time"].as_u64()) {
+                    data["repository_check"] = json!(time);
+                }
+            }
             if t == Topic::Deployment {
                 data["image"] = cfg["volatile.base_image"].clone();
                 data["revision"] = cfg["user.service.revision"].clone();

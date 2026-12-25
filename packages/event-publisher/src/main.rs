@@ -1,8 +1,9 @@
-//! Stateless host observations. Only the unprivileged pipe reader can send.
+//! Fresh host observations. Only the unprivileged pipe reader can send.
 mod delivery;
+mod keys;
 mod scan;
+use event_contract::{valid, Observation, Topic, ALL};
 use operation_progress::now;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     env, fs,
@@ -11,77 +12,68 @@ use std::{
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Topic {
-    Health,
-    Resources,
-    Storage,
-    Backup,
-    Deployment,
-    Operations,
-    Inventory,
+fn managed_endpoint(contents: &str) -> Result<String> {
+    let hostname = contents.strip_suffix('\n').unwrap_or(contents);
+    let (node, tailnet) = hostname
+        .strip_suffix(".ts.net")
+        .and_then(|s| s.split_once('.'))
+        .ok_or("expected Kafka tailnet hostname")?;
+    let valid_node = node == "kafka"
+        || node
+            .strip_prefix("kafka-")
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+    if !valid_node
+        || node.len() > 63
+        || !(1..=63).contains(&tailnet.len())
+        || tailnet.starts_with('-')
+        || tailnet.ends_with('-')
+        || !tailnet
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err("invalid Kafka tailnet hostname".into());
+    }
+    Ok(format!("{hostname}:9092"))
 }
-const ALL: [Topic; 7] = [
-    Topic::Health,
-    Topic::Resources,
-    Topic::Storage,
-    Topic::Backup,
-    Topic::Deployment,
-    Topic::Operations,
-    Topic::Inventory,
-];
-impl Topic {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Health => "health",
-            Self::Resources => "resources",
-            Self::Storage => "storage",
-            Self::Backup => "backup",
-            Self::Deployment => "deployment",
-            Self::Operations => "operations",
-            Self::Inventory => "inventory",
-        }
+
+fn endpoint(cfg: &Value) -> Result<String> {
+    if let Some(addr) = cfg["broker"].as_str() {
+        return Ok(addr.to_owned());
     }
-    fn name(self) -> String {
-        format!("incus.{}.v1", self.label())
-    }
-    fn parse(s: &str) -> Result<Self> {
-        ALL.into_iter()
-            .find(|t| t.label() == s)
-            .ok_or_else(|| "unknown topic".into())
-    }
-    fn ttl(self) -> u64 {
-        match self {
-            Self::Operations => 40,
-            Self::Health => 120,
-            _ => 180,
-        }
-    }
+    let dir = std::path::PathBuf::from(env::var("CREDENTIALS_DIRECTORY")?);
+    managed_endpoint(&fs::read_to_string(dir.join("hostname"))?)
 }
-#[derive(Serialize, Deserialize)]
-struct Observation {
-    schema: u8,
-    source: String,
-    subject: String,
-    observed_at_ms: u64,
-    valid_for_seconds: u64,
-    data: Value,
-}
-impl Observation {
-    fn key(&self) -> String {
-        format!("{}/{}", self.source, self.subject)
+
+#[test]
+fn enrollment_supplies_one_magicdns_name_without_a_port() {
+    for host in ["kafka.lab.ts.net", "kafka-1.home-lab.ts.net"] {
+        assert_eq!(
+            managed_endpoint(&format!("{host}\n")).unwrap(),
+            format!("{host}:9092")
+        );
     }
-}
-fn valid(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 128
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    for bad in [
+        "kafka.ts.net",
+        "kafka-.a.ts.net",
+        "kafka.-a.ts.net",
+        "kafka.lab.ts.net:9092",
+        "kafka.lab.ts.net,other",
+        "other.lab.ts.net",
+        "kafka.extra.lab.ts.net",
+        "kafka.lab.ts.net\nkafka.lab.ts.net",
+    ] {
+        assert!(managed_endpoint(bad).is_err(), "{bad}");
+    }
+    assert_eq!(
+        endpoint(&json!({"broker":"192.0.2.1:9092"})).unwrap(),
+        "192.0.2.1:9092"
+    );
 }
 const HELP: &str = "events  •  Incus state observations
   status [--json]     Timer, outcome and age per topic
+  schema TOPIC        Export the JSON Schema for a topic
   sample TOPIC        Inspect fresh observations locally
-  doctor              Check TLS and Kafka topic metadata
+  doctor              Check TLS, SCRAM and Kafka topic metadata
   publish             Collect and publish all topics now
 
 Topics  health resources storage backup deployment operations inventory
@@ -195,27 +187,63 @@ fn run() -> Result<()> {
         println!("{HELP}");
         return Ok(());
     }
+    if let ["schema", topic] = args.as_slice() {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&Topic::parse(topic)?.schema())?
+        );
+        return Ok(());
+    }
     let cfg: Value = serde_json::from_slice(&fs::read("/etc/incus-events.json")?)?;
     let host = cfg["host"]
         .as_str()
         .filter(|s| valid(s))
         .ok_or("invalid host")?;
-    let broker = cfg["broker"].as_str().ok_or("missing broker")?;
+    let ca = match cfg["testCAFile"].as_str() {
+        Some(path) if host == "backup-guests-lab" => path,
+        Some(_) => return Err("unexpected Kafka test CA".into()),
+        None => "/etc/ssl/certs/ca-bundle.crt",
+    };
+    let awaiting_setup = || {
+        cfg["requiredFiles"].as_array().is_some_and(|files| {
+            files.iter().any(|v| {
+                !v.as_str()
+                    .and_then(|p| fs::metadata(p).ok())
+                    .is_some_and(|m| m.is_file() && m.len() > 0)
+            })
+        })
+    };
+    const SETUP: &str =
+        "Kafka credentials missing or inaccessible. Run deploy setup kafka on the workstation.";
     match args.as_slice() {
-        ["status"] | ["status", "--json"] => status(args.len() == 2),
-        ["sample", topic] => {
+        ["status"] | ["status", "--json"] => {
+            if args.len() == 1 && awaiting_setup() {
+                println!("{SETUP}");
+            }
+            status(args.len() == 2)
+        }
+        ["sample" | "_sample", topic] => {
             let t = Topic::parse(topic)?;
             let out = io::stdout();
             let mut stdout = out.lock();
-            for obs in scan::collect(t, host)? {
-                serde_json::to_writer(&mut stdout, &obs)?;
+            let rows = scan::collect(t, host)?;
+            for obs in &rows {
+                t.validate(obs, host, now())?;
+                serde_json::to_writer(&mut stdout, obs)?;
                 writeln!(stdout)?;
+            }
+            if args[0] == "_sample" {
+                // EOF alone could mean a failed sampler or a truncated pipe.
+                writeln!(stdout, "END {}", rows.len())?;
             }
             Ok(())
         }
-        ["_send", topic] => delivery::send(Topic::parse(topic)?, host, broker),
-        ["_doctor"] => delivery::doctor(broker),
+        ["_send", topic] => delivery::send(Topic::parse(topic)?, host, &endpoint(&cfg)?, ca),
+        ["_doctor"] => delivery::doctor(&endpoint(&cfg)?, ca),
         ["doctor" | "publish"] => {
+            if awaiting_setup() {
+                return Err(SETUP.into());
+            }
             let mut cmd = Command::new("systemctl");
             cmd.arg("start");
             if args[0] == "doctor" {
@@ -231,7 +259,9 @@ fn run() -> Result<()> {
                 return Err("check journalctl -u 'incus-events-*'".into());
             }
             if args[0] == "doctor" {
-                println!("Kafka metadata and leaders verified for seven topics.")
+                println!(
+                    "TLS, SCRAM authentication, metadata and leaders verified for seven topics."
+                )
             }
             Ok(())
         }

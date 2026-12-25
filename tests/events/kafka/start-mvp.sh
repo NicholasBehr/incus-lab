@@ -13,12 +13,12 @@ i config device override kafka-test eth0 ipv4.address="$address"
 i start kafka-test
 mkdir certs
 (cd certs && PATH="$(dirname "$(find /nix/store -name openssl -type f -path '*/bin/openssl' -print -quit)"):$PATH" bash ../tls.sh "$address")
+install -D -m644 certs/ca.pem /var/lib/kafka-test.pem
 sleep 8
-i exec kafka-test -- bash -lec '
-  findmnt -M /persist
-  chmod 0755 /persist
-  echo test:kafka-test:persist:kafka-test-persist >/persist/.incus-service-volume
-  install -d -m 700 /persist/kafka/tls
-'
-i file push certs/{ca.pem,server.pem,server.key,hostname} kafka-test/persist/kafka/tls/
-i exec kafka-test -- bash -lec 'systemctl restart incus-guest-persistence kafka kafka-topics; guest-health --json'
+i exec kafka-test -- /run/current-system/sw/bin/bash -lec 'guest-state prepare --initialize'
+i restart kafka-test --timeout 120
+sleep 8
+i exec kafka-test -- /run/current-system/sw/bin/bash -lec 'systemctl start kafka-topics; kafka-health'
+incus --project test exec kafka-test -- /run/current-system/sw/bin/kafka-enroll apply incus-lab-a --loopback <certs/password
+i file push certs/{ca.pem,server.key,hostname} kafka-test/persist/kafka/
+i exec kafka-test -- /run/current-system/sw/bin/bash -lec 'systemctl restart kafka kafka-topics fixture-kafka; guest-health --json'

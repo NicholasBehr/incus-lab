@@ -455,7 +455,17 @@ fn bootstrap(cfg: &Value, n: &str) -> Result<()> {
     )
 }
 
-fn deploy(cfg: &Value, args: &[&str]) -> Result<()> {
+fn enroll_kafka(cfg: &Value, profile: &Path) -> Result<()> {
+    let mut pinned = cfg.clone();
+    api::pin_machine(&mut pinned, profile, "kafka")?;
+    remote(&pinned, &["fleet", "setup", "kafka", "scram"])
+}
+
+fn deploy(cfg: &Value, args: &[&str], profile: &Path) -> Result<()> {
+    if matches!(args, ["setup", "kafka"] | ["setup", "kafka", "scram"]) {
+        api::terminal()?;
+        return enroll_kafka(cfg, profile);
+    }
     let command = [&["fleet"][..], args].concat();
     if streaming(&command) {
         return remote(cfg, &command);
@@ -548,6 +558,9 @@ fn deploy(cfg: &Value, args: &[&str]) -> Result<()> {
             );
             std::process::exit(3)
         }
+        if n == "kafka" {
+            return enroll_kafka(cfg, profile);
+        }
         return remote(cfg, &["fleet", "setup", n]);
     }
     result
@@ -600,10 +613,10 @@ pub fn main(argv: &[String]) -> Result<()> {
         return remote(&cfg, &command);
     }
     if deploying {
-        return deploy(&cfg, args);
+        return deploy(&cfg, args, &path);
     }
     match args {
-        ["deploy", "create" | "resume", ..] => return deploy(&cfg, &args[1..]),
+        ["deploy", "create" | "resume", ..] => return deploy(&cfg, &args[1..], &path),
         ["run" | "verify" | "status" | "doctor" | "health" | "history" | "prune" | "migration"
         | "jobs" | "follow" | "cancel" | "restore", ..] => return remote(&cfg, args),
         ["enroll", n, "--plan"] => return remote(&cfg, &["onboard", n, "--plan"]),

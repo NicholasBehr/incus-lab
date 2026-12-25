@@ -11,9 +11,15 @@
     (modulesPath + "/virtualisation/incus-virtual-machine.nix")
     ../modules/nixos/incus.nix
     ../modules/nixos/backup-guests.nix
+    ../modules/nixos/incus-events.nix
     ../modules/nixos/networking/incus.nix
     ../hosts/incus-lab/incus.nix
   ];
+
+  services.incusEvents = {
+    enable = true;
+    testCAFile = "/var/lib/kafka-test.pem";
+  };
 
   networking = {
     hostName = "backup-guests-lab";

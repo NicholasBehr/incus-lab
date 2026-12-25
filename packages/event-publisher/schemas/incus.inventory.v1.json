@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "properties": {
+        "data": {
+          "properties": {
+            "instances": {
+              "items": {
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string"
+                  },
+                  "tailscale_dns": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "id",
+                  "type",
+                  "state"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "tailscale_dns": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "instances"
+          ],
+          "title": "Inventory",
+          "type": "object"
+        },
+        "subject": {
+          "const": "host"
+        }
+      }
+    }
+  ],
+  "properties": {
+    "data": true,
+    "observed_at_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "schema": {
+      "const": 1
+    },
+    "source": {
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "valid_for_seconds": {
+      "const": 180
+    }
+  },
+  "required": [
+    "schema",
+    "source",
+    "subject",
+    "observed_at_ms",
+    "valid_for_seconds",
+    "data"
+  ],
+  "title": "incus.inventory.v1",
+  "type": "object"
+}

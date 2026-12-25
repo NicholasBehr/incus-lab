@@ -1,10 +1,17 @@
 """Local-only Kafka administration and a bounded, read-only readiness check."""
 
 import json
+from pathlib import Path
+import re
+import secrets
+import subprocess
 import sys
+import tempfile
+
 
 from confluent_kafka.admin import (
     AclBinding,
+    AclBindingFilter,
     AclOperation,
     AclPermissionType,
     AdminClient,
@@ -14,12 +21,17 @@ from confluent_kafka.admin import (
     NewTopic,
     ResourcePatternType,
     ResourceType,
+    ScramCredentialInfo,
+    ScramMechanism,
+    UserScramCredentialUpsertion,
 )
 
 admin = AdminClient({"bootstrap.servers": "127.0.0.1:19092"})
 with open(sys.argv[1]) as definition:
     topics = json.load(definition)
-apply = sys.argv[2] == "apply"
+writers = {"incus-lab-a", "incus-lab-b"}
+mechanism = ScramMechanism.SCRAM_SHA_512
+hostname = Path("/persist/kafka/hostname")
 
 
 def reconcile():
@@ -50,24 +62,153 @@ def reconcile():
             changes, request_timeout=10
         ).values():
             result.result()
-    grants = [
+
+
+def credentials():
+    users = admin.describe_user_scram_credentials(request_timeout=5).result()
+    for user, entry in users.items():
+        info = entry.scram_credential_infos
+        if (user not in writers or len(info) != 1 or info[0].mechanism != mechanism
+                or info[0].iterations < 8192):
+            raise SystemExit("unexpected Kafka credential")
+    return set(users)
+
+
+def grants(users):
+    return {
         AclBinding(
-            ResourceType.TOPIC,
-            name,
-            ResourcePatternType.LITERAL,
-            "User:CN=incus-publisher",
-            "*",
-            AclOperation.WRITE,
-            AclPermissionType.ALLOW,
+            ResourceType.TOPIC, name, ResourcePatternType.LITERAL,
+            "User:" + user, "*", AclOperation.WRITE, AclPermissionType.ALLOW,
         )
-        for name in topics
-    ]
-    for result in admin.create_acls(grants, request_timeout=10).values():
-        result.result()
+        for user in users for name in topics
+    }
 
 
-if apply:
+def managed_acls():
+    query = AclBindingFilter(
+        ResourceType.ANY, None, ResourcePatternType.ANY, None, None,
+        AclOperation.ANY, AclPermissionType.ANY,
+    )
+    current = set(admin.describe_acls(query, request_timeout=5).result())
+    if current - grants(writers | {"CN=incus-publisher"}):
+        raise SystemExit("unexpected Kafka ACL")
+    return current
+
+
+def update_acls(users):
+    current = managed_acls()
+    expected = grants(users)
+    if current != expected:
+        # Only retire grants that this broker owns, including the 1.x role.
+        extra = current - expected
+        if extra:
+            remove = [
+                AclBindingFilter(a.restype, a.name, a.resource_pattern_type,
+                                 a.principal, a.host, a.operation, a.permission_type)
+                for a in extra
+            ]
+            for result in admin.delete_acls(remove, request_timeout=10).values():
+                result.result()
+        if expected - current:
+            for result in admin.create_acls(list(expected - current), request_timeout=10).values():
+                result.result()
+
+    if managed_acls() != expected:
+        raise SystemExit("publisher ACL mismatch")
+
+
+def authorized(migrate=False):
+    # ACLs select live slots. An inactive slot may have a randomized verifier.
+    current = managed_acls()
+    users = {acl.principal.removeprefix("User:") for acl in current}
+    if migrate and "CN=incus-publisher" in users:
+        users.remove("CN=incus-publisher")
+        update_acls(users)
+        current = managed_acls()
+    if current != grants(users) or not users <= credentials():
+        raise SystemExit("publisher credential or ACL mismatch")
+    return users
+
+
+def set_password(user, password):
+    change = UserScramCredentialUpsertion(
+        user, ScramCredentialInfo(mechanism, 8192), password
+    )
+    admin.alter_user_scram_credentials([change], request_timeout=10)[user].result()
+
+
+def advertise(host):
+    if host == "--loopback":
+        identity = json.loads(subprocess.check_output(["guest-state", "identity"]))
+        if identity["project"] != "test" or hostname.exists():
+            raise SystemExit("loopback setup requires an isolated test guest")
+        return
+    if not re.fullmatch(r"[a-z0-9-]+[.][a-z0-9-]+[.]ts[.]net", host):
+        raise SystemExit("invalid broker name")
+    state = json.loads(subprocess.check_output(["tailscale", "status", "--json"]))
+    if (state["Self"]["DNSName"].rstrip(".") != host or not state["Self"]["Online"]
+            or "tag:kafka" not in state["Self"]["Tags"]):
+        raise SystemExit("broker identity mismatch")
+    if hostname.exists():
+        if hostname.read_text().strip() != host:
+            raise SystemExit("unexpected broker name change")
+    else:
+        with tempfile.NamedTemporaryFile(dir=hostname.parent, delete=False) as stage:
+            stage.write(host.encode() + b"\n")
+        path = Path(stage.name)
+        path.chmod(0o644)
+        path.replace(hostname)
+        subprocess.run(["systemctl", "restart", "kafka", "kafka-topics"], check=True)
+
+
+def enroll(command, user, *args):
+    if user not in writers or command not in {"apply", "check", "probe", "revoke"}:
+        raise SystemExit("unsupported publisher or operation")
+    if len(args) != int(command == "apply"):
+        raise SystemExit("expected apply USER HOST or check|probe|revoke USER")
+    if command in {"apply", "probe"}:
+        password = sys.stdin.buffer.read(130).removesuffix(b"\n")
+        if not re.fullmatch(b"[!-~]{32,128}", password):
+            raise SystemExit("invalid SCRAM password")
+    if command == "probe":
+        client = AdminClient({
+            "bootstrap.servers": "127.0.0.1:19093",
+            "security.protocol": "SASL_PLAINTEXT",
+            "sasl.mechanism": "SCRAM-SHA-512",
+            "sasl.username": user,
+            "sasl.password": password.decode(),
+        })
+        if not set(topics) <= client.list_topics(timeout=5).topics.keys():
+            raise SystemExit("publisher access unavailable")
+        return
+    if command == "apply":
+        advertise(args[0])
+        users = authorized()
+        set_password(user, password)
+        update_acls(users | {user})
+        if args[0] != "--loopback":
+            subprocess.run(["systemctl", "start", "service-tailscale-serve"], check=True)
+            subprocess.run(["systemctl", "is-active", "--quiet", "service-tailscale-serve"], check=True)
+    if command == "revoke":
+        # KAFKA-20774 can discard the surviving user's verifier on replay
+        # after REMOVE. Fence existing sessions first, then overwrite the
+        # retired slot with a fresh random password that nobody retains.
+        update_acls(authorized() - {user})
+        if user in credentials():
+            set_password(user, secrets.token_hex(32).encode())
+    users = authorized()
+    if (user in users) != (command != "revoke"):
+        raise SystemExit("publisher credential mismatch")
+
+
+if sys.argv[2] == "enroll":
+    enroll(*sys.argv[3:])
+    sys.exit(0)
+if sys.argv[2] == "apply":
     reconcile()
+    authorized(migrate=True)
+else:
+    authorized()
 metadata = admin.list_topics(timeout=5).topics
 for name in topics:
     topic = metadata.get(name)

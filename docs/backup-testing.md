@@ -1329,3 +1329,63 @@ The packaged offline tests additionally exercise the command grammar,
 verified release selection, batch failure and encrypted Immich signup with
 a synthetic endpoint. These tests do not exercise real GitHub imports,
 application logins, external vaults, hosted storage or real tailnet access.
+
+## Kafka enrollment acceptance
+
+Use an empty disposable backup-lab VM with the workstation package appended
+to PATH. This test uses real OpenSSL, KRaft, Incus, ZFS, SSH and Borg. The
+vault client and tailnet are synthetic. The test guest exposes a TCP forward
+only on the nested lab bridge. Never import it on a production host.
+
+Build the fixture in the development checkout, one derivation at a time.
+
+```sh
+for part in metadata tarball; do
+  drv=$(nix path-info --impure --derivation --expr \
+    "((builtins.getFlake (\"path:\" + toString ./.)).nixosConfigurations.kafka.extendModules { modules = [ ./tests/kafka-enrollment-guest.nix ]; }).config.system.build.$part")
+  nix-store --realise --option max-jobs 1 --option cores 1 "$drv"
+done
+```
+
+Copy the metadata and rootfs tarballs and the hostlab Python fixtures into
+the disposable VM. Inside that VM run the following once.
+
+```sh
+python3 tests/hostlab-bootstrap.py setup
+python3 tests/hostlab-console.py setup
+python3 tests/hostlab-kafka.py meta.tar.xz root.tar.xz
+```
+
+Check for recovery from interrupted enrollment, verified recovery points,
+positive and advancing offsets on all seven topics, and a stable cluster across
+manual and scheduled password rotations. Old passwords must be rejected. Discard the outer VM after testing.
+
+### Kafka authentication comparison
+
+A disposable two-vCPU, 4 GiB NixOS VM ran Kafka 4.3.1 with one CPU and a
+2 GiB memory ceiling. Three SASL/SSL or SSL listeners on loopback shared
+one broker, one topic and one partition with synchronous log flushes. The
+Rust librdkafka producer used all acknowledgements, zero retries, zero
+linger and 10 ms polling. Each round rotated the starting mechanism. A
+fresh client requested metadata, published one 1 KiB record, waited for
+delivery, then sent another 1,000 records. All 315 trials acknowledged
+every record. Discard the first five rounds of each mechanism for timing.
+
+| Mechanism | First acknowledgement median / p95 | Warm batch median / p95 |
+| --- | ---: | ---: |
+| Direct mTLS trust | 100.06 / 111.54 ms | 51.37 / 63.26 ms |
+| OAuth bearer | 97.66 / 110.20 ms | 51.38 / 61.85 ms |
+| SCRAM-SHA-512, 8,192 iterations | 103.42 / 114.53 ms | 50.67 / 61.38 ms |
+
+OAuth used a synthetic local signing endpoint. All three listeners
+terminated TLS in Kafka to isolate authentication cost. These measurements
+exclude Tailscale, production certificate issuance and external issuer
+latency. The small timing differences support choosing SCRAM for operational
+simplicity. The separate enrollment fixture exercises TLS termination
+before Kafka and real broker authorization.
+
+For the managed publisher stress test copy `tests/events/kafka/stress.py`
+and `stress-read.py` into the disposable host's /root after enrollment.
+Run `python3 /root/stress.py`. This stops timers and injects outages in
+the disposable broker. The independent reader checks partition order
+and deletion markers.

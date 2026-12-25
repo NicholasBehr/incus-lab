@@ -82,6 +82,11 @@ Cancellation is separate from removing a provisioned service.
 
 ## Credential setup
 
+For the dedicated [Kafka broker](kafka.md#provision-the-broker), run
+`deploy setup kafka` from the pinned workstation even if Tailscale is
+already enrolled. Upgrade Kafka 1.x to 2.0.0 first. Setup checks the broker,
+rotates the host SCRAM password and verifies publication after capture.
+
 The host checks the pinned guest health commands and the instance identity.
 Setup uses the guest's declared enrollment list. It offers missing credentials
 individually, starting with Tailscale, and supports `deploy setup NAME CREDENTIAL`.

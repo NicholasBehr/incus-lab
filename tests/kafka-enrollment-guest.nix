@@ -1,0 +1,57 @@
+# Synthetic Serve in a disposable nested backup-lab only. Terminate real TLS
+# on its private test bridge, forwarding authenticated traffic to loopback.
+{ lib, pkgs, ... }:
+let
+  ctl = "${pkgs.systemd}/bin/systemctl";
+  provider = pkgs.writeShellScriptBin "tailscale" ''
+    set -eu
+    state=/persist/tailscale/tailscaled.state
+    case "$*" in
+      "up "*)
+        [[ " $* " == *" --hostname=kafka "* && " $* " == *" --advertise-tags=tag:kafka "* ]]
+        umask 077
+        if ! test -s /persist/kafka/fixture.pem; then
+          ${pkgs.openssl}/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+            -subj /CN=kafka.example.ts.net -addext subjectAltName=DNS:kafka.example.ts.net \
+            -keyout /persist/kafka/fixture.key -out /persist/kafka/fixture.pem 2>/dev/null
+        fi
+        printf synthetic >"$state"
+        ;;
+      "status --json"|"status --json --peers=false")
+        if test -s "$state"; then
+          echo '{"BackendState":"Running","HaveNodeKey":true,"Self":{"Online":true,"DNSName":"kafka.example.ts.net.","Tags":["tag:kafka"]}}'
+        else
+          echo '{"BackendState":"NeedsLogin","HaveNodeKey":false}'
+        fi
+        ;;
+      "serve reset")
+        ${ctl} stop fixture-kafka.service
+        ;;
+      "serve --bg --tls-terminated-tcp=9092 tcp://127.0.0.1:19093")
+        test -s "$state"
+        ${ctl} start fixture-kafka.service
+        ;;
+      "serve status"|"serve status --json")
+        if ${ctl} is-active --quiet fixture-kafka.service; then
+          echo '{"TCP":{"9092":{"TCPForward":"127.0.0.1:19093","TerminateTLS":"kafka.example.ts.net"}}}'
+        else
+          echo '{}'
+        fi
+        ;;
+      *) exit 1 ;;
+    esac
+  '';
+in
+{
+  services.tailscale.package = lib.mkForce provider;
+  systemd.services.tailscaled.serviceConfig = {
+    Type = lib.mkForce "simple";
+    ExecStart = lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
+  };
+  networking.firewall.interfaces.eth0.allowedTCPPorts = [ 9092 ];
+  systemd.services.fixture-kafka.serviceConfig = {
+    ExecStart = "${pkgs.socat}/bin/socat OPENSSL-LISTEN:9092,bind=10.78.0.2,fork,reuseaddr,cert=/persist/kafka/fixture.pem,key=/persist/kafka/fixture.key,verify=0 TCP4:127.0.0.1:19093";
+    Restart = "on-failure";
+    RestartSec = 1;
+  };
+}

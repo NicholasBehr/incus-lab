@@ -4,15 +4,27 @@ import json
 import socket
 import subprocess
 import time
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-assert Path("/etc/incus-backup-synthetic-host-lab").is_file()
+if not __debug__ or not Path("/etc/incus-backup-synthetic-host-lab").is_file():
+    raise SystemExit("This test requires a disposable backup-lab host")
 host = socket.gethostname()
 assert host == "backup-guests-lab"
 cfg = json.loads(Path("/etc/incus-events.json").read_text())
-assert cfg["broker"] in {"10.78.0.42:9092", "10.78.0.43:9092"}
+if cfg["broker"] is None:
+    # Only the synthetic inner prod from hostlab-kafka.py.
+    instance, project = "kafka", "prod"
+    directory = Path("/persist/etc/incus-events")
+    assert cfg["testCAFile"] == "/var/lib/kafka-test.pem"
+    assert (directory / "hostname").read_text().strip() == "kafka.example.ts.net"
+    assert socket.gethostbyname("kafka.example.ts.net") == "10.78.0.2"
+    files = ("hostname", "username", "password")
+else:
+    assert cfg["broker"] in {"10.78.0.42:9092", "10.78.0.43:9092"}
+    instance, project = "kafka-test", "test"
+    directory = Path("/root/certs")
+    files = ("username", "password")
 topics = [
     "health",
     "resources",
@@ -24,7 +36,6 @@ topics = [
 ]
 units = [f"incus-events-{t}" for t in topics]
 batch = 2000
-tag = uuid.uuid4().hex
 
 
 def run(*args, **kwargs):
@@ -32,10 +43,13 @@ def run(*args, **kwargs):
 
 
 def broker(cmd):
-    run("incus", "exec", "kafka-test", "--project", "test", "--", "bash", "-lec", cmd)
+    run(
+        "incus", "--force-local", "exec", instance, "--project", project, "--",
+        "/run/current-system/sw/bin/bash", "-lec", cmd,
+    )
 
 
-def burst(topic, stale=False):
+def burst(topic, first_ms, rejection=None):
     # Exercise the packaged sender, with the same account and credentials as the timers.
     unit = [
         "systemd-run",
@@ -46,19 +60,17 @@ def burst(topic, stale=False):
         "--uid=incus-events",
         "--property=RuntimeMaxSec=25s",
     ]
-    for file in ("ca.pem", "client.pem", "client.key"):
-        unit.append(f"--property=LoadCredential={file}:/root/certs/{file}")
+    for file in files:
+        unit.append(f"--property=LoadCredential={file}:{directory / file}")
     sample = json.loads(
         run("events", "sample", topic, capture_output=True).stdout.splitlines()[0]
     )
-    sample["data"]["stress"] = tag
-    sample["data"]["padding"] = "x" * 512
-    if stale:
-        sample["observed_at_ms"] -= 600000
+    if rejection == "payload":
+        sample["data"] = {"invalid": True}
+    # Keep the actual topic schema. The timestamps encode partition order.
     records = []
-    for i in range(1 if stale else batch):
-        sample["data"]["sequence"] = i
-        sample["subject"] = f"guest/stress-{i}"
+    for i in range(1 if rejection else batch):
+        sample["observed_at_ms"] = first_ms + i
         records.append(json.dumps(sample))
     result = subprocess.run(
         [*unit, "/run/current-system/sw/bin/events", "_send", topic],
@@ -68,8 +80,8 @@ def burst(topic, stale=False):
         capture_output=True,
         timeout=35,
     )
-    if stale:
-        assert result.returncode and "expired observation" in result.stderr
+    if rejection:
+        assert result.returncode and rejection in result.stderr, result.stderr[-500:]
     else:
         assert result.returncode == 0, (topic, result.stderr[-500:])
         assert f"{batch}/{batch} acknowledged" in result.stdout, result.stdout
@@ -77,12 +89,14 @@ def burst(topic, stale=False):
 
 def sweep():
     started = time.monotonic()
+    first_ms = time.time_ns() // 1_000_000 - batch
     with ThreadPoolExecutor(max_workers=7) as pool:
-        list(pool.map(burst, topics))
+        list(pool.map(lambda topic: burst(topic, first_ms), topics))
     print(
         f"PASS {len(topics) * batch} writes acknowledged in {time.monotonic() - started:.2f}s",
         flush=True,
     )
+    return first_ms
 
 
 def outage():
@@ -101,18 +115,43 @@ def outage():
     assert not Path("/var/lib/incus-events").exists()
 
 
+def tombstones():
+    # Seed a previously known guest, then exercise the ordinary complete scan.
+    run("events", "publish")
+    tracked = {}
+    for topic in topics:
+        file = Path(f"/var/lib/incus-event-keys/{host}-incus.{topic}.v1.json")
+        if topic in {"backup", "deployment", "health"}:
+            original = json.loads(file.read_text())
+            assert original and "retired-fixture" not in original
+            tracked[file] = original
+            file.write_text(json.dumps([*original, "retired-fixture"]))
+        else:
+            assert not file.exists()
+    run("events", "publish")
+    for file, original in tracked.items():
+        assert json.loads(file.read_text()) == original
+    broker("python3 /root/stress-read.py tombstones")
+
+
+run(
+    "incus", "--force-local", "file", "push", "--project", project,
+    str(Path(__file__).with_name("stress-read.py")), f"{instance}/root/stress-read.py",
+)
 run("systemctl", "stop", *(u + ".timer" for u in units))
 try:
     run("systemctl", "stop", *(u + ".service" for u in units))
     run("events", "doctor")
-    burst("health", stale=True)
-    sweep()
+    burst("health", 1, "expired observation")
+    burst("health", time.time_ns() // 1_000_000, "payload")
+    tombstones()
+    first_ms = sweep()
     broker("systemctl kill --signal=SIGKILL kafka.service")
     outage()
     broker(
         "for _ in {1..60}; do if systemctl is-active --quiet kafka-topics && guest-health --json; then break; fi; sleep 1; done; "
         "systemctl is-active --quiet kafka-topics; guest-health --json; python3 /root/stress-read.py "
-        + tag
+        + str(first_ms)
         + " "
         + str(batch)
     )
@@ -137,10 +176,11 @@ try:
         and 0 <= row["age_seconds"] < row["ttl_seconds"]
         for row in recovered
     )
-    tag = uuid.uuid4().hex
-    sweep()
-    broker("python3 /root/stress-read.py " + tag + " " + str(batch))
-    print("PASS stale input rejection, crash and two stalls with recovery")
+    run("systemctl", "stop", *(u + ".timer" for u in units))
+    run("systemctl", "stop", *(u + ".service" for u in units))
+    first_ms = sweep()
+    broker(f"python3 /root/stress-read.py {first_ms} {batch}")
+    print("PASS stale and malformed input rejection, crash and two stalls with recovery")
 finally:
     broker(
         "systemctl kill --signal=SIGCONT kafka.service || true; systemctl start kafka kafka-topics"

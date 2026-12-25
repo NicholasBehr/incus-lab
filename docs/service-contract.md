@@ -251,7 +251,7 @@ the release checksums and passes the actual `metadata.tar.xz` and
 `rootfs.tar.xz` pair to the [offline image check](../tests/guest-offline.sh).
 The check boots that fingerprint in the test project, initializes synthetic volumes,
 restarts, and checks `guest-health --json`, persistence and inactive
-Tailscale units. Kafka uses a disposable CA and server certificate to
+Tailscale units. Kafka uses a disposable loopback SCRAM credential to
 exercise the initialized broker. Add each new service's volume layout,
 required instance settings and synthetic setup to this check. Keep all
 production credentials, data and network identities out of the lab.

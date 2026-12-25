@@ -15,4 +15,13 @@
   networking.hostId = "1c051ab0";
 
   services.serviceDeployment.sync = true;
+  services.incusEvents.enable = true;
+  environment.persistence."/persist".directories = [
+    {
+      directory = "/var/lib/incus-event-keys";
+      user = "incus-events";
+      group = "incus-events";
+      mode = "0700";
+    }
+  ];
 }

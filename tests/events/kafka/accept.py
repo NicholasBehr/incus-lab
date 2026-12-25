@@ -60,7 +60,7 @@ for acl in acls:
         acl.restype == ResourceType.TOPIC
         and acl.resource_pattern_type == ResourcePatternType.LITERAL
     ), acl
-    assert acl.principal == "User:CN=incus-publisher" and acl.host == "*", acl
+    assert acl.principal == "User:incus-lab-a" and acl.host == "*", acl
     assert (
         acl.operation == AclOperation.WRITE
         and acl.permission_type == AclPermissionType.ALLOW
@@ -87,6 +87,10 @@ try:
         if message.offset() + 1 >= ends[topic]:
             pending.discard(topic)
         raw = message.value()
+        if raw is None:
+            assert topics[topic] in {"backup", "deployment", "health"}
+            assert message.key().startswith(f"{host}/guest/".encode())
+            continue
         assert 0 < len(raw) <= 524288
         event = json.loads(raw)
         subject = event["subject"]

@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "properties": {
+        "data": {
+          "properties": {
+            "incus_available": {
+              "type": "boolean"
+            },
+            "status": {
+              "enum": [
+                "healthy",
+                "degraded",
+                "unhealthy",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "system": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "system",
+            "incus_available",
+            "status"
+          ],
+          "title": "HostHealth",
+          "type": "object"
+        },
+        "subject": {
+          "const": "host"
+        }
+      }
+    },
+    {
+      "properties": {
+        "data": {
+          "properties": {
+            "checks": {
+              "additionalProperties": {
+                "enum": [
+                  "healthy",
+                  "degraded",
+                  "unhealthy",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "instance": {
+              "type": "string"
+            },
+            "instance_id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "healthy",
+                "degraded",
+                "unhealthy",
+                "unknown"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "instance_id",
+            "instance",
+            "status"
+          ],
+          "title": "GuestHealth",
+          "type": "object"
+        },
+        "subject": {
+          "pattern": "^guest/[A-Za-z0-9_-]{1,128}$"
+        }
+      }
+    }
+  ],
+  "properties": {
+    "data": true,
+    "observed_at_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "schema": {
+      "const": 1
+    },
+    "source": {
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "valid_for_seconds": {
+      "const": 120
+    }
+  },
+  "required": [
+    "schema",
+    "source",
+    "subject",
+    "observed_at_ms",
+    "valid_for_seconds",
+    "data"
+  ],
+  "title": "incus.health.v1",
+  "type": "object"
+}
