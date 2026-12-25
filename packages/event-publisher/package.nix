@@ -5,6 +5,7 @@
   pkg-config,
   rdkafka,
   openssl,
+  sqlite,
 }:
 serviceRustPlatform.buildRustPackage {
   pname = "event-publisher";
@@ -23,11 +24,23 @@ serviceRustPlatform.buildRustPackage {
   cargoRoot = "event-publisher";
   buildAndTestSubdir = "event-publisher";
   cargoLock.lockFile = ./Cargo.lock;
-  postInstall = "ln -s event-publisher $out/bin/events";
+  # Keep the broker control plane out of publisher and observer closures.
+  outputs = [
+    "out"
+    "broker"
+    "observer"
+  ];
+  postInstall = ''
+    ln -s event-publisher "$out/bin/events"
+    mkdir -p "$broker/bin" "$observer/bin"
+    mv "$out/bin/kafka-admin" "$out/bin/kafka-enrollment" "$broker/bin/"
+    mv "$out/bin/observe" "$out/bin/observe-enroll" "$observer/bin/"
+  '';
   meta.mainProgram = "events";
   nativeBuildInputs = [ pkg-config ];
   buildInputs = [
     rdkafka
     openssl
+    sqlite
   ];
 }

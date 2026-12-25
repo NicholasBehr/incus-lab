@@ -1411,7 +1411,7 @@ the checkpoint untouched, and a restart resumes at the next offset.
 Destroy the entire lab after testing. The exercise cannot establish live
 GitHub OIDC, tailnet grants, or environment access.
 
-To exercise a populated Kafka upgrade to 5.0.0, copy
+To exercise a populated Kafka upgrade from 5.0.0 to 5.0.1, copy
 `tests/hostlab-kafka-migration.sh` and `tests/events/kafka/negative.py` to
 an empty disposable nested host. Place the old Kafka metadata and root in
 `old-meta.tar.xz` and `old-root.tar.xz`. Name the candidate pair
@@ -1423,7 +1423,7 @@ and root before checking the old publisher again. Dispose of the lab.
 
 ### T3 observer acceptance
 
-Run `python3 -B tests/test-observe.py` for deterministic projection,
+Run `nix build path:.#checks.x86_64-linux.event-publisher` for deterministic projection,
 multi-host separation, freshness, watch and delivery tests. In the same
 synthetic VM after Kafka enrollment acceptance, grow the disposable fast
 pool to 18 GiB. Repeat the synthetic image build above with

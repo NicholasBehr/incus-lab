@@ -3,6 +3,12 @@
 These rules apply to every present and future Incus service in this repository.
 See `docs/service-contract.md` for procedures and examples.
 
+## Permanent tooling
+
+- Write first-party runtime tools, enrollment, policy, monitoring, daemons and lifecycle logic in Rust. Use Nix for declarations and packaging. Limit shell to process wiring.
+- Keep Python in tests and disposable experiments. Upstream application runtimes are separate. Do not add Python services, inline programs or new adapters. The sole runtime exception is thin wrappers around Borg’s Python API. Keep policy and orchestration in Rust. The CI guard in `tests/permanent-tooling.py` pins these wrappers for review.
+- Run `python3 tests/permanent-tooling.py .` before pushing. Preserve persistent formats, guest commands and access controls when replacing a tool.
+
 ## Guest release versions
 
 - Run `nix run path:.#guest-changes -- origin/main` against the current PR base before opening or updating a PR. Include a `guests/<service>/VERSION` increase for every affected production guest, including changes from shared modules and dependency pins. Rerun the check after editing the versions.

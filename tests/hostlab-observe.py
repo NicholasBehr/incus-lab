@@ -50,7 +50,7 @@ def setup():
         .replace("4GiB", "12GiB")
         .replace("nesting = false", "nesting = true")
     )
-    (service / "VERSION").write_text("2.4.0\n")
+    (service / "VERSION").write_text("2.4.1\n")
     run = lab["run"]
     run("chown", "-R", "nobody", service)
     git = ["runuser", "-u", "nobody", "--", "git", "-C", checkout]
@@ -73,7 +73,7 @@ def setup():
         "t3-root.tar.xz",
         "--alias",
         "synthetic-t3",
-        "user.service.version=2.4.0",
+        "user.service.version=2.4.1",
         "user.service.artifact-1=verified",
         "user.service.kind=t3code",
         "user.service.repository=lab/fixture",

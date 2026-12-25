@@ -13,58 +13,13 @@ let
   seed = (pkgs.formats.yaml { }).generate "zigbee2mqtt.yaml" (
     removeAttrs zigbee.settings [ "permit_join" ]
   );
-  python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
-  initializeZigbee = pkgs.writeScript "initialize-zigbee2mqtt" ''
-    #!${python}/bin/python3
-    from getpass import getpass
-    from pathlib import Path
-    import re
-    import sys
-    from tempfile import NamedTemporaryFile
-    import yaml
-
-    def save(path, data):
-        with NamedTemporaryFile("w", dir=path.parent, delete=False) as temporary:
-            yaml.safe_dump(data, temporary)
-        Path(temporary.name).replace(path)
-
-    # Runs as zigbee2mqtt with UMask=0077, including during manual enrollment.
-    secret = Path("frontend-secret.yaml")
-    if sys.argv[1:] == ["--enroll"]:
-        if not sys.stdin.isatty():
-            raise SystemExit("Enrollment requires an interactive terminal")
-        token = getpass("New Zigbee2MQTT admin token (32+ URL-safe characters): ")
-        if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", token):
-            raise SystemExit("Use at least 32 letters, digits, underscores or hyphens")
-        if token != getpass("Confirm token: "):
-            raise SystemExit("Tokens do not match")
-        save(secret, {"auth_token": token})
-        sys.exit(0)
-
-    initial = yaml.safe_load(Path("${seed}").read_text())
-    # Start the bridge without a web listener until an admin enrolls.
-    enrolled = secret.exists()
-    if enrolled:
-        token = yaml.safe_load(secret.read_text())["auth_token"]
-        if not isinstance(token, str) or not token.strip():
-            raise SystemExit("Invalid Zigbee2MQTT frontend token")
-    else:
-        initial["frontend"] = {"enabled": False}
-
-    # Update only the managed frontend settings on existing installations.
-    path = Path("configuration.yaml")
-    if not path.exists():
-        save(path, initial)
-    else:
-        current = yaml.safe_load(path.read_text())
-        frontend = current.setdefault("frontend", {})
-        updated = {**frontend, **initial["frontend"]}
-        if not enrolled:
-            updated.pop("auth_token", None)
-        if frontend != updated:
-            current["frontend"] = updated
-            save(path, current)
-  '';
+  initializer = pkgs.rustPlatform.buildRustPackage {
+    pname = "initialize-zigbee2mqtt";
+    version = "0.1.0";
+    src = ./zigbee;
+    cargoLock.lockFile = ./zigbee/Cargo.lock;
+  };
+  initializeZigbee = "${initializer}/bin/initialize-zigbee2mqtt";
   enrollZigbee = pkgs.writeShellScriptBin "enroll-zigbee2mqtt-admin" ''
     set -eu
     umask 077
@@ -359,7 +314,7 @@ in
         # Replace Nixpkgs' unconditional config copy, retaining the per-start guard.
         ExecStartPre = lib.mkForce [
           "+${guestState}/bin/guest-state status"
-          "${initializeZigbee}"
+          "${initializeZigbee} ${seed}"
         ];
       };
     };

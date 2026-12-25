@@ -5,6 +5,7 @@ mod observe;
 mod releases;
 mod scan;
 use event_contract::{valid, Observation, Topic, ALL};
+use event_publisher::discovery::managed_endpoint;
 use operation_progress::now;
 use serde_json::{json, Value};
 use std::{
@@ -13,30 +14,6 @@ use std::{
     process::Command,
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-
-fn managed_endpoint(contents: &str) -> Result<String> {
-    let hostname = contents.strip_suffix('\n').unwrap_or(contents);
-    let (node, tailnet) = hostname
-        .strip_suffix(".ts.net")
-        .and_then(|s| s.split_once('.'))
-        .ok_or("expected Kafka tailnet hostname")?;
-    let valid_node = node == "kafka"
-        || node
-            .strip_prefix("kafka-")
-            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
-    if !valid_node
-        || node.len() > 63
-        || !(1..=63).contains(&tailnet.len())
-        || tailnet.starts_with('-')
-        || tailnet.ends_with('-')
-        || !tailnet
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        return Err("invalid Kafka tailnet hostname".into());
-    }
-    Ok(format!("{hostname}:9092"))
-}
 
 // systemd prefixes credential directory entries. A staged probe reads the same files directly.
 fn client_file(name: &str) -> Result<std::path::PathBuf> {

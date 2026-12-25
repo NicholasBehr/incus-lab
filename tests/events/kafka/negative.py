@@ -1,6 +1,6 @@
 """Exercise write-only ACLs and authentication on the isolated loopback listener."""
 
-from pathlib import Path
+import sys
 
 from confluent_kafka import Consumer, KafkaError, Producer, TopicPartition
 
@@ -9,7 +9,7 @@ config = {
     "security.protocol": "SASL_PLAINTEXT",
     "sasl.mechanism": "SCRAM-SHA-512",
     "sasl.username": "incus-lab-a",
-    "sasl.password": Path("password").read_text().strip(),
+    "sasl.password": sys.stdin.readline().strip(),
     "allow.auto.create.topics": False,
 }
 producer = Producer({**config, "message.timeout.ms": 10000, "acks": "all"})

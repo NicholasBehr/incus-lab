@@ -30,9 +30,8 @@ i restart migration --timeout 120
 ready
 secret=$(openssl rand -hex 32)
 printf %s "$secret" | guest kafka-enroll apply incus-lab-a --loopback
-guest mkdir /run/client
-i file push negative.py migration/run/client/
-printf %s "$secret" | guest bash -ec 'cd /run/client; cat >password; python3 negative.py'
+pid=$(i list migration --format=json | jq -er '.[] | select(.name=="migration") | .state.pid | select(. > 1)')
+printf %s "$secret" | nsenter --net --target "$pid" python3 negative.py
 offsets() { guest kafka-get-offsets.sh --bootstrap-server 127.0.0.1:19092 | grep '^incus\.' | sort; }
 offsets > before
 [[ $(wc -l < before) == 7 ]]

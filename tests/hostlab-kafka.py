@@ -57,7 +57,7 @@ def prepare(metadata, rootfs):
   upgrade = { mode = "automatic"; allow = "minor"; };
 }
 """)
-    (guest / "VERSION").write_text("5.0.0\n")
+    (guest / "VERSION").write_text("5.0.1\n")
     run("chown", "-R", "nobody", guest)
     git = ["runuser", "-u", "nobody", "--", "git", "-C", checkout]
     run(*git, "add", "guests/kafka")
@@ -65,7 +65,7 @@ def prepare(metadata, rootfs):
         "commit", "-qm", "Synthetic Kafka guest")
     rev = run(*git, "rev-parse", "HEAD")
     incus("image", "import", metadata, rootfs, "--alias", "kafka-latest",
-          "user.service.version=5.0.0", "user.service.artifact-1=verified",
+          "user.service.version=5.0.1", "user.service.artifact-1=verified",
           "user.service.kind=kafka", "user.service.repository=lab/fixture",
           "user.service.revision=" + rev, "user.service.attested=" + rev)
     image, = [image for image in json.loads(incus("image", "list", "--format=json"))
