@@ -56,20 +56,14 @@ jobs:
           tags: tag:github-release
           use-cache: 'false'
       - name: Request reconciliation
-        timeout-minutes: 3
+        timeout-minutes: 5
         env:
-          KAFKA_CREDENTIAL: ${{ secrets.KAFKA_CREDENTIAL }}
-          KAFKA_BOOTSTRAP_SERVERS: ${{ vars.KAFKA_BOOTSTRAP_SERVERS }}
           REVISION: ${{ github.event.workflow_run.head_sha }}
           RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
-          [[ "$KAFKA_CREDENTIAL" =~ ^github-release-[ab]:[0-9a-f]{64}$ ]]
-          export KAFKA_USERNAME="${KAFKA_CREDENTIAL%%:*}" KAFKA_PASSWORD="${KAFKA_CREDENTIAL#*:}"
-          echo "::add-mask::$KAFKA_PASSWORD"
-          unset KAFKA_CREDENTIAL
           for wait in 2 8 0; do
-            if timeout 40s result/bin/events release-publish "$GITHUB_REPOSITORY" "$REVISION" "$RUN_ID"; then
+            if timeout 85s result/bin/events release-publish "$GITHUB_REPOSITORY" "$REVISION" "$RUN_ID"; then
               exit 0
             fi
             sleep "$wait"

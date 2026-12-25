@@ -9,13 +9,7 @@ let
     export PATH=/run/current-system/sw/bin
     exec ${pkgs.python3}/bin/python3 -I ${./enroll-observer.py} "$@"
   '';
-  creds =
-    slot:
-    map (key: "${key}:/persist/observer-client/${slot}/${key}") [
-      "hostname"
-      "password"
-      "username"
-    ];
+  creds = slot: [ "client:/persist/observer-client/${slot}" ];
   server = pkgs.callPackage ./package.nix { };
   hardening = {
     NoNewPrivileges = true;
@@ -44,6 +38,23 @@ in
     isSystemUser = true;
     group = "t3code";
   };
+  services.serviceEnrollment.providers.kafka.binary = pkgs.writeShellScript "enroll-observer" ''
+    set -eu
+    case "$1" in
+      status)
+        slot=$(${enroll}/bin/observe-enroll status)
+        if [[ $slot == none ]]; then
+          echo "kafka: optional, automatic diagnostics can incur model charges"
+          exit 1
+        fi
+        echo "kafka: observer enrolled"
+        ;;
+      enroll)
+        echo "Automatic diagnostics can incur model charges" >&2
+        exec ${enroll}/bin/observe-enroll enable
+        ;;
+    esac
+  '';
   environment.systemPackages = [
     cli
     enroll

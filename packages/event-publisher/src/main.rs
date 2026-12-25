@@ -38,12 +38,44 @@ fn managed_endpoint(contents: &str) -> Result<String> {
     Ok(format!("{hostname}:9092"))
 }
 
+// systemd prefixes credential directory entries. A staged probe reads the same files directly.
+fn client_file(name: &str) -> Result<std::path::PathBuf> {
+    let dir = std::path::PathBuf::from(env::var("CREDENTIALS_DIRECTORY")?);
+    Ok(if dir.join("client_username").is_file() {
+        dir.join(format!("client_{name}"))
+    } else {
+        dir.join(name)
+    })
+}
+
+fn scope() -> Result<Option<std::collections::BTreeMap<String, String>>> {
+    let path = client_file("access")?;
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let modes: std::collections::BTreeMap<String, String> =
+        serde_json::from_slice(&fs::read(path)?)?;
+    if modes.is_empty()
+        || modes.iter().any(|(name, mode)| {
+            !matches!(mode.as_str(), "r" | "w" | "rw")
+                || (name != event_contract::release::TOPIC
+                    && !ALL.iter().any(|t| t.name() == *name))
+        })
+    {
+        return Err("invalid Kafka access policy".into());
+    }
+    Ok(Some(modes))
+}
+
+fn permitted(name: &str, operation: char) -> Result<bool> {
+    Ok(scope()?.is_none_or(|m| m.get(name).is_some_and(|ops| ops.contains(operation))))
+}
+
 fn endpoint(cfg: &Value) -> Result<String> {
     if let Some(addr) = cfg["broker"].as_str() {
         return Ok(addr.to_owned());
     }
-    let dir = std::path::PathBuf::from(env::var("CREDENTIALS_DIRECTORY")?);
-    managed_endpoint(&fs::read_to_string(dir.join("hostname"))?)
+    managed_endpoint(&fs::read_to_string(client_file("hostname")?)?)
 }
 
 #[test]
@@ -193,6 +225,11 @@ fn run() -> Result<()> {
     if let ["_observe", host, ca] = args.as_slice() {
         return observe::consume(host, ca);
     }
+    if args == ["_broker"] {
+        let (name, ip) = releases::broker("tag:kafka-publisher")?;
+        println!("{name} {ip}");
+        return Ok(());
+    }
     if let ["release-publish", repo, sha, id] = args.as_slice() {
         return releases::publish(repo, sha, id.parse()?);
     }
@@ -284,7 +321,7 @@ fn run() -> Result<()> {
             }
             if args[0] == "doctor" {
                 println!(
-                    "TLS, SCRAM authentication, metadata and leaders verified for seven topics."
+                    "TLS, SCRAM authentication, metadata and leaders verified for enrolled topics."
                 )
             }
             Ok(())

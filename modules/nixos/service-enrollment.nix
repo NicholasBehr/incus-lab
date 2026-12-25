@@ -138,6 +138,21 @@ in
         "host"
       ];
     };
+    providers = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            binary = lib.mkOption { type = lib.types.package; };
+            required = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+            };
+          };
+        }
+      );
+      default = { };
+      description = "Service-owned status and enroll handlers. Only required providers gate aggregate readiness.";
+    };
     credentials = lib.mkOption {
       type = lib.types.attrsOf credentialType;
       default = { };
@@ -147,6 +162,12 @@ in
 
   config = lib.mkIf cfg.enable {
     assertions = [
+      {
+        assertion = lib.all (
+          key: builtins.match "[a-z][a-z0-9-]*" key != null && !(cfg.credentials ? ${key})
+        ) (builtins.attrNames cfg.providers);
+        message = "Enrollment providers require distinct credential names";
+      }
       {
         assertion =
           if isHost then
@@ -167,7 +188,7 @@ in
       }
     ];
     environment.systemPackages = [
-      package
+      ((import ./enrollment-cli.nix { inherit pkgs lib; }) package cfg.providers)
     ]
     ++ lib.optionals (builtins.any (c: c.gitCredentialHelper) (builtins.attrValues cfg.credentials)) [
       pkgs.git

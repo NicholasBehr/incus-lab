@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import socket
 import subprocess
 import sys
 import tempfile
@@ -56,7 +57,7 @@ def prepare(metadata, rootfs):
   upgrade = { mode = "automatic"; allow = "minor"; };
 }
 """)
-    (guest / "VERSION").write_text("4.0.0\n")
+    (guest / "VERSION").write_text("5.0.0\n")
     run("chown", "-R", "nobody", guest)
     git = ["runuser", "-u", "nobody", "--", "git", "-C", checkout]
     run(*git, "add", "guests/kafka")
@@ -64,7 +65,7 @@ def prepare(metadata, rootfs):
         "commit", "-qm", "Synthetic Kafka guest")
     rev = run(*git, "rev-parse", "HEAD")
     incus("image", "import", metadata, rootfs, "--alias", "kafka-latest",
-          "user.service.version=4.0.0", "user.service.artifact-1=verified",
+          "user.service.version=5.0.0", "user.service.artifact-1=verified",
           "user.service.kind=kafka", "user.service.repository=lab/fixture",
           "user.service.revision=" + rev, "user.service.attested=" + rev)
     image, = [image for image in json.loads(incus("image", "list", "--format=json"))
@@ -101,13 +102,25 @@ def interrupt_enrollment():
     t = client("setup", "kafka")
     sudo(t)
     yes(t, b"Enroll tailscale on kafka")
-    t.read(b"Configure Kafka and capture enrolled state")
+    t.read(b"Enroll broker on kafka")
     t.answer("n")
-    t.read(b"Cancelled.")
+    t.read(b"broker: enrollment needed")
     assert t.proc.wait(timeout=30) != 0
     os.close(t.fd)
     guest("test", "-f", "/persist/tailscale/tailscaled.state")
     guest("test", "!", "-e", "/persist/kafka/hostname")
+    for invalid in ({"Tags": ["tag:app"]}, {"DNSName": "other.example.ts.net."},
+                    {"DNSName": "kafka.example.ts.net.."}, {"Online": False}):
+        identity = {"Online": True, "DNSName": dns + ".", "Tags": ["tag:kafka"]} | invalid
+        incus("exec", "kafka", "--", "/run/current-system/sw/bin/tee",
+              "/run/fixture-identity", data=json.dumps({"BackendState": "Running", "Self": identity}))
+        try:
+            guest("kafka-enroll", "enroll")
+        except subprocess.CalledProcessError:
+            guest("test", "!", "-e", "/persist/kafka/hostname")
+        else:
+            raise AssertionError("Invalid broker identity accepted")
+    guest("rm", "/run/fixture-identity")
     ca = Path("/var/lib/kafka-test.pem")
     ca.write_text(guest("cat", "/persist/kafka/fixture.pem") + "\n")
     ca.chmod(0o644)
@@ -117,11 +130,17 @@ def interrupt_enrollment():
 
 
 def setup(renew):
-    t = client("setup", "kafka", *(["scram"] if renew else []))
+    assert "broker" in guest("enroll-service", "list").splitlines()
+    t = client("setup", "kafka")
     sudo(t)
-    yes(t, b"Configure Kafka and capture enrolled state")
-    t.read(b"Kafka enrolled, recovery point verified and host publishing enabled.", 600)
-    t.finish()
+    if not renew:
+        yes(t, b"Enroll broker on kafka")
+    yes(t, b"Check health and capture enrolled state")
+    t.finish(600)
+    assert "broker: ready" in guest("enroll-service", "status", "broker")
+    if not renew:
+        assert not publisher.exists()
+    remote_publisher()
     run("deploy", "health", "kafka")
     run("backup", "doctor", "kafka")
     lab["c"]["check_inventory"]("kafka", 3 if renew else 2)
@@ -166,81 +185,139 @@ def publish():
     return high
 
 
-def github_rotation():
-    # The workstation fixture prepends $HOME to PATH. Never contact GitHub.
-    stub = admin / "gh"
-    saved = admin / "github-secret"
-    lab["c"]["fixture"]["script"](stub, r"""#!/run/current-system/sw/bin/python3
-import json, os, re, sys
-from pathlib import Path
-os.umask(0o077)
-args = sys.argv[1:]
-if args[:3] == ["api", "--hostname", "github.com"]:
-    suffix = args[3].removeprefix("repos/NicholasBehr/incus-lab/environments/release-publisher")
-    print(json.dumps({
-        "": {"deployment_branch_policy": {"custom_branch_policies": True}},
-        "/deployment-branch-policies": {"total_count": 1, "branch_policies": [
-            {"name": "main", "type": "branch"}]},
-        "/variables/KAFKA_BOOTSTRAP_SERVERS": {"value": "kafka.example.ts.net:9092"},
-    }[suffix]))
-else:
-    assert args == ["secret", "set", "KAFKA_CREDENTIAL", "--repo",
-                    "github.com/NicholasBehr/incus-lab", "--env", "release-publisher"]
-    data = sys.stdin.read()
-    assert re.fullmatch("github-release-[ab]:[0-9a-f]{64}", data)
-    if Path("reject-secret").exists():
-        sys.exit(1)
-    Path("github-secret").write_text(data)
-""")
-    def rotate(fail=False):
-        t = client("setup", "kafka", "--github")
-        yes(t, b"Rotate KAFKA_CREDENTIAL")
-        sudo(t)
-        if fail:
-            t.read(b"Candidate revoked")
-            assert t.proc.wait(timeout=30) != 0
-            os.close(t.fd)
-        else:
-            t.finish()
-        assert saved.read_bytes().split(b":")[1] not in t.buffer
-        assert not Path("/var/lib/incus-backup/journals/.lifecycle").exists()
-        return saved.read_bytes()
+def second_identity():
+    # Present a different synthetic WhoIs record on the same isolated bridge.
+    local = credentials()
+    guest("touch", "/run/second-host")
+    try:
+        with socket.create_connection(("10.78.0.2", 9094), timeout=30) as conn:
+            conn.sendall(b"-")
+            line = conn.makefile("rb").readline(128)
+            user, password = line.strip().split()
+            assert re.fullmatch(rb"publish-[0-9a-f]{32}-a", user)
+            candidate = user.decode(), password
+            probe(candidate, True)
+            conn.sendall(b"-")
+            assert conn.recv(1) == b"+"
+        probe(candidate, False)
+        probe(local, True)
+    finally:
+        guest("rm", "/run/second-host")
+    print("PASS independent publisher, aborted rotation and original host access")
 
-    first = rotate()
-    assert first.startswith(b"github-release-a:")
-    (admin / "reject-secret").touch()
-    assert rotate(True) == first
-    (admin / "reject-secret").unlink()
-    second = rotate()
-    assert second.startswith(b"github-release-b:")
-    assert guest("kafka-enroll", "next-github") == "github-release-a"
-    for record, expected in [(first, False), (second, True)]:
-        user, password = record.split(b":")
-        result = subprocess.run(["incus", "--project", "prod", "exec", "kafka", "--",
-                                 "/run/current-system/sw/bin/kafka-enroll", "probe", user.decode()],
-                                input=password, capture_output=True, timeout=20)
-        assert (result.returncode == 0) == expected
-    guest("python3", "-c", """
-from confluent_kafka.admin import (
-    AclBindingFilter, AclOperation, AclPermissionType,
-    AdminClient, ResourcePatternType, ResourceType,
-)
-broker = AdminClient({"bootstrap.servers": "127.0.0.1:19092"})
-query = AclBindingFilter(ResourceType.ANY, None, ResourcePatternType.ANY,
-                         None, None, AclOperation.ANY, AclPermissionType.ANY)
-grants = broker.describe_acls(query, request_timeout=10).result()
-assert len(grants) == 9
-assert {(g.principal, g.operation) for g in grants if g.name == "github.releases.v1"} == {
-    ("User:github-release-b", AclOperation.WRITE),
-    ("User:incus-lab-a", AclOperation.READ),
-}
-assert all(g.principal == "User:incus-lab-a" and g.operation == AclOperation.WRITE
-           for g in grants if g.name != "github.releases.v1")
-""")
-    run("install", "-m", "0600", saved, "/root/github-credential")
-    saved.unlink()
-    stub.unlink()
-    print("PASS GitHub publisher enrollment, rejected secret update and rotation")
+
+def edit_policy(identity, desired, confirm=True):
+    guest("touch", "/run/policy-admin")
+    t = client("setup", "kafka", "--policy")
+    options = t.read(b"Identity number")
+    [index] = re.findall(r"(?m)^(\d+) " + re.escape(identity) + r" ", options)
+    t.answer(index)
+    ordered = ["github.releases.v1"]
+    if identity != "github-release":
+        ordered += sorted(topics)
+    for topic in ordered:
+        t.read(topic.encode() + b" ")
+        if identity.startswith("observe-"):
+            t.read(b"-,r [")
+        t.answer(desired.get(topic, "-"))
+    t.read(b"Apply to both slots now?")
+    t.answer("y" if confirm else "n")
+    if confirm:
+        t.read(b"Policy applied.")
+    t.finish()
+    guest("rm", "/run/policy-admin")
+
+
+def verify_permissions():
+    from confluent_kafka import Consumer, KafkaError, Producer, TopicPartition
+
+    user, password = credentials()
+    cfg = {
+        "bootstrap.servers": dns + ":9092",
+        "security.protocol": "SASL_SSL",
+        "ssl.ca.location": "/var/lib/kafka-test.pem",
+        "sasl.mechanism": "SCRAM-SHA-512",
+        "sasl.username": user,
+        "sasl.password": password.decode(),
+        "allow.auto.create.topics": False,
+    }
+    producer = Producer({**cfg, "message.timeout.ms": 10000})
+    for name, can_read, can_write in [
+        ("incus.health.v1", True, True),
+        ("incus.inventory.v1", False, True),
+        ("incus.storage.v1", True, False),
+        ("incus.backup.v1", False, False),
+    ]:
+        results = []
+        producer.produce(name, b"{}", key=b"fixture", on_delivery=lambda e, m: results.append(e.code() if e else 0))
+        assert producer.flush(15) == 0
+        assert results == [0 if can_write else KafkaError.TOPIC_AUTHORIZATION_FAILED], (name, results)
+        consumer = Consumer({**cfg, "group.id": "probe", "enable.auto.commit": False})
+        try:
+            # With neither grant even DESCRIBE fails, so no partition
+            # leader is available for a direct fetch. Require an explicit
+            # broker denial instead of treating a poll timeout as proof.
+            if not can_read and not can_write:
+                info = consumer.list_topics(name, timeout=10).topics[name]
+                assert info.error and info.error.code() == KafkaError.TOPIC_AUTHORIZATION_FAILED, info.error
+                continue
+            consumer.assign([TopicPartition(name, 0, 0)])
+            # Coordinator denial is independent of the assigned topic.
+            for _ in range(4):
+                message = consumer.poll(12)
+                assert message is not None, name
+                error = message.error()
+                if error and error.code() == KafkaError.GROUP_AUTHORIZATION_FAILED:
+                    continue
+                if can_read:
+                    assert not error, (name, error)
+                else:
+                    assert error and error.code() == KafkaError.TOPIC_AUTHORIZATION_FAILED, (name, error)
+                break
+            else:
+                raise AssertionError(f"No direct topic result for {name}")
+        finally:
+            consumer.close()
+    print("PASS literal r, w, rw and deny with real producers and consumers")
+
+
+def exercise_policy():
+    new = {
+        "github.releases.v1": "r",
+        "incus.health.v1": "rw",
+        "incus.storage.v1": "r",
+        "incus.inventory.v1": "w",
+    }
+    edit_policy("incus-lab", new, False)
+    guest("test", "!", "-f", "/persist/kafka-access/policies.json")
+    edit_policy("incus-lab", new)
+    probe(credentials(), False)  # old probe still expects all seven topics
+    remote_publisher()
+    assert json.loads((publisher / "access").read_text()) == new
+    run("events", "doctor")
+    run("events", "publish")
+    previous = credentials()
+    os.utime(publisher / "password", (1, 1))
+    run("systemctl", "start", "incus-events-rotate.service")
+    probe(previous, False)
+    verify_permissions()
+    assert json.loads((publisher / "access").read_text()) == new
+    run("events", "doctor")
+    edit_policy("incus-lab", {"github.releases.v1": "r"} | dict.fromkeys(topics, "w"))
+    remote_publisher()
+    print("PASS interactive ACL editing, cancellation, scoped publication and scheduled rotation")
+
+
+def remote_publisher():
+    before = credentials() if publisher.exists() else None
+    assert "kafka" in run("enroll-service", "list").splitlines()
+    t = lab["c"]["Terminal"]("enroll-service", "enroll", "kafka")
+    yes(t, b"Enroll this host to publish")
+    t.finish(180)
+    if before:
+        probe(before, False)
+    run("enroll-service", "status", "kafka")
+    print("PASS standalone publisher enrollment")
 
 
 if __name__ == "__main__":
@@ -268,4 +345,6 @@ if __name__ == "__main__":
     after = publish()
     assert all(after[topic] > before[topic] for topic in topics)
     print("PASS manual and scheduled SCRAM rotation preserved cluster and rejected old passwords")
-    github_rotation()
+    remote_publisher()
+    second_identity()
+    exercise_policy()

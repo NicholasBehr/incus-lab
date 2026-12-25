@@ -59,7 +59,7 @@ let
     set -eu
     export PATH=/run/current-system/sw/bin
     guest-state status >/dev/null
-    exec ${pkgs.util-linux}/bin/flock -w 60 /run/kafka-enroll.lock ${python}/bin/python3 ${./topics.py} ${topics} enroll "$@"
+    exec ${pkgs.util-linux}/bin/flock -w 60 /run/kafka-enrollment/lock ${python}/bin/python3 ${./topics.py} ${topics} enroll "$@"
   '';
   bootstrap = pkgs.writeShellScriptBin "kafka-deployment-health" ''
     exec /run/current-system/sw/bin/guest-health
@@ -127,7 +127,7 @@ in
       "kafka"
       "kafka-topics"
     ]
-    ++ lib.optional (!synthetic) "kafka-readers";
+    ++ lib.optional (!synthetic) "kafka-enrollment";
   };
   services.guestHealth.checks.broker = [ "/run/current-system/sw/bin/kafka-health" ];
   services.serviceTailscale = lib.mkIf (!synthetic) {
@@ -143,6 +143,12 @@ in
     project = null;
     service = null;
     instanceType = "container";
+    providers.broker = {
+      required = true;
+      binary = pkgs.writeShellScript "enroll-broker" ''
+        exec ${enroll}/bin/kafka-enroll "$1"
+      '';
+    };
   };
   users.users.broker = {
     isSystemUser = true;
@@ -154,21 +160,27 @@ in
     unitConfig.ConditionPathExists = "/persist/kafka/hostname";
   };
   networking.firewall.interfaces.tailscale0.allowedTCPPorts = lib.optional (!synthetic) 9094;
-  systemd.services.kafka-readers = lib.mkIf (!synthetic) {
+  systemd.tmpfiles.rules = [ "d /run/kafka-enrollment 0700 root root -" ];
+
+  systemd.services.kafka-enrollment = lib.mkIf (!synthetic) {
     wantedBy = [ "multi-user.target" ];
     after = [
       "kafka-topics.service"
       "tailscaled.service"
     ];
     unitConfig.ConditionPathExists = "/sys/class/net/eth0";
-    environment.READER_INTERFACE = "tailscale0";
+    environment.ENROLLMENT_INTERFACE = "tailscale0";
     serviceConfig = {
-      ExecStart = "${pkgs.python3}/bin/python3 -I ${./readers.py} ${"$"}{READER_INTERFACE}";
+      ExecStart = "${pkgs.python3}/bin/python3 -I ${./enrollment.py} ${"$"}{ENROLLMENT_INTERFACE}";
       Environment = "PATH=/run/current-system/sw/bin";
       Restart = "always";
       RestartSec = 30;
       NoNewPrivileges = true;
       ProtectSystem = "strict";
+      ReadWritePaths = [
+        "/run/kafka-enrollment"
+        "/persist/kafka-access"
+      ];
       PrivateTmp = true;
       InaccessiblePaths = [ "-/persist/tailscale" ];
     };
@@ -200,9 +212,10 @@ in
           set -eu
           test "$(findmnt -n -M /persist -o FSTYPE)" = zfs
           cd /persist
-          for name in kafka kafka/kraft kafka/logs kafka/hostname .kafka-initialized; do
+          for name in kafka-access kafka-access/policies.json kafka kafka/kraft kafka/logs kafka/hostname .kafka-initialized; do
             test ! -L "$name"
           done
+          install -d -m 0755 -o root -g root kafka-access
           # A new guest, including a Tailscale-only 1.1 installation, has
           # no Kafka directory. Never format over an incomplete existing pair.
           if [[ ! -e kafka && ! -e .kafka-initialized ]]; then

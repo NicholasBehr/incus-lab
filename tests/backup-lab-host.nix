@@ -1,6 +1,7 @@
 # Disposable NixOS Incus host for backup integration tests. This host lives
 # only as a VM in the outer Incus test project; its inner prod is synthetic.
 {
+  config,
   lib,
   modulesPath,
   pkgs,
@@ -85,6 +86,11 @@
     systemPackages = with pkgs; [
       (pkgs.callPackage ../packages/backup-guests/package.nix { })
       (pkgs.callPackage ../packages/deploy-guest/package.nix { })
+      # The disposable host has no host persistence mount or operator credentials.
+      ((import ../modules/nixos/enrollment-cli.nix { inherit pkgs lib; })
+        (pkgs.writeShellScriptBin "enroll-service" "test \"$EUID\" = 0 && test -f /etc/incus-backup-synthetic-host-lab && test \"$1\" = list")
+        config.services.serviceEnrollment.providers
+      )
       (pkgs.writeShellScriptBin "backup-enroll-relay" ''
         exec ${pkgs.callPackage ../packages/service-manager/package.nix { }}/bin/backup-enroll-relay "$@"
       '')

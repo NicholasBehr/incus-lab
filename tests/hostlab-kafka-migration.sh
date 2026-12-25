@@ -43,6 +43,10 @@ i start migration
 ready
 printf %s "$secret" | guest kafka-enroll probe incus-lab-a
 offsets | cmp before -
+other=$(openssl rand -hex 32)
+user=publish-0123456789abcdef0123456789abcdef-a
+printf %s "$other" | guest kafka-enroll apply "$user" --loopback
+printf %s "$other" | guest kafka-enroll probe "$user"
 github=$(openssl rand -hex 32)
 printf %s "$github" | guest kafka-enroll apply github-release-a --loopback
 printf %s "$github" | guest kafka-enroll probe github-release-a

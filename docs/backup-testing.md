@@ -1356,7 +1356,7 @@ python3 tests/hostlab-console.py setup
 python3 tests/hostlab-kafka.py meta.tar.xz root.tar.xz
 ```
 
-Check for recovery from interrupted enrollment, verified recovery points,
+Check for recovery from interrupted guest enrollment, independent host shell enrollment, verified recovery points,
 positive and advancing offsets on all seven topics, and a stable cluster across
 manual and scheduled password rotations. Old passwords must be rejected. Discard the outer VM after testing.
 
@@ -1400,22 +1400,25 @@ workflow publication commands against a local GitHub CLI double.
 
 After the managed Kafka enrollment test, copy `tests/hostlab-release.py`
 into the disposable host and run `python3 tests/hostlab-release.py`.
-The test broker uses synthetic tailnet DNS and TLS. The workstation double
-stores its test secret only in the lab. A counting service replaces the
+The broker fixture supplies synthetic tailnet DNS, Serve and WhoIs.
+Exercise the workstation policy editor with a simulated application
+capability, cancel an edit, then test a reduced host policy and its
+renewal. Check that a health-only T3 observer stays read-only. A synthetic peer directory switches the test node from host publisher
+to GitHub runner. Check credential retirement after completion, disconnect and issuer restart. A counting service replaces the
 GitHub sync command there. Verify cross-topic writes are denied, foreign
 notifications are ignored, queued messages coalesce, a failed scan leaves
 the checkpoint untouched, and a restart resumes at the next offset.
 Destroy the entire lab after testing. The exercise cannot establish live
 GitHub OIDC, tailnet grants, or environment access.
 
-To exercise the populated 2.0.0 to 3.0.0 transition, copy
+To exercise a populated Kafka upgrade to 5.0.0, copy
 `tests/hostlab-kafka-migration.sh` and `tests/events/kafka/negative.py` to
 an empty disposable nested host. Place the old Kafka metadata and root in
 `old-meta.tar.xz` and `old-root.tar.xz`. Name the candidate pair
 `metadata.tar.xz` and `rootfs.tar.xz`. Run
 `bash hostlab-kafka-migration.sh`. The synthetic guest has no NIC.
 The test snapshots its populated volume while stopped, rebuilds the root,
-verifies offsets and both principals, then restores the original snapshot
+verifies offsets and access for the original host, a second host and GitHub, then restores the original snapshot
 and root before checking the old publisher again. Dispose of the lab.
 
 ### T3 observer acceptance
@@ -1429,5 +1432,5 @@ the synthetic peer directory. Copy that metadata and root as `t3-meta.tar.xz`
 and `t3-root.tar.xz` in the working directory. Run
 `python3 tests/hostlab-observe.py` with the workstation tools on PATH.
 The test uses the private test CA and a CLI double for thread creation.
-It exercises real credentials, denied writes and rotation without a live
+It exercises workstation setup, guest shell rotation, real credentials and denied writes without a live
 T3 model session. Discard the disposable VM after testing.

@@ -455,113 +455,115 @@ fn bootstrap(cfg: &Value, n: &str) -> Result<()> {
     )
 }
 
-fn github_environment() -> Result<String> {
-    let get = |suffix: &str| -> Result<Value> {
-        let endpoint =
-            format!("repos/NicholasBehr/incus-lab/environments/release-publisher{suffix}");
-        decode(crate::protocol::run(
-            Command::new("gh").args(["api", "--hostname", "github.com", &endpoint]),
-            &[],
-        )?)
+// The broker owns policy. The workstation never receives a SCRAM password here.
+fn kafka_policy() -> Result<()> {
+    use std::net::{Ipv4Addr, TcpStream};
+    let status = Command::new("tailscale")
+        .args(["status", "--json"])
+        .output()?;
+    require(status.status.success(), "Cannot query Tailscale")?;
+    let state: Value = serde_json::from_slice(&status.stdout)?;
+    let mut peers = state["Peer"]
+        .as_object()
+        .ok_or("Missing peers")?
+        .values()
+        .filter(|p| {
+            p["Tags"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|x| x == "tag:kafka"))
+        });
+    let peer = peers.next().ok_or("No tagged Kafka broker")?;
+    require(
+        state["BackendState"] == "Running" && peer["Online"] == true && peers.next().is_none(),
+        "Require exactly one visible Kafka broker, online",
+    )?;
+    let ip = peer["TailscaleIPs"]
+        .as_array()
+        .and_then(|ips| {
+            ips.iter()
+                .find_map(|x| x.as_str()?.parse::<Ipv4Addr>().ok())
+        })
+        .ok_or("No Tailscale IPv4")?;
+    let request = |body: Value| -> Result<Value> {
+        let mut conn = TcpStream::connect_timeout(&(ip, 9094).into(), Duration::from_secs(10))?;
+        conn.set_read_timeout(Some(Duration::from_secs(45)))?;
+        conn.set_write_timeout(Some(Duration::from_secs(5)))?;
+        writeln!(conn, "P{body}")?;
+        let mut line = String::new();
+        BufReader::new(conn.take(LIMIT as u64)).read_line(&mut line)?;
+        require(
+            line.ends_with('\n'),
+            "Policy request failed. Check the Tailscale app grant and current broker policy.",
+        )?;
+        Ok(serde_json::from_str(&line)?)
     };
-    let env = get("")?;
-    let policies = get("/deployment-branch-policies")?;
-    require(
-        env["deployment_branch_policy"]["custom_branch_policies"] == true
-            && policies["total_count"] == 1
-            && policies["branch_policies"][0]["type"] == "branch"
-            && policies["branch_policies"][0]["name"] == "main",
-        "Restrict the release-publisher GitHub environment to the main branch only",
-    )?;
-    let var = get("/variables/KAFKA_BOOTSTRAP_SERVERS")?;
-    let broker = s(&var["value"])?;
-    valid(r"kafka(?:-[0-9]+)?\.[a-z0-9-]+\.ts\.net:9092", broker)?;
-    Ok(broker.to_owned())
-}
-
-fn github_publisher(cfg: &Value, profile: &Path) -> Result<()> {
-    api::terminal()?;
-    let mut pinned = cfg.clone();
-    api::pin_machine(&mut pinned, profile, "kafka")?;
-    let broker = github_environment()
-        .map_err(|e| format!("Check gh access and release-publisher configuration. {e}"))?;
-    approve(&format!("Rotate KAFKA_CREDENTIAL for NicholasBehr/incus-lab environment release-publisher on {broker}?"))?;
-    let mut console = Console::open(&pinned, &["fleet", "setup", "kafka", "github"])?;
-    let event = console.marker(true)?.ok_or("GitHub enrollment declined")?;
-    if event.len() != 4 || event[0] != "github" || event[2] != broker {
-        writeln!(console.child.stdin.as_mut().unwrap(), "cancel")?;
-        console.child.wait()?;
-        return Err("Unexpected Kafka enrollment target".into());
+    let list = request(Value::Null)?;
+    let rows = list.as_object().ok_or("Invalid policy response")?;
+    println!("Kafka broker {ip}");
+    for (i, (id, row)) in rows.iter().enumerate() {
+        valid("[a-z0-9-]{1,80}", id)?;
+        println!("{} {id} {}", i + 1, row["current"]);
     }
-    let user = &event[1];
-    valid("github-release-[ab]", user)?;
-    valid("age1pq1[a-z0-9]{1952}", &event[3])?;
-    let password = Zeroizing::new(random(32)?);
-    let packet = STANDARD.encode(crate::protocol::run(
-        Command::new("age").args(["-r", &event[3]]),
-        password.as_bytes(),
-    )?);
-    require(packet.len() < 3800, "Credential too large for terminal")?;
-    writeln!(console.child.stdin.as_mut().unwrap(), "{packet}")?;
+    let selected = prompt("Identity number (Enter cancels) > ")?;
+    if selected.is_empty() {
+        return Ok(());
+    }
+    let (id, row) = rows
+        .iter()
+        .nth(
+            selected
+                .parse::<usize>()?
+                .checked_sub(1)
+                .ok_or("Invalid number")?,
+        )
+        .ok_or("Invalid number")?;
+    let mut desired = json!({});
+    for (topic, modes) in row["allowed"].as_object().ok_or("Missing topics")? {
+        valid("[a-z0-9.-]{1,128}", topic)?;
+        let mut options = vec!["-"];
+        let allowed = s(modes)?;
+        for mode in ["r", "w", "rw"] {
+            if allowed.contains(mode) {
+                options.push(mode);
+            }
+        }
+        let current = row["current"][topic].as_str().unwrap_or("-");
+        require(options.contains(&current), "Invalid topic policy")?;
+        loop {
+            let answer = prompt(&format!("{topic} {} [{current}] > ", options.join(",")))?;
+            let mode = if answer.is_empty() {
+                current
+            } else {
+                answer.as_str()
+            };
+            if options.contains(&mode) {
+                if mode != "-" {
+                    desired[topic] = json!(mode);
+                }
+                break;
+            }
+        }
+    }
+    if desired == row["current"] {
+        println!("Unchanged");
+        return Ok(());
+    }
+    println!("{id} {desired}");
+    if desired == json!({}) {
+        println!("Disable enrollment and retire both slots.");
+    }
+    if prompt("Apply to both slots now? [y/N] > ")? != "y" {
+        return Ok(());
+    }
     require(
-        console
-            .marker(false)?
-            .is_some_and(|r| r == ["verified", user]),
-        "Kafka verification failed",
+        request(json!({"identity":id,"previous":row["current"],"desired":desired}))? == true,
+        "Policy update unconfirmed. Inspect current grants.",
     )?;
-    let secret = Zeroizing::new(format!("{user}:{}", password.as_str()));
-    let updated = capture(
-        Command::new("gh").env("GH_PROMPT_DISABLED", "1").args([
-            "secret",
-            "set",
-            "KAFKA_CREDENTIAL",
-            "--repo",
-            "github.com/NicholasBehr/incus-lab",
-            "--env",
-            "release-publisher",
-        ]),
-        secret.as_bytes(),
-        LIMIT,
-        45,
-    )
-    .is_ok_and(|(code, _, _)| code == 0);
-    writeln!(
-        console.child.stdin.as_mut().unwrap(),
-        "{}",
-        if updated { "installed" } else { "cancel" }
-    )?;
-    require(
-        console.marker(false)?.is_none() && console.child.wait()?.success(),
-        "Inspect GitHub publisher enrollment and the lifecycle marker",
-    )?;
-    require(
-        updated,
-        "GitHub secret update unconfirmed. Candidate revoked. Check gh access and retry.",
-    )?;
-    println!("GitHub publisher {user} verified locally and secret updated. Confirm delivery after the next successful main CI run.");
+    println!("Policy applied. Repeat client setup to refresh selected topics.");
     Ok(())
 }
 
-fn enroll_kafka(cfg: &Value, profile: &Path) -> Result<()> {
-    let mut pinned = cfg.clone();
-    api::pin_machine(&mut pinned, profile, "kafka")?;
-    remote(&pinned, &["fleet", "setup", "kafka", "scram"])
-}
-
-fn deploy(cfg: &Value, args: &[&str], profile: &Path) -> Result<()> {
-    if let ["setup", n, "kafka"] = args {
-        api::terminal()?;
-        let mut pinned = cfg.clone();
-        api::pin_machine(&mut pinned, profile, "kafka")?;
-        return remote(&pinned, &["fleet", "setup", name(n)?, "kafka"]);
-    }
-    if args == ["setup", "kafka", "--github"] {
-        return github_publisher(cfg, profile);
-    }
-    if matches!(args, ["setup", "kafka"] | ["setup", "kafka", "scram"]) {
-        api::terminal()?;
-        return enroll_kafka(cfg, profile);
-    }
+fn deploy(cfg: &Value, args: &[&str]) -> Result<()> {
     let command = [&["fleet"][..], args].concat();
     if streaming(&command) {
         return remote(cfg, &command);
@@ -654,9 +656,6 @@ fn deploy(cfg: &Value, args: &[&str], profile: &Path) -> Result<()> {
             );
             std::process::exit(3)
         }
-        if n == "kafka" {
-            return enroll_kafka(cfg, profile);
-        }
         return remote(cfg, &["fleet", "setup", n]);
     }
     result
@@ -679,6 +678,10 @@ pub fn main(argv: &[String]) -> Result<()> {
     if matches!(args, [] | ["--help" | "-h"]) {
         print!("{help}");
         return Ok(());
+    }
+    if deploying && args == ["setup", "kafka", "--policy"] {
+        api::terminal()?;
+        return kafka_policy();
     }
     if !deploying {
         let p = path.to_str().ok_or("Invalid profile path")?;
@@ -709,10 +712,10 @@ pub fn main(argv: &[String]) -> Result<()> {
         return remote(&cfg, &command);
     }
     if deploying {
-        return deploy(&cfg, args, &path);
+        return deploy(&cfg, args);
     }
     match args {
-        ["deploy", "create" | "resume", ..] => return deploy(&cfg, &args[1..], &path),
+        ["deploy", "create" | "resume", ..] => return deploy(&cfg, &args[1..]),
         ["run" | "verify" | "status" | "doctor" | "health" | "history" | "prune" | "migration"
         | "jobs" | "follow" | "cancel" | "restore", ..] => return remote(&cfg, args),
         ["enroll", n, "--plan"] => return remote(&cfg, &["onboard", n, "--plan"]),

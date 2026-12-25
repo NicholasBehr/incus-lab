@@ -1,6 +1,7 @@
 """Disposable nested VM only, after hostlab-kafka.py and the T3 image transfer."""
 
 import json
+import os
 import runpy
 import subprocess
 import time
@@ -40,8 +41,44 @@ def wait(cmd):
 
 
 def setup():
+    checkout = lab["root"] / "checkout"
+    service = checkout / "guests/t3code"
+    service.mkdir()
+    definition = (checkout / "guests/kafka/deployment.nix").read_text()
+    (service / "deployment.nix").write_text(
+        definition.replace("kafka-deployment-health", "guest-health")
+        .replace("4GiB", "12GiB")
+        .replace("nesting = false", "nesting = true")
+    )
+    (service / "VERSION").write_text("2.4.0\n")
+    run = lab["run"]
+    run("chown", "-R", "nobody", service)
+    git = ["runuser", "-u", "nobody", "--", "git", "-C", checkout]
+    run(*git, "add", "guests/t3code")
+    run(
+        *git,
+        "-c",
+        "user.name=Lab",
+        "-c",
+        "user.email=lab@example.invalid",
+        "commit",
+        "-qm",
+        "Synthetic T3 guest",
+    )
+    revision = run(*git, "rev-parse", "HEAD")
     incus(
-        "image", "import", "t3-meta.tar.xz", "t3-root.tar.xz", "--alias", "synthetic-t3"
+        "image",
+        "import",
+        "t3-meta.tar.xz",
+        "t3-root.tar.xz",
+        "--alias",
+        "synthetic-t3",
+        "user.service.version=2.4.0",
+        "user.service.artifact-1=verified",
+        "user.service.kind=t3code",
+        "user.service.repository=lab/fixture",
+        "user.service.revision=" + revision,
+        "user.service.attested=" + revision,
     )
     incus(
         "init",
@@ -49,6 +86,14 @@ def setup():
         name,
         "-c",
         "security.nesting=true",
+        "-c",
+        "security.privileged=false",
+        "-c",
+        "security.guestapi=true",
+        "-c",
+        "limits.cpu=1",
+        "-c",
+        "user.service.revision=" + revision,
         "-c",
         "limits.memory=2GiB",
         "-c",
@@ -90,11 +135,30 @@ def setup():
 
 
 def rotate():
-    t = client("setup", name, "kafka")
-    sudo(t)
-    yes(t, b"Grant t3-lab read-only access")
-    t.finish(180)
-    assert b"Kafka observer ready" in t.buffer
+    if guest("observe-enroll status") == "none":
+        assert "kafka" in guest("enroll-service list").splitlines()
+        t = client("setup", name, "kafka")
+        sudo(t)
+        yes(t, b"Enroll kafka on t3-lab")
+        # The fixture intentionally has no GitHub or Codex login.
+        t.read(b"installed", 180)
+        t.read(b"exit status: 3", 30)
+        assert t.proc.wait(timeout=30) != 0
+        os.close(t.fd)
+    else:
+        t = lab["lab"]["c"]["Terminal"](
+            "incus",
+            "--project",
+            "prod",
+            "exec",
+            name,
+            "--",
+            "/run/current-system/sw/bin/enroll-service",
+            "enroll",
+            "kafka",
+        )
+        t.finish(180)
+    assert "observer enrolled" in guest("enroll-service status kafka")
     wait("systemctl is-active --quiet observe-feed")
 
 
@@ -185,7 +249,10 @@ SH
             {},
             KafkaError.TOPIC_AUTHORIZATION_FAILED,
         )
+    selected = {"incus.health.v1": "r"}
+    lab["edit_policy"](user[:-2], selected)
     rotate()
+    assert json.loads(guest("cat /persist/observer-client/current/access")) == selected
     assert guest("observe-enroll status") == "b"
     guest("touch -d @1 /persist/observer-client/current/password")
     guest("systemctl start observe-renew")

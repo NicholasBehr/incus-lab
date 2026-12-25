@@ -4,8 +4,7 @@ use rdkafka::{
     ClientConfig, ClientContext,
 };
 use std::{
-    io::BufRead,
-    path::PathBuf,
+    io::{BufRead, Read},
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
@@ -50,9 +49,8 @@ fn reject_malformed_credentials_without_disclosing_contents() {
 }
 
 pub(super) fn host_config(broker: &str, ca: &str) -> Result<ClientConfig> {
-    let dir = PathBuf::from(env::var("CREDENTIALS_DIRECTORY")?);
-    let username = fs::read_to_string(dir.join("username"))?;
-    let password = fs::read_to_string(dir.join("password"))?;
+    let username = fs::read_to_string(client_file("username")?)?;
+    let password = fs::read_to_string(client_file("password")?)?;
     config(broker, ca, &username, &password)
 }
 
@@ -70,18 +68,20 @@ fn config(broker: &str, ca: &str, username: &str, password: &str) -> Result<Clie
     Ok(cfg)
 }
 
-pub(super) fn hint(broker: &str, ca: &str, key: &str, body: &[u8]) -> Result<()> {
-    let p: BaseProducer<Receipts> = config(
-        broker,
-        ca,
-        &env::var("KAFKA_USERNAME")?,
-        &env::var("KAFKA_PASSWORD")?,
-    )?
-    .set("acks", "all")
-    .set("enable.idempotence", "false")
-    .set("retries", "3")
-    .set("message.timeout.ms", "30000")
-    .create_with_context(Receipts::default())?;
+pub(super) fn hint(
+    broker: &str,
+    ca: &str,
+    key: &str,
+    body: &[u8],
+    user: &str,
+    password: &str,
+) -> Result<()> {
+    let p: BaseProducer<Receipts> = config(broker, ca, user, password)?
+        .set("acks", "all")
+        .set("enable.idempotence", "false")
+        .set("retries", "3")
+        .set("message.timeout.ms", "30000")
+        .create_with_context(Receipts::default())?;
     p.send(
         BaseRecord::to(event_contract::release::TOPIC)
             .key(key)
@@ -107,21 +107,29 @@ fn connect(broker: &str, ca: &str) -> Result<BaseProducer<Receipts>> {
 pub fn doctor(broker: &str, ca: &str) -> Result<()> {
     let p = connect(broker, ca)?;
     let metadata = p.client().fetch_metadata(None, Duration::from_secs(6))?;
-    for t in ALL {
+    for name in scope()?
+        .map(|m| m.into_keys().collect::<Vec<_>>())
+        .unwrap_or_else(|| ALL.map(|t| t.name()).to_vec())
+    {
         if !metadata.topics().iter().any(|m| {
-            m.name() == t.name()
+            m.name() == name
                 && m.error().is_none()
                 && !m.partitions().is_empty()
                 && m.partitions().iter().all(|p| p.leader() >= 0)
         }) {
-            return Err(format!("{} unavailable", t.name()).into());
+            return Err(format!("{name} unavailable").into());
         }
     }
     Ok(())
 }
 pub fn send(topic: Topic, host: &str, broker: &str, ca: &str) -> Result<()> {
-    let p = connect(broker, ca)?;
     let name = topic.name();
+    if !permitted(&name, 'w')? {
+        io::copy(&mut io::stdin().take(16 * 1024 * 1024), &mut io::sink())?;
+        println!("{name} excluded by Kafka policy");
+        return Ok(());
+    }
+    let p = connect(broker, ca)?;
     let mut keys = keys::Keys::open(topic, host)?;
     let mut sent = 0;
     for line in io::stdin().lock().lines() {

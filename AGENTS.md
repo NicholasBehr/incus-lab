@@ -55,6 +55,8 @@ See `docs/service-contract.md` for procedures and examples.
 
 ## Network and backup
 
+- Keep service-specific logic and authorization in the owning service. Prefer direct authenticated Tailscale connections for routine management and service traffic. Clients must work regardless of which host runs the service. Reserve host-to-guest Incus commands for operations that require locality, such as bootstrap before networking, lifecycle, storage, offline health and recovery. Do not use the host as a routine application API proxy.
+
 - Service ingress and service-to-service traffic MUST use Tailscale. LAN or public application ingress, Incus proxy application exposure, and Tailscale Funnel are prohibited. Guest firewall or binding rules MUST enforce the ingress boundary. Tailscale state MUST persist through root rotation.
 - Production backup discovery MUST be restricted to `prod` and MUST reject ephemeral production instances without stopping them. It MUST include exactly `/persist`, optional `/persist-data`, and recovery metadata. It MUST exclude roots, `/data`, all other external mounts, unattached volumes, and every non-production instance.
 - The unattended host-local backup runner MUST back up production service persistence only. Host `/persist`, host root, and `/nix` are outside its archive boundary.

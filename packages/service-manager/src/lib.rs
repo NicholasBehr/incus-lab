@@ -17,3 +17,5 @@ pub mod console;
 mod deployment;
 #[cfg(all(feature = "host", target_os = "linux"))]
 pub mod gateway;
+#[cfg(all(feature = "host", target_os = "linux"))]
+mod publisher;

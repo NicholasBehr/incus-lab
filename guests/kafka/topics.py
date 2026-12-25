@@ -1,6 +1,7 @@
 """Local-only Kafka administration and a bounded, read-only readiness check."""
 
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -34,14 +35,26 @@ with open(sys.argv[1]) as definition:
 host_slots = {"incus-lab-a", "incus-lab-b"}
 github_slots = {"github-release-a", "github-release-b"}
 writers = host_slots | github_slots
-read_topics = {"incus." + name + ".v1" for name in (
-    "health", "backup", "storage", "operations", "resources", "inventory", "deployment"
-)} | {"github.releases.v1"}
+read_topics = {
+    "incus." + name + ".v1"
+    for name in (
+        "health",
+        "backup",
+        "storage",
+        "operations",
+        "resources",
+        "inventory",
+        "deployment",
+    )
+} | {"github.releases.v1"}
+
+
+def host_writer(user):
+    return user in host_slots or bool(re.fullmatch(r"publish-[0-9a-f]{32}-[ab]", user))
 
 
 def observer(user):
     return bool(re.fullmatch(r"observe-[a-z0-9][a-z0-9-]{0,62}-[ab]", user))
-
 
 
 release = "github.releases.v1"
@@ -83,37 +96,143 @@ def credentials():
     users = admin.describe_user_scram_credentials(request_timeout=5).result()
     for user, entry in users.items():
         info = entry.scram_credential_infos
-        if ((user not in writers and not observer(user)) or len(info) != 1 or info[0].mechanism != mechanism
-                or info[0].iterations < 8192):
+        if (
+            (user not in github_slots and not host_writer(user) and not observer(user))
+            or len(info) != 1
+            or info[0].mechanism != mechanism
+            or info[0].iterations < 8192
+        ):
             raise SystemExit("unexpected Kafka credential")
     return set(users)
 
 
-def grants(users):
+policy_file = Path("/persist/kafka-access/policies.json")
+
+
+def bounds(identity):
+    if identity == "github-release":
+        return {release: "w"}
+    if observer(identity + "-a"):
+        return dict.fromkeys(read_topics, "r")
+    if host_writer(identity + "-a"):
+        return {name: "r" if name == release else "rw" for name in read_topics}
+    raise SystemExit("unknown Kafka identity")
+
+
+def preset(identity):
+    return {
+        name: "w" if modes == "rw" else modes
+        for name, modes in bounds(identity).items()
+    }
+
+
+def valid_policy(identity, policy):
+    allowed = bounds(identity)
+    if not isinstance(policy, dict) or any(
+        mode not in ("r", "w", "rw") or not set(mode) <= set(allowed.get(name, ""))
+        for name, mode in policy.items()
+    ):
+        raise SystemExit("invalid Kafka topic policy")
+    return policy
+
+
+policies = json.loads(policy_file.read_text()) if policy_file.exists() else {}
+for identity, policy in policies.items():
+    valid_policy(identity, policy)
+
+
+def access(user):
+    if user == "CN=incus-publisher":
+        return {name: "w" for name in topics if name != release}
+    identity = user[:-2]
+    return policies.get(identity, preset(identity))
+
+
+def grants(users, maximum=False):
+    def rights(user):
+        if maximum and user != "CN=incus-publisher":
+            return bounds(user[:-2])
+        return access(user)
+
     return {
         AclBinding(
-            ResourceType.TOPIC, name, ResourcePatternType.LITERAL,
-            "User:" + user, "*",
-            AclOperation.READ if observer(user) or (name == release and user in host_slots) else AclOperation.WRITE,
+            ResourceType.TOPIC,
+            name,
+            ResourcePatternType.LITERAL,
+            "User:" + user,
+            "*",
+            AclOperation.READ if op == "r" else AclOperation.WRITE,
             AclPermissionType.ALLOW,
         )
-        for user in users for name in topics
-        if (user in github_slots and name == release)
-        or (user in host_slots)
-        or (observer(user) and name in read_topics)
-        or (user == "CN=incus-publisher" and name != release)
+        for user in users
+        for name, mode in rights(user).items()
+        for op in mode
     }
+
+
+def edit():
+    users = authorized()
+    identities = sorted(
+        {u[:-2] for u in credentials()}
+        | set(policies)
+        | {"github-release", "incus-lab"}
+    )
+    request = json.load(sys.stdin)
+    if request is None:
+        print(
+            json.dumps(
+                {
+                    i: {"current": access(i + "-a"), "allowed": bounds(i)}
+                    for i in identities
+                }
+            )
+        )
+        return
+    identity = request["identity"]
+    if identity not in identities or request["previous"] != access(identity + "-a"):
+        raise SystemExit("unknown identity or stale policy")
+    desired = request["desired"]
+    policies[identity] = valid_policy(identity, desired)
+    with tempfile.NamedTemporaryFile(
+        mode="w", dir=policy_file.parent, delete=False
+    ) as stage:
+        json.dump(policies, stage, indent=2, sort_keys=True)
+        stage.write("\n")
+        stage.flush()
+        os.fchmod(stage.fileno(), 0o644)
+        os.fsync(stage.fileno())
+    os.replace(stage.name, policy_file)
+    fd = os.open(policy_file.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    update_acls(users)
+    if not desired:
+        for u in credentials() & {identity + "-a", identity + "-b"}:
+            set_password(u, secrets.token_hex(32).encode())
+    authorized()
+    print("true")
 
 
 def managed_acls():
     query = AclBindingFilter(
-        ResourceType.ANY, None, ResourcePatternType.ANY, None, None,
-        AclOperation.ANY, AclPermissionType.ANY,
+        ResourceType.ANY,
+        None,
+        ResourcePatternType.ANY,
+        None,
+        None,
+        AclOperation.ANY,
+        AclPermissionType.ANY,
     )
     current = set(admin.describe_acls(query, request_timeout=5).result())
-    readers = {a.principal.removeprefix("User:") for a in current
-               if observer(a.principal.removeprefix("User:"))}
-    if current - grants(writers | readers | {"CN=incus-publisher"}):
+    clients = {
+        a.principal.removeprefix("User:")
+        for a in current
+        if observer(a.principal.removeprefix("User:"))
+        or host_writer(a.principal.removeprefix("User:"))
+    }
+    if current - grants(writers | clients | {"CN=incus-publisher"}, maximum=True):
         raise SystemExit("unexpected Kafka ACL")
     return current
 
@@ -126,14 +245,23 @@ def update_acls(users):
         extra = current - expected
         if extra:
             remove = [
-                AclBindingFilter(a.restype, a.name, a.resource_pattern_type,
-                                 a.principal, a.host, a.operation, a.permission_type)
+                AclBindingFilter(
+                    a.restype,
+                    a.name,
+                    a.resource_pattern_type,
+                    a.principal,
+                    a.host,
+                    a.operation,
+                    a.permission_type,
+                )
                 for a in extra
             ]
             for result in admin.delete_acls(remove, request_timeout=10).values():
                 result.result()
         if expected - current:
-            for result in admin.create_acls(list(expected - current), request_timeout=10).values():
+            for result in admin.create_acls(
+                list(expected - current), request_timeout=10
+            ).values():
                 result.result()
 
     # The controller can acknowledge before its metadata reaches the broker.
@@ -151,7 +279,11 @@ def authorized(migrate=False):
     # Add release reads only for a complete 2.0 publisher grant. Never
     # repair a partial grant or bless unknown principals during migration.
     if migrate and current != grants(users):
-        if any(map(observer, users)) or current != {acl for acl in grants(users) if acl.name != release}:
+        if (
+            policies
+            or not users <= writers | {"CN=incus-publisher"}
+            or current != {acl for acl in grants(users) if acl.name != release}
+        ):
             raise SystemExit("incomplete publisher ACLs")
         if not users <= credentials():
             raise SystemExit("publisher credential mismatch")
@@ -173,17 +305,32 @@ def set_password(user, password):
     admin.alter_user_scram_credentials([change], request_timeout=10)[user].result()
 
 
+def broker_name():
+    state = json.loads(
+        subprocess.check_output(["tailscale", "status", "--json"], timeout=10)
+    )
+    peer = state.get("Self") or {}
+    name = peer.get("DNSName", "").removesuffix(".")
+    if (
+        state.get("BackendState") != "Running"
+        or peer.get("Online") is not True
+        or "tag:kafka" not in (peer.get("Tags") or [])
+        or len(name) > 64
+        or not re.fullmatch(
+            r"kafka(?:-[0-9]+)?[.][a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.]ts[.]net", name
+        )
+    ):
+        raise SystemExit("Expected an online Kafka Tailscale identity with tag:kafka")
+    return name
+
+
 def advertise(host):
     if host == "--loopback":
         identity = json.loads(subprocess.check_output(["guest-state", "identity"]))
         if identity["project"] != "test" or hostname.exists():
             raise SystemExit("loopback setup requires an isolated test guest")
         return
-    if not re.fullmatch(r"[a-z0-9-]+[.][a-z0-9-]+[.]ts[.]net", host):
-        raise SystemExit("invalid broker name")
-    state = json.loads(subprocess.check_output(["tailscale", "status", "--json"]))
-    if (state["Self"]["DNSName"].rstrip(".") != host or not state["Self"]["Online"]
-            or "tag:kafka" not in state["Self"]["Tags"]):
+    if broker_name() != host:
         raise SystemExit("broker identity mismatch")
     if hostname.exists():
         if hostname.read_text().strip() != host:
@@ -198,7 +345,9 @@ def advertise(host):
 
 
 def enroll(command, user, *args):
-    if (user not in writers and not observer(user)) or command not in {"apply", "check", "probe", "revoke"}:
+    if (
+        user not in github_slots and not host_writer(user) and not observer(user)
+    ) or command not in {"apply", "check", "probe", "revoke"}:
         raise SystemExit("unsupported publisher or operation")
     if len(args) != int(command == "apply"):
         raise SystemExit("expected apply USER HOST or check|probe|revoke USER")
@@ -215,25 +364,29 @@ def enroll(command, user, *args):
             "sasl.password": password.decode(),
             "topic.metadata.refresh.interval.ms": -1,
         }
-        expected = read_topics if observer(user) else {release} if user in github_slots else set(topics)
+        expected = set(access(user))
         # The broker advertises the external TLS name. Retry from a fresh
         # loopback bootstrap if librdkafka already switched to that endpoint.
         for attempt in range(3):
             try:
                 visible = AdminClient(config).list_topics(timeout=4).topics
-                if expected <= visible.keys():
+                if expected and expected <= visible.keys():
                     return
             except KafkaException:
                 pass
         raise SystemExit("credential or broker access unavailable")
     if command == "apply":
-        advertise(args[0])
+        if args[0] == "--loopback":
+            advertise(args[0])
+        elif hostname.read_text().strip() != args[0]:
+            raise SystemExit("unexpected Kafka address")
         users = authorized()
+        if not access(user):
+            raise SystemExit("Kafka enrollment disabled")
         set_password(user, password)
         update_acls(users | {user})
-        if args[0] != "--loopback":
-            subprocess.run(["systemctl", "start", "service-tailscale-serve"], check=True)
-            subprocess.run(["systemctl", "is-active", "--quiet", "service-tailscale-serve"], check=True)
+        if user[:-2] in policies and user not in github_slots:
+            print(json.dumps(access(user), separators=(",", ":")))
     if command == "revoke":
         # KAFKA-20774 can discard the surviving user's verifier on replay
         # after REMOVE. Fence existing sessions first, then overwrite the
@@ -247,11 +400,28 @@ def enroll(command, user, *args):
 
 
 if sys.argv[2] == "enroll":
-    if sys.argv[3:] == ["next-github"]:
-        active = authorized() & github_slots
-        if len(active) > 1:
-            raise SystemExit("inspect interrupted GitHub rotation before retrying")
-        print(sorted(github_slots - active)[0])
+    if sys.argv[3:] == ["status"]:
+        if not hostname.exists() or hostname.read_text().strip() != broker_name():
+            raise SystemExit("broker: enrollment needed")
+        subprocess.run(
+            ["systemctl", "is-active", "--quiet", "service-tailscale-serve"], check=True
+        )
+        print("broker: ready")
+    elif sys.argv[3:] == ["enroll"] or (
+        len(sys.argv) == 5 and sys.argv[3] == "bootstrap"
+    ):
+        if sys.argv[-1] == "--loopback":
+            raise SystemExit("require the broker DNS name")
+        advertise(sys.argv[4] if len(sys.argv) == 5 else broker_name())
+        subprocess.run(["systemctl", "start", "service-tailscale-serve"], check=True)
+        subprocess.run(
+            ["systemctl", "is-active", "--quiet", "service-tailscale-serve"], check=True
+        )
+    elif sys.argv[3:] == ["policy"]:
+        edit()
+    elif sys.argv[3:] == ["retire-github"]:
+        for user in authorized() & github_slots:
+            enroll("revoke", user)
     else:
         enroll(*sys.argv[3:])
     sys.exit(0)

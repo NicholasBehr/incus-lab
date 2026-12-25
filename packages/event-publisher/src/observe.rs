@@ -59,12 +59,18 @@ pub fn consume(host: &str, ca: &str) -> Result<()> {
         .create()?;
     let mut list = TopicPartitionList::new();
     for name in ALL.into_iter().map(Topic::name).chain([TOPIC.to_string()]) {
+        if !permitted(&name, 'r')? {
+            continue;
+        }
         let (low, high) = c.fetch_watermarks(&name, 0, Duration::from_secs(10))?;
         let offset = offsets[&name]
             .as_i64()
             .filter(|n| (low..=high).contains(n))
             .unwrap_or_else(|| low.max(high - 512));
         list.add_partition_offset(&name, 0, Offset::Offset(offset))?;
+    }
+    if list.count() == 0 {
+        return Err("no readable topics".into());
     }
     if offsets["probe"] == true {
         return Ok(());

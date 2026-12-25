@@ -18,7 +18,9 @@ let
         printf synthetic >"$state"
         ;;
       "status --json"|"status --json --peers=false")
-        if test -s "$state"; then
+        if test -f /run/fixture-identity; then
+          ${pkgs.coreutils}/bin/cat /run/fixture-identity
+        elif test -s "$state"; then
           echo '{"BackendState":"Running","HaveNodeKey":true,"Self":{"Online":true,"DNSName":"kafka.example.ts.net.","Tags":["tag:kafka"]}}'
         else
           echo '{"BackendState":"NeedsLogin","HaveNodeKey":false}'
@@ -26,9 +28,17 @@ let
         ;;
       "whois --json "*)
         ip="''${3%:*}"
+        if test -e /run/policy-admin; then
+          printf '{"Node":{"StableID":"admin","Addresses":["%s/32"]},"UserProfile":{"LoginName":"fixture"},"CapMap":{"incus-lab.net/kafka-policy":[{"edit":true}]}}\n' "$ip"
+          exit
+        fi
         tag=tag:kafka-reader
+        if [[ "$ip" == 10.78.0.1 ]]; then tag=tag:kafka-publisher; fi
+        if test -e /run/github-runner; then tag=tag:github-release; fi
         if test -e /run/deny-reader; then tag=tag:app; fi
-        printf '{"Node":{"StableID":"nFixture","Tags":["%s"],"Addresses":["%s/32"]}}\n' "$tag" "$ip"
+        name=incus-lab
+        if test -e /run/second-host; then name=incus-second; fi
+        printf '{"Node":{"StableID":"n-%s","Name":"%s.example.ts.net.","Tags":["%s"],"Addresses":["%s/32"]}}\n' "$name" "$name" "$tag" "$ip"
         ;;
       "serve reset")
         ${ctl} stop fixture-kafka.service
@@ -55,8 +65,8 @@ in
     ExecStart = lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
   };
   # The synthetic CLI reads a state file instead of talking to tailscaled.
-  systemd.services.kafka-readers.serviceConfig.InaccessiblePaths = lib.mkForce [ ];
-  systemd.services.kafka-readers.environment.READER_INTERFACE = lib.mkForce "eth0";
+  systemd.services.kafka-enrollment.serviceConfig.InaccessiblePaths = lib.mkForce [ ];
+  systemd.services.kafka-enrollment.environment.ENROLLMENT_INTERFACE = lib.mkForce "eth0";
   networking.firewall.interfaces.eth0.allowedTCPPorts = [
     9092
     9094
