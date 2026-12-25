@@ -1417,3 +1417,17 @@ an empty disposable nested host. Place the old Kafka metadata and root in
 The test snapshots its populated volume while stopped, rebuilds the root,
 verifies offsets and both principals, then restores the original snapshot
 and root before checking the old publisher again. Dispose of the lab.
+
+### T3 observer acceptance
+
+Run `python3 -B tests/test-observe.py` for deterministic projection,
+multi-host separation, freshness, watch and delivery tests. In the same
+synthetic VM after Kafka enrollment acceptance, grow the disposable fast
+pool to 18 GiB. Repeat the synthetic image build above with
+`nixosConfigurations.t3code` and `tests/t3-observer-guest.nix` to supply
+the synthetic peer directory. Copy that metadata and root as `t3-meta.tar.xz`
+and `t3-root.tar.xz` in the working directory. Run
+`python3 tests/hostlab-observe.py` with the workstation tools on PATH.
+The test uses the private test CA and a CLI double for thread creation.
+It exercises real credentials, denied writes and rotation without a live
+T3 model session. Discard the disposable VM after testing.

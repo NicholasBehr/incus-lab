@@ -557,6 +557,10 @@ pub fn host(args: &[&str], remote: bool) -> Result<()> {
             inventory(values, &catalog()?)?[0]["phase"] != "escrow",
             "Use deploy resume on your trusted workstation for escrow.",
         )?,
+        "setup" if values.get(1) == Some(&"kafka") => {
+            require(remote, "Use the pinned workstation")?;
+            return kafka::observer_setup(values[0]);
+        }
         "setup" if values == ["kafka", "github"] => {
             require(remote, "Start GitHub enrollment on the pinned workstation")?;
             return kafka::github_setup();

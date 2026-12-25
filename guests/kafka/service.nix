@@ -59,7 +59,7 @@ let
     set -eu
     export PATH=/run/current-system/sw/bin
     guest-state status >/dev/null
-    exec ${python}/bin/python3 ${./topics.py} ${topics} enroll "$@"
+    exec ${pkgs.util-linux}/bin/flock -w 60 /run/kafka-enroll.lock ${python}/bin/python3 ${./topics.py} ${topics} enroll "$@"
   '';
   bootstrap = pkgs.writeShellScriptBin "kafka-deployment-health" ''
     exec /run/current-system/sw/bin/guest-health
@@ -126,7 +126,8 @@ in
     guardedServices = [
       "kafka"
       "kafka-topics"
-    ];
+    ]
+    ++ lib.optional (!synthetic) "kafka-readers";
   };
   services.guestHealth.checks.broker = [ "/run/current-system/sw/bin/kafka-health" ];
   services.serviceTailscale = lib.mkIf (!synthetic) {
@@ -151,6 +152,26 @@ in
   users.groups.broker.gid = 27801;
   systemd.services.service-tailscale-serve = lib.mkIf (!synthetic) {
     unitConfig.ConditionPathExists = "/persist/kafka/hostname";
+  };
+  networking.firewall.interfaces.tailscale0.allowedTCPPorts = lib.optional (!synthetic) 9094;
+  systemd.services.kafka-readers = lib.mkIf (!synthetic) {
+    wantedBy = [ "multi-user.target" ];
+    after = [
+      "kafka-topics.service"
+      "tailscaled.service"
+    ];
+    unitConfig.ConditionPathExists = "/sys/class/net/eth0";
+    environment.READER_INTERFACE = "tailscale0";
+    serviceConfig = {
+      ExecStart = "${pkgs.python3}/bin/python3 -I ${./readers.py} ${"$"}{READER_INTERFACE}";
+      Environment = "PATH=/run/current-system/sw/bin";
+      Restart = "always";
+      RestartSec = 30;
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      PrivateTmp = true;
+      InaccessiblePaths = [ "-/persist/tailscale" ];
+    };
   };
   systemd.services.kafka = {
     wantedBy = [ "multi-user.target" ];

@@ -34,8 +34,8 @@ Use the updated host and workstation together. Check the machine pin with
 comparing the independent console machine ID.
 
 * **Existing Tailscale-only 1.1.0 guest** – use `deploy sync`, then review
-  `deploy upgrade kafka 3.0.0 --plan`. The new authentication protocol
-  requires an explicit major upgrade. Run `deploy upgrade kafka 3.0.0`
+  `deploy upgrade kafka 4.0.0 --plan`. The new authentication protocol
+  requires an explicit major upgrade. Run `deploy upgrade kafka 4.0.0`
   and check `deploy health kafka` before `deploy setup kafka`. Keep the
   original guest, persistence, Tailscale identity and backup enrollment.
   The new guest initializes KRaft only on first startup with no Kafka
@@ -77,6 +77,14 @@ Check `deploy health kafka`, `backup doctor kafka` and on the host
 `systemctl list-timers 'incus-events*'`. Doctor checks metadata. Publishing
 checks actual write acknowledgements. During recovery verify the expected
 tailnet name and new credentials before trusting fresh observations.
+
+## T3 observation access
+
+Kafka 4.0.0 adds per-node reader slots and Tailscale enrollment. Review this major upgrade
+before using [observer enrollment](t3code.md#read-only-production-observations).
+Earlier brokers reject persisted reader credentials even after revocation.
+Keep the previous paired recovery point and preserve newer writes before
+an explicit restore. New topics receive no observer grants by default.
 
 ## GitHub release notifications
 
@@ -271,3 +279,68 @@ a second burst. The test checks that publishing reports failures during
 each outage. These short bursts measure acceptance on the isolated bridge.
 They cannot predict sustained throughput across a tailnet or establish
 durability after disk loss.
+
+### One broker for multiple hosts
+
+Keep one enrolled broker with a unique MagicDNS machine name. Merge
+these entries into the existing tailnet policy, preserving the administrator
+SSH checks, restricted Incus API access and separate GitHub publisher rule.
+Keep the tag owners limited to trusted administrators.
+
+```json
+{
+  "tagOwners": {
+    "tag:kafka": ["group:infra-admins"],
+    "tag:kafka-reader": ["group:infra-admins"],
+    "tag:incus-host": ["group:infra-admins"]
+  },
+  "grants": [
+    {"src": ["tag:incus-host"], "dst": ["tag:kafka"], "ip": ["tcp:9092"]},
+    {"src": ["tag:kafka-reader"], "dst": ["tag:kafka"], "ip": ["tcp:9092", "tcp:9094"]}
+  ],
+  "tests": [
+    {"src": "tag:kafka-reader", "proto": "tcp", "accept": ["tag:kafka:9092", "tag:kafka:9094"],
+     "deny": ["tag:kafka:22", "tag:kafka:9093", "tag:kafka:19092", "tag:kafka:19093", "tag:incus-host:22"]},
+    {"src": "tag:incus-host", "proto": "tcp", "accept": ["tag:kafka:9092"]},
+    {"src": "tag:app", "proto": "tcp", "deny": ["tag:kafka:9092", "tag:kafka:9094"]}
+  ]
+}
+```
+
+[Grants](https://tailscale.com/docs/reference/syntax/grants) are additive.
+Review broader rules if a deny test fails. Keep tag assignment restricted
+to administrators. Manually add `tag:kafka-reader` alongside the existing
+service tag only on nodes trusted with all eight topics. Keep the original
+tag when editing tags or reauthenticating the service. Any process with
+network access on a reader node can request its read credential. Treat the
+whole node as the trust boundary. Keep writer nodes separate.
+
+The reader selects exactly one visible `tag:kafka` peer, requires it online
+and uses its Tailscale IPv4 for enrollment. Never choose the first of two
+brokers. [MagicDNS](https://tailscale.com/docs/features/magicdns) supplies
+the full TLS name for Kafka. Keep production commands behind checked admin
+SSH. No Incus API or admin SSH access between the two hosts is needed.
+
+The broker binds TCP 9094 to tailscale0. It uses [tailscale whois](https://tailscale.com/docs/reference/tailscale-cli#whois)
+on the actual peer address and port, checks the address and reader tag,
+and derives the account from the stable node ID. The enrollment channel
+uses Tailscale transport encryption. Kafka on 9092 uses TLS and SCRAM.
+A reader sends one ASCII byte (`-` for first use or the current slot
+`a` or `b`). The broker returns `USERNAME PASSWORD` and a newline. Install
+only after probing read access. Send `+` to commit or `-` to abort and
+require a final `+` after cleanup. Serialize requests per node. Never log
+the response. Retry explicit enrollment after an interrupted exchange.
+
+To retire a reader remove the tag and verify no other grant permits
+either port. Revoke both slots on the broker through the host lifecycle
+lock using `kafka-enroll revoke observe-ID-a` and the equivalent for b.
+ID is the first 32 lowercase hex characters of SHA-256 over the stable
+node ID without a newline. Inspect the stored username on the reader
+before retirement. Retired slots have randomized verifiers. Tag removal
+alone does not erase cached data or invalidate a password copied to
+another authorized node.
+
+Distinct writers on future hosts need separate credentials. Kafka topic
+ACLs cannot bind a writer to an event key prefix. Add a source to the
+observer allowlist only for mutually trusted writers. Use separate topics
+with distinct write ACLs when hosts must be isolated from one another.

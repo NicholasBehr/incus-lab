@@ -31,6 +31,7 @@ cleanup() {
   if "$created"; then
     if (( result != 0 )); then
       guest systemctl --no-pager --failed || true
+      if [[ $kind == kafka ]]; then guest journalctl -b -u kafka -u kafka-topics -n 40 --no-pager || true; fi
       guest guest-health --json || true
     fi
     localTest delete "$name" --force || result=1
@@ -66,6 +67,12 @@ for _ in {1..60}; do
   if guest guest-state identity >/dev/null 2>&1; then break; fi
   sleep 2
 done
+# Let the empty-volume boot finish failing its persistence guard before
+# initialization. Otherwise restart may interrupt first-time KRaft formatting.
+if [[ $kind == kafka ]]; then
+  state=$(guest systemctl is-system-running --wait || true)
+  [[ $state == running || $state == degraded ]]
+fi
 guest guest-state prepare --initialize
 localTest restart "$name" --timeout 120
 deadline=$((SECONDS + 300))
@@ -98,6 +105,10 @@ while (( SECONDS < deadline )); do
       github=$(openssl rand -hex 32)
       printf '%s' "$github" | guest kafka-enroll apply github-release-a --loopback
       printf '%s' "$github" | guest kafka-enroll probe github-release-a
+      reader=$(openssl rand -hex 32)
+      printf '%s' "$reader" | guest kafka-enroll apply observe-t3-lab-a --loopback
+      printf '%s' "$reader" | guest kafka-enroll probe observe-t3-lab-a
+      guest kafka-enroll revoke observe-t3-lab-a
       guest kafka-enroll revoke github-release-a
       guest kafka-enroll revoke incus-lab-b
     fi

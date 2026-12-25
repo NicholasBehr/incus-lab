@@ -7,8 +7,10 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 
 
+from confluent_kafka import KafkaException
 from confluent_kafka.admin import (
     AclBinding,
     AclBindingFilter,
@@ -32,6 +34,16 @@ with open(sys.argv[1]) as definition:
 host_slots = {"incus-lab-a", "incus-lab-b"}
 github_slots = {"github-release-a", "github-release-b"}
 writers = host_slots | github_slots
+read_topics = {"incus." + name + ".v1" for name in (
+    "health", "backup", "storage", "operations", "resources", "inventory", "deployment"
+)} | {"github.releases.v1"}
+
+
+def observer(user):
+    return bool(re.fullmatch(r"observe-[a-z0-9][a-z0-9-]{0,62}-[ab]", user))
+
+
+
 release = "github.releases.v1"
 mechanism = ScramMechanism.SCRAM_SHA_512
 hostname = Path("/persist/kafka/hostname")
@@ -71,7 +83,7 @@ def credentials():
     users = admin.describe_user_scram_credentials(request_timeout=5).result()
     for user, entry in users.items():
         info = entry.scram_credential_infos
-        if (user not in writers or len(info) != 1 or info[0].mechanism != mechanism
+        if ((user not in writers and not observer(user)) or len(info) != 1 or info[0].mechanism != mechanism
                 or info[0].iterations < 8192):
             raise SystemExit("unexpected Kafka credential")
     return set(users)
@@ -82,12 +94,13 @@ def grants(users):
         AclBinding(
             ResourceType.TOPIC, name, ResourcePatternType.LITERAL,
             "User:" + user, "*",
-            AclOperation.READ if name == release and user in host_slots else AclOperation.WRITE,
+            AclOperation.READ if observer(user) or (name == release and user in host_slots) else AclOperation.WRITE,
             AclPermissionType.ALLOW,
         )
         for user in users for name in topics
         if (user in github_slots and name == release)
         or (user in host_slots)
+        or (observer(user) and name in read_topics)
         or (user == "CN=incus-publisher" and name != release)
     }
 
@@ -98,7 +111,9 @@ def managed_acls():
         AclOperation.ANY, AclPermissionType.ANY,
     )
     current = set(admin.describe_acls(query, request_timeout=5).result())
-    if current - grants(writers | {"CN=incus-publisher"}):
+    readers = {a.principal.removeprefix("User:") for a in current
+               if observer(a.principal.removeprefix("User:"))}
+    if current - grants(writers | readers | {"CN=incus-publisher"}):
         raise SystemExit("unexpected Kafka ACL")
     return current
 
@@ -121,8 +136,12 @@ def update_acls(users):
             for result in admin.create_acls(list(expected - current), request_timeout=10).values():
                 result.result()
 
-    if managed_acls() != expected:
-        raise SystemExit("publisher ACL mismatch")
+    # The controller can acknowledge before its metadata reaches the broker.
+    for _ in range(20):
+        if managed_acls() == expected:
+            return
+        time.sleep(0.1)
+    raise SystemExit("publisher ACL mismatch")
 
 
 def authorized(migrate=False):
@@ -132,7 +151,7 @@ def authorized(migrate=False):
     # Add release reads only for a complete 2.0 publisher grant. Never
     # repair a partial grant or bless unknown principals during migration.
     if migrate and current != grants(users):
-        if current != {acl for acl in grants(users) if acl.name != release}:
+        if any(map(observer, users)) or current != {acl for acl in grants(users) if acl.name != release}:
             raise SystemExit("incomplete publisher ACLs")
         if not users <= credentials():
             raise SystemExit("publisher credential mismatch")
@@ -179,7 +198,7 @@ def advertise(host):
 
 
 def enroll(command, user, *args):
-    if user not in writers or command not in {"apply", "check", "probe", "revoke"}:
+    if (user not in writers and not observer(user)) or command not in {"apply", "check", "probe", "revoke"}:
         raise SystemExit("unsupported publisher or operation")
     if len(args) != int(command == "apply"):
         raise SystemExit("expected apply USER HOST or check|probe|revoke USER")
@@ -188,17 +207,25 @@ def enroll(command, user, *args):
         if not re.fullmatch(b"[!-~]{32,128}", password):
             raise SystemExit("invalid SCRAM password")
     if command == "probe":
-        client = AdminClient({
+        config = {
             "bootstrap.servers": "127.0.0.1:19093",
             "security.protocol": "SASL_PLAINTEXT",
             "sasl.mechanism": "SCRAM-SHA-512",
             "sasl.username": user,
             "sasl.password": password.decode(),
-        })
-        expected = {release} if user in github_slots else set(topics)
-        if not expected <= client.list_topics(timeout=5).topics.keys():
-            raise SystemExit("publisher access unavailable")
-        return
+            "topic.metadata.refresh.interval.ms": -1,
+        }
+        expected = read_topics if observer(user) else {release} if user in github_slots else set(topics)
+        # The broker advertises the external TLS name. Retry from a fresh
+        # loopback bootstrap if librdkafka already switched to that endpoint.
+        for attempt in range(3):
+            try:
+                visible = AdminClient(config).list_topics(timeout=4).topics
+                if expected <= visible.keys():
+                    return
+            except KafkaException:
+                pass
+        raise SystemExit("credential or broker access unavailable")
     if command == "apply":
         advertise(args[0])
         users = authorized()

@@ -18,6 +18,12 @@ let
   }/bin/guest-state status";
   persistentDirectories = [
     {
+      directory = "/var/lib/incus-observe";
+      user = "observer";
+      group = "t3code";
+      mode = "0750";
+    }
+    {
       directory = "${home}/.t3/userdata";
       user = "t3code";
       group = "t3code";
@@ -63,6 +69,7 @@ let
 in
 {
   imports = [
+    ./observer.nix
     (modulesPath + "/virtualisation/lxc-container.nix")
     (modulesPath + "/virtualisation/lxc-image-metadata.nix")
     ../../modules/nixos/guest-persistence.nix

@@ -1,6 +1,7 @@
 //! Fresh host observations. Only the unprivileged pipe reader can send.
 mod delivery;
 mod keys;
+mod observe;
 mod releases;
 mod scan;
 use event_contract::{valid, Observation, Topic, ALL};
@@ -188,6 +189,9 @@ fn run() -> Result<()> {
     if matches!(args.as_slice(), [] | ["--help" | "help"]) {
         println!("{HELP}");
         return Ok(());
+    }
+    if let ["_observe", host, ca] = args.as_slice() {
+        return observe::consume(host, ca);
     }
     if let ["release-publish", repo, sha, id] = args.as_slice() {
         return releases::publish(repo, sha, id.parse()?);

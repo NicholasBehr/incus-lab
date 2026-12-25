@@ -86,7 +86,10 @@ let
         "/run/tailscale"
         "/dev/incus"
       ]
-    && builtins.length guest.config.environment.persistence."/persist".directories == 7
+    && builtins.length guest.config.environment.persistence."/persist".directories == 8
+    &&
+      guest.config.environment.etc."t3code-skills/incus-observe".source
+      == ../guests/t3code/skills/incus-observe
     &&
       guest.config.environment.etc."t3code-skills/incus-test".source == ../guests/t3code/skills/incus-test
     &&
