@@ -77,6 +77,11 @@ fn host_result(status: std::process::ExitStatus, args: &[&str]) -> Result<()> {
     if status.success() {
         return Ok(());
     }
+    if status.code() == Some(3) && matches!(args, ["fleet", "setup" | "resume", ..]) {
+        return Err(
+            "Guest setup pending. Inspect deploy status NAME --details before retrying.".into(),
+        );
+    }
     // Only show validated verbs. Never include a credential, payload or path.
     let action = match args {
         ["fleet", "host", verb, ..] => format!("deploy host {verb}"),
@@ -652,7 +657,7 @@ fn deploy(cfg: &Value, args: &[&str]) -> Result<()> {
         scratch.close()?;
         if approve(&format!("Open credential setup for {n} now?")).is_err() {
             eprintln!(
-                "Guest setup unconfirmed. Continue with deploy setup {n}, then deploy resume {n}."
+                "Guest setup unconfirmed. Continue with deploy setup {n} and accept the capture prompt."
             );
             std::process::exit(3)
         }

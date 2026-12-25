@@ -82,6 +82,18 @@ Cancellation is separate from removing a provisioned service.
 
 ## Credential setup
 
+After a setup capture or `deploy resume NAME`, the host checks application
+health and gives required credentials up to one minute to become ready
+after restart. Only the read-only enrollment check repeats. The guest stays
+running and the backup lock is released. Initial creation still prompts
+immediately for missing credentials.
+
+If setup remains unconfirmed after a verified capture, inspect
+`deploy status NAME --details` and `enroll-service status` inside the guest.
+If both show ready, the existing recovery point stands. Repeating
+`deploy resume NAME` would take another backup. Use `deploy setup NAME`
+for missing credentials and accept its capture prompt after changes.
+
 For [Kafka](kafka.md#provision-the-broker) 5.0 or newer, `deploy setup kafka`
 offers Tailscale and broker setup. Each publisher independently runs
 `sudo enroll-service enroll kafka` in its host shell. On T3 use the same

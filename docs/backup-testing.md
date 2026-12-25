@@ -1356,6 +1356,10 @@ python3 tests/hostlab-console.py setup
 python3 tests/hostlab-kafka.py meta.tar.xz root.tar.xz
 ```
 
+The fixture delays Serve for 30 seconds on the first enrolled restart.
+Expect one verified capture and eventual success. The final resume test
+holds the synthetic identity offline until the bounded check returns pending.
+It then restores readiness and verifies the catalog without another capture.
 Check for recovery from interrupted guest enrollment, independent host shell enrollment, verified recovery points,
 positive and advancing offsets on all seven topics, and a stable cluster across
 manual and scheduled password rotations. Old passwords must be rejected. Discard the outer VM after testing.

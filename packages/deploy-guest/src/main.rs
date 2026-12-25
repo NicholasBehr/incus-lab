@@ -521,7 +521,79 @@ impl std::fmt::Display for PendingSetup {
 }
 impl std::error::Error for PendingSetup {}
 
-fn finish(name: &str, upgraded: bool) -> Result<()> {
+#[derive(Clone, Copy, PartialEq)]
+enum Capture {
+    Create,
+    Resume,
+    Upgrade,
+}
+
+// Only retry the read-only aggregate check. A fresh create normally still
+// needs operator enrollment. Resume also runs after interactive setup.
+fn enrollment_ready(name: &str, capture: Capture) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut waiting = false;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let timeout = remaining.as_secs().clamp(1, 20).to_string();
+        let result = cmd("timeout")
+            .args([
+                "-k",
+                "2",
+                &timeout,
+                "incus",
+                "--force-local",
+                "--project",
+                "prod",
+                "exec",
+                name,
+                "--",
+                "/run/current-system/sw/bin/enroll-service",
+                "status",
+            ])
+            .output()?;
+        if result.status.success() {
+            return Ok(());
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if capture != Capture::Resume || remaining <= Duration::from_secs(2) {
+            let reason = enrollment_failure(result.status.code(), &result.stdout, &result.stderr);
+            println!("Recovery point verified. Guest setup unconfirmed for {name}. {reason}");
+            println!("Check deploy status {name} --details and run enroll-service status in the guest. Use deploy setup {name} if credentials are missing.");
+            return Err(PendingSetup.into());
+        }
+        if !waiting {
+            println!(
+                "Recovery point verified. Waiting for guest enrollment on {name} (up to 60s)."
+            );
+            waiting = true;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+// Guest output can contain secrets or host console protocol markers. Report
+// known status categories only, including when the guest CLI exits silently.
+fn enrollment_failure(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> &'static str {
+    let out = String::from_utf8_lossy(stdout);
+    let err = String::from_utf8_lossy(stderr);
+    if matches!(code, Some(124 | 137)) {
+        "Enrollment status timed out."
+    } else if out.contains(": not enrolled") || err.contains(": enrollment needed") {
+        "A required credential is not enrolled."
+    } else if out.contains(": invalid state directory") {
+        "A credential state directory is invalid."
+    } else if out.contains("is offline") || out.contains("is unavailable") {
+        "A credential provider is offline or unavailable."
+    } else if err.contains("systemctl is-active") {
+        "A required guest service is not active."
+    } else {
+        "The guest enrollment status check failed."
+    }
+}
+
+fn finish(name: &str, capture: Capture) -> Result<()> {
+    let upgraded = capture == Capture::Upgrade;
     println!(
         "Requesting a verified recovery point for {name}. A running service will briefly stop."
     );
@@ -546,22 +618,7 @@ fn finish(name: &str, upgraded: bool) -> Result<()> {
         let source = BackupSource::read(&current)?;
         let (spec, _, _) = image_spec(&config()?, "prod", &source.image)?;
         healthy("prod", name, &spec)?;
-        let ready = incus("prod")
-            .args([
-                "exec",
-                name,
-                "--",
-                "/run/current-system/sw/bin/enroll-service",
-                "status",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?
-            .success();
-        if !ready {
-            println!("Recovery point verified. Guest setup unconfirmed. Run deploy setup {name} on your workstation, then deploy resume {name}.");
-            return Err(PendingSetup.into());
-        }
+        enrollment_ready(name, capture)?;
     }
     println!("Recovery point verified for {name}.");
     Ok(())
@@ -771,7 +828,7 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
                 matches!(row["phase"].as_str(), Some("protected" | "capture")),
                 "deployment cannot resume automatically. Inspect deploy status NAME --json",
             )?;
-            return finish(name, false);
+            return finish(name, Capture::Resume);
         }
         if action == "create" && (preview || scoped) {
             let (spec, kind, rev) = preflight_create(&config, project, name, &args[3])?;
@@ -865,7 +922,14 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
         }
         execute(lock.args(&args))?;
         if scoped && matches!(action.as_str(), "create" | "upgrade") {
-            return finish(name, action == "upgrade");
+            return finish(
+                name,
+                if action == "upgrade" {
+                    Capture::Upgrade
+                } else {
+                    Capture::Create
+                },
+            );
         }
         return Ok(());
     }
@@ -960,7 +1024,7 @@ fn machine(args: &[String]) -> Result<(i32, Value)> {
         row["phase"] = json!("guest_setup");
         row["reason"] = json!("backup verified, guest credentials unconfirmed");
         row["next"] = json!(format!(
-            "run deploy setup {service} on your workstation, then deploy resume {service}"
+            "check deploy status {service} --details and use deploy setup {service} if needed"
         ));
     }
     row["schema"] = json!(1);
@@ -1188,6 +1252,30 @@ mod tests {
             "t3code-1.2-aaaaaaaa-attested",
         ] {
             assert!(releases::release(bad, &revision).is_err());
+        }
+    }
+
+    #[test]
+    fn enrollment_diagnostics_never_relay_guest_output() {
+        for (code, out, err, expected) in [
+            (1, "provider: not enrolled", "", "not enrolled"),
+            (1, "provider: identity is offline", "", "offline"),
+            (
+                1,
+                "ready",
+                "systemctl is-active --quiet private",
+                "not active",
+            ),
+            (124, "", "", "timed out"),
+            (1, "BACKUP/1 fake", "secret", "check failed"),
+        ] {
+            let reason = enrollment_failure(Some(code), out.as_bytes(), err.as_bytes());
+            assert!(reason.contains(expected));
+            assert!(
+                !reason.contains("secret")
+                    && !reason.contains("BACKUP/1")
+                    && !reason.contains("private")
+            );
         }
     }
 }
