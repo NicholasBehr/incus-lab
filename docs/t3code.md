@@ -154,8 +154,12 @@ documented in [dependencies](dependencies.md).
 
 ## Read-only production observations
 
-Update the host and workstation first. Review and install Kafka 5.0 and T3
-2.4 or newer. On the pinned workstation finish `deploy setup kafka` and
+T3 2.4.1 runs the observer and credential rotation in Rust. It retains
+the existing SQLite cache and watch tables, credential slots and CLI.
+An enrolled reader needs no new credentials for this patch.
+
+For new installations, update the host and workstation first. Review and
+install Kafka 5.0.1 and T3 2.4.1 or newer. On the pinned workstation finish `deploy setup kafka` and
 run `sudo enroll-service enroll kafka` on each publisher host. Add `tag:kafka-reader` alongside `tag:t3` using
 the [reader policy](kafka.md#one-broker-for-multiple-hosts). Then run
 `deploy setup t3-lab kafka` from the workstation targeting the T3 host.

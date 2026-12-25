@@ -2,6 +2,8 @@
 { pkgs, ... }:
 {
   imports = [ (import ../../../guests/kafka/service.nix { synthetic = true; }) ];
+  # Only the isolated stress and acceptance clients use Python.
+  environment.systemPackages = [ (pkgs.python3.withPackages (ps: [ ps.confluent-kafka ])) ];
   systemd.services.fixture-kafka = {
     wantedBy = [ "multi-user.target" ];
     unitConfig.ConditionPathExists = "/persist/kafka/hostname";

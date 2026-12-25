@@ -3,11 +3,11 @@ let
   events = pkgs.callPackage ../../packages/event-publisher/package.nix { };
   cli = pkgs.writeShellScriptBin "observe" ''
     export PATH=${events}/bin:$PATH
-    exec ${pkgs.python3}/bin/python3 -I ${./observe.py} "$@"
+    exec ${events.observer}/bin/observe "$@"
   '';
   enroll = pkgs.writeShellScriptBin "observe-enroll" ''
     export PATH=/run/current-system/sw/bin
-    exec ${pkgs.python3}/bin/python3 -I ${./enroll-observer.py} "$@"
+    exec ${events.observer}/bin/observe-enroll "$@"
   '';
   creds = slot: [ "client:/persist/observer-client/${slot}" ];
   server = pkgs.callPackage ./package.nix { };

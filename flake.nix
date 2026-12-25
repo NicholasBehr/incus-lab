@@ -428,6 +428,9 @@
               cargo fmt --check
               cd ${self.packages.${system}.event-publisher.src}/event-publisher
               cargo fmt --check
+              rustfmt --edition 2021 --check ${./guests/nextcloud/relocate.rs}
+              cd ${./guests/home-assistant/zigbee}
+              cargo fmt --check
               cd ${./packages/enroll-service}
               cargo fmt --check
               touch "$out"
@@ -461,7 +464,9 @@
         guest-state-clippy = clippyCheck guestStatePackage;
         guest-health-clippy = clippyCheck guestHealthPackage;
         event-publisher = self.packages.${system}.event-publisher;
-        event-publisher-clippy = clippyCheck self.packages.${system}.event-publisher;
+        event-publisher-clippy = (clippyCheck self.packages.${system}.event-publisher).overrideAttrs {
+          outputs = [ "out" ];
+        };
         deploy-guest-clippy = clippyCheck serviceDeployPackage;
         network-policy = import ./tests/network-policy.nix { inherit pkgs; };
         incus-management = import ./tests/incus-management.nix { inherit pkgs; };

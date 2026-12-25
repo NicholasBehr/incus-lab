@@ -1,0 +1,11 @@
+[package]
+name = "initialize-zigbee2mqtt"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+rpassword = "7"
+rustix = { version = "1", features = ["termios"] }
+serde_yaml_ng = "0.10"
+tempfile = "3"

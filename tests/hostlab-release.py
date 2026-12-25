@@ -34,6 +34,9 @@ def lease():
     return sock, sock.makefile("rb").readline(128).strip().decode()
 
 
+# Reset the synthetic whois role after an interrupted run.
+broker("rm", "-f", "/run/github-runner")
+
 # A host writer cannot request the GitHub role.
 try:
     denied, reply = lease()
@@ -137,28 +140,31 @@ conn, interrupted = lease()
 assert interrupted.startswith("github-release-a ")
 broker("systemctl", "restart", "kafka-enrollment")
 conn.close()
+
+
 # Startup must retire a stranded grant even if no new runner arrives.
-wait(
-    lambda: (
-        subprocess.run(
-            [
-                "incus",
-                "--project",
-                "prod",
-                "exec",
-                "kafka",
-                "--",
-                "/run/current-system/sw/bin/kafka-enroll",
-                "check",
-                "github-release-a",
-            ],
-            capture_output=True,
-            timeout=30,
-        )
-        .stderr.strip()
-        .endswith(b"publisher credential mismatch")
+def grant_retired():
+    result = subprocess.run(
+        [
+            "incus",
+            "--project",
+            "prod",
+            "exec",
+            "kafka",
+            "--",
+            "/run/current-system/sw/bin/kafka-enroll",
+            "check",
+            "github-release-a",
+        ],
+        capture_output=True,
+        timeout=30,
     )
-)
+    return result.returncode == 1 and result.stderr.strip().endswith(
+        b'Error: "Publisher credential mismatch"'
+    )
+
+
+wait(grant_retired)
 retired(interrupted.split(" ")[1])
 print("PASS broker restart retired an unacknowledged release grant")
 conn, another = lease()

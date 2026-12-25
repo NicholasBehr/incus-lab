@@ -28,10 +28,15 @@ activating credentials. Offline checks use the local admin connection.
 
 ## Provision the broker
 
-Kafka 5.0.0 changes enrollment for both writers. Deploy the updated host
+Kafka 5.0.1 moves broker administration and enrollment to the Rust
+`kafka-admin` and `kafka-enrollment` binaries. Use the existing
+`enroll-service` and `deploy setup` commands. A healthy 5.0.0 installation
+keeps its KRaft data, policies and credentials without re-enrollment.
+
+Kafka 5.0.0 changed enrollment for both writers. Deploy the updated host
 and workstation together. Add `tag:kafka-publisher` alongside
 `tag:incus-host` only on trusted producers. Keep the existing host tag.
-For 2.x through 4.x installations review `deploy upgrade kafka 5.0.0 --plan`
+For 2.x through 4.x installations review `deploy upgrade kafka 5.0.1 --plan`
 and upgrade explicitly. Retain the previous root and its paired recovery
 point. Older validators can reject new per-host principals. Preserve newer
 writes before any paired restore. Existing host slots stay valid. GitHub
@@ -43,8 +48,8 @@ Check the machine pin with
 comparing the independent console machine ID.
 
 * **Existing Tailscale-only 1.1.0 guest** – use `deploy sync`, then review
-  `deploy upgrade kafka 5.0.0 --plan`. The new authentication protocol
-  requires an explicit major upgrade. Run `deploy upgrade kafka 5.0.0`
+  `deploy upgrade kafka 5.0.1 --plan`. The new authentication protocol
+  requires an explicit major upgrade. Run `deploy upgrade kafka 5.0.1`
   and check `deploy health kafka` before `deploy setup kafka`. Keep the
   original guest, persistence, Tailscale identity and backup enrollment.
   The new guest initializes KRaft only on first startup with no Kafka
@@ -163,7 +168,7 @@ select a download URL or authorize an upgrade. The host checks GitHub
 independently on every reconciliation. Keep scheduled reconciliation
 enabled even if GitHub notifications appear reliable.
 
-1. Complete Kafka 5.0.0 enrollment and verify host publication.
+1. Complete Kafka 5.0.1 enrollment and verify host publication.
 2. Create the GitHub environment `release-publisher` on
    `NicholasBehr/incus-lab`. Configure **Selected branches and tags** with
    exactly one branch rule named `main`. Avoid tag rules and wildcards.
@@ -296,7 +301,8 @@ metadata and root archives into an empty working directory as
 and [negative.py](../tests/events/kafka/negative.py) alongside them. Run
 `bash lab.sh` as root with an empty nested test project. This checks the
 actual container, SCRAM authentication over loopback, write-only ACLs,
-broker restart and revocation. Dispose of the VM afterward.
+broker restart and revocation. The Python test client runs in the disposable
+host with only its network namespace switched to the guest's loopback. Dispose of the VM afterward.
 Tailscale enrollment and the real tailnet ACLs require separate verification.
 
 Use [the nested fixture](../tests/events/kafka/mvp.nix) only on the disposable

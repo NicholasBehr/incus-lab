@@ -10,7 +10,7 @@
 }:
 let
   server = pkgs.apacheKafka;
-  python = pkgs.python3.withPackages (ps: [ ps.confluent-kafka ]);
+  tools = (pkgs.callPackage ../../packages/event-publisher/package.nix { }).broker;
   topics = pkgs.writeText "topics.json" (
     builtins.toJSON (
       lib.genAttrs
@@ -49,7 +49,7 @@ let
       }
     )
   );
-  manage = "${python}/bin/python3 ${./topics.py} ${topics}";
+  manage = "${tools}/bin/kafka-admin ${topics}";
   health = pkgs.writeShellScriptBin "kafka-health" ''
     set -eu
     ${pkgs.systemd}/bin/systemctl is-active --quiet kafka-topics.service
@@ -59,7 +59,7 @@ let
     set -eu
     export PATH=/run/current-system/sw/bin
     guest-state status >/dev/null
-    exec ${pkgs.util-linux}/bin/flock -w 60 /run/kafka-enrollment/lock ${python}/bin/python3 ${./topics.py} ${topics} enroll "$@"
+    exec ${pkgs.util-linux}/bin/flock -w 60 /run/kafka-enrollment/lock ${manage} enroll "$@"
   '';
   bootstrap = pkgs.writeShellScriptBin "kafka-deployment-health" ''
     exec /run/current-system/sw/bin/guest-health
@@ -112,7 +112,6 @@ in
   services.openssh.enable = false;
   environment.systemPackages = [
     server
-    python
     health
     enroll
   ]
@@ -171,7 +170,7 @@ in
     unitConfig.ConditionPathExists = "/sys/class/net/eth0";
     environment.ENROLLMENT_INTERFACE = "tailscale0";
     serviceConfig = {
-      ExecStart = "${pkgs.python3}/bin/python3 -I ${./enrollment.py} ${"$"}{ENROLLMENT_INTERFACE}";
+      ExecStart = "${tools}/bin/kafka-enrollment ${"$"}{ENROLLMENT_INTERFACE}";
       Environment = "PATH=/run/current-system/sw/bin";
       Restart = "always";
       RestartSec = 30;
