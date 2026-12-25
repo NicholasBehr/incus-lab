@@ -171,7 +171,10 @@ in
       RestartSec = 30;
       NoNewPrivileges = true;
       ProtectSystem = "strict";
-      ReadWritePaths = [ "/run/kafka-enrollment" ];
+      ReadWritePaths = [
+        "/run/kafka-enrollment"
+        "/persist/kafka-access"
+      ];
       PrivateTmp = true;
       InaccessiblePaths = [ "-/persist/tailscale" ];
     };
@@ -203,9 +206,10 @@ in
           set -eu
           test "$(findmnt -n -M /persist -o FSTYPE)" = zfs
           cd /persist
-          for name in kafka kafka/kraft kafka/logs kafka/hostname .kafka-initialized; do
+          for name in kafka-access kafka-access/policies.json kafka kafka/kraft kafka/logs kafka/hostname .kafka-initialized; do
             test ! -L "$name"
           done
+          install -d -m 0755 -o root -g root kafka-access
           # A new guest, including a Tailscale-only 1.1 installation, has
           # no Kafka directory. Never format over an incomplete existing pair.
           if [[ ! -e kafka && ! -e .kafka-initialized ]]; then

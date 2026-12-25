@@ -185,7 +185,10 @@ SH
             {},
             KafkaError.TOPIC_AUTHORIZATION_FAILED,
         )
+    selected = {"incus.health.v1": "r"}
+    lab["edit_policy"](user[:-2], selected)
     rotate()
+    assert json.loads(guest("cat /persist/observer-client/current/access")) == selected
     assert guest("observe-enroll status") == "b"
     guest("touch -d @1 /persist/observer-client/current/password")
     guest("systemctl start observe-renew")

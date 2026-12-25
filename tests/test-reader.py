@@ -35,6 +35,7 @@ with (
             raise AssertionError(bad)
         invoke.assert_not_called()
     whois.return_value = json.dumps({"Node": node})
+    invoke.return_value.stdout = b""
     for ack, retire in ((b"+", "a"), (b"-", "b"), (b"", "b")):
         invoke.reset_mock()
         conn = Mock()
@@ -55,6 +56,7 @@ with (
     patch.object(module.subprocess, "run") as invoke,
     patch.object(Path, "read_text", return_value="kafka.example.ts.net"),
 ):
+    invoke.return_value.stdout = b""
     for tags, request in [
         (["tag:kafka-reader", "tag:kafka-publisher"], b"-"),
         (["tag:kafka-reader"], b"G"),
@@ -98,3 +100,36 @@ with (
 print(
     "PASS conflicting roles, host scoping, aborted renewal and temporary GitHub leases"
 )
+
+with (
+    patch.object(module.subprocess, "check_output") as whois,
+    patch.object(module.subprocess, "run") as invoke,
+):
+    grant = {
+        "Node": node | {"Tags": []},
+        "UserProfile": {"LoginName": "operator"},
+        "CapMap": {"incus-lab.net/kafka-policy": [{"edit": True}]},
+    }
+    for forbidden in [
+        grant | {"CapMap": {}},
+        grant | {"UserProfile": {}},
+        grant | {"Node": node | {"Tags": ["tag:kafka-publisher"]}},
+        grant | {"Node": node | {"Tags": ["tag:github-release"]}},
+        grant | {"Node": node | {"Tags": ["tag:kafka-reader"]}},
+    ]:
+        whois.return_value = json.dumps(forbidden)
+        try:
+            module.issue(Mock(recv=Mock(return_value=b"P")), peer)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("policy accepted")
+        invoke.assert_not_called()
+    whois.return_value = json.dumps(grant)
+    conn = Mock(recv=Mock(return_value=b"P"))
+    conn.makefile.return_value.readline.return_value = b"null\n"
+    invoke.return_value.stdout = b"{}\n"
+    module.issue(conn, peer)
+    assert invoke.call_args.args[0] == ["kafka-enroll", "policy"]
+    conn.sendall.assert_called_once_with(b"{}\n")
+print("PASS editor requires an untagged user and explicit policy capability")

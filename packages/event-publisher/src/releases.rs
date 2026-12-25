@@ -158,6 +158,12 @@ fn checkpoint(dir: &Path, name: &str, next: i64) -> Result<()> {
 
 pub fn wait(broker: &str, ca: &str, repo: &str) -> Result<()> {
     let dir = PathBuf::from(env::var("STATE_DIRECTORY")?);
+    if !permitted(TOPIC, 'r')? {
+        eprintln!("Release notifications disabled by Kafka policy");
+        loop {
+            std::thread::park();
+        }
+    }
     let previous = match fs::read_to_string(dir.join("release-offset")) {
         Ok(saved) => Some(saved.trim().parse()?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,

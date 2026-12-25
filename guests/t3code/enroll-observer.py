@@ -59,15 +59,15 @@ elif sys.argv[1:] in (["enable"], ["renew"]):
     conn = socket.create_connection((address, 9094), timeout=60)
     conn.sendall(b"-" if old == "none" else old.encode())
     reply = conn.makefile("rb")
-    pair = reply.readline(128).rstrip(b"\n").split(b" ")
+    pair = reply.readline(512).rstrip(b"\n").split(b" ")
     slot = "b" if old == "a" else "a"
     if (
-        len(pair) != 2
+        len(pair) not in (2, 3)
         or not re.fullmatch(b"observe-[a-f0-9]{32}-" + slot.encode(), pair[0])
         or not re.fullmatch(b"[a-f0-9]{64}", pair[1])
     ):
         sys.exit("Invalid or denied Kafka enrollment")
-    user, secret = pair
+    user, secret = pair[:2]
     stage = base / slot
     if stage.exists():
         shutil.rmtree(stage)
@@ -81,6 +81,11 @@ elif sys.argv[1:] in (["enable"], ["renew"]):
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
+    if len(pair) == 3:
+        policy = json.loads(pair[2])
+        if not policy or not all(mode == "r" for mode in policy.values()):
+            sys.exit("Invalid reader scope")
+        (stage / "access").write_bytes(pair[2])
     # PID 1 loads candidate credentials into an isolated unprivileged process.
     if subprocess.call(["systemctl", "restart", f"observe-probe@{slot}.service"]):
         shutil.rmtree(stage)

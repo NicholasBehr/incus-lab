@@ -9,13 +9,7 @@ let
     export PATH=/run/current-system/sw/bin
     exec ${pkgs.python3}/bin/python3 -I ${./enroll-observer.py} "$@"
   '';
-  creds =
-    slot:
-    map (key: "${key}:/persist/observer-client/${slot}/${key}") [
-      "hostname"
-      "password"
-      "username"
-    ];
+  creds = slot: [ "client:/persist/observer-client/${slot}" ];
   server = pkgs.callPackage ./package.nix { };
   hardening = {
     NoNewPrivileges = true;

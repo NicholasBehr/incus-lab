@@ -34,3 +34,4 @@ IMAGE is an alias or full fingerprint. Create defaults to NAME-latest.
 Upgrade selects newer verified releases, including required intermediate versions.
 Each step takes a safety backup and checks health. Failure stops the batch.
 Keep the terminal connected during provisioning, setup, restore and removal.
+Use deploy setup kafka --policy to edit topic permissions on the broker.

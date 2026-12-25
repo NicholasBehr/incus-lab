@@ -21,7 +21,12 @@ let
     f:
     lib.mapAttrs' (name: interval: lib.nameValuePair "incus-events-${name}" (f name interval)) topics;
   managed = cfg.broker == null;
-  load = map (file: "${file}:${cfg.credentialDirectory}/${file}");
+  load =
+    names:
+    if managed then
+      [ "client:${cfg.credentialDirectory}" ]
+    else
+      map (file: "${file}:${cfg.credentialDirectory}/${file}") names;
   files = [
     "username"
     "password"

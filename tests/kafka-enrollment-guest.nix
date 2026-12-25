@@ -26,6 +26,10 @@ let
         ;;
       "whois --json "*)
         ip="''${3%:*}"
+        if test -e /run/policy-admin; then
+          printf '{"Node":{"StableID":"admin","Addresses":["%s/32"]},"UserProfile":{"LoginName":"fixture"},"CapMap":{"incus-lab.net/kafka-policy":[{"edit":true}]}}\n' "$ip"
+          exit
+        fi
         tag=tag:kafka-reader
         if [[ "$ip" == 10.78.0.1 ]]; then tag=tag:kafka-publisher; fi
         if test -e /run/github-runner; then tag=tag:github-release; fi

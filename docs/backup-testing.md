@@ -1400,7 +1400,10 @@ workflow publication commands against a local GitHub CLI double.
 
 After the managed Kafka enrollment test, copy `tests/hostlab-release.py`
 into the disposable host and run `python3 tests/hostlab-release.py`.
-The test broker uses synthetic tailnet DNS and TLS. A synthetic peer directory switches the test node from host publisher
+The broker fixture supplies synthetic tailnet DNS, Serve and WhoIs.
+Exercise the workstation policy editor with a simulated application
+capability, cancel an edit, then test a reduced host policy and its
+renewal. Check that a health-only T3 observer stays read-only. A synthetic peer directory switches the test node from host publisher
 to GitHub runner. Check credential retirement after completion, disconnect and issuer restart. A counting service replaces the
 GitHub sync command there. Verify cross-topic writes are denied, foreign
 notifications are ignored, queued messages coalesce, a failed scan leaves

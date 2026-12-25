@@ -155,11 +155,13 @@ documented in [dependencies](dependencies.md).
 ## Read-only production observations
 
 Update the host and workstation first. Review and install Kafka 5.0 and T3
-2.3 or newer. On the pinned workstation finish `deploy setup kafka` and
+2.4 or newer. On the pinned workstation finish `deploy setup kafka` and
 verify host publication. Add `tag:kafka-reader` alongside `tag:t3` using
 the [reader policy](kafka.md#one-broker-for-multiple-hosts). Then run
 `deploy setup t3-lab kafka` from the workstation targeting the T3 host.
-Replace t3-lab with the actual T3 instance name. Enrollment enables
+Replace t3-lab with the actual T3 instance name. Use the
+[broker policy editor](kafka.md#manage-topic-permissions) to narrow
+read access and repeat setup to refresh the selected topics. Enrollment enables
 automatic diagnostics on that instance. Use one designated observer to
 avoid duplicate reports.
 

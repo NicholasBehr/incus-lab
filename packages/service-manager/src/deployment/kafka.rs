@@ -152,7 +152,7 @@ pub(crate) fn install(uid: &str, fp: &str, host: &str, work: &Path) -> Result<()
         for item in fs::read_dir(dir)? {
             let entry = item?;
             require(
-                ["hostname", "username", "password"]
+                ["hostname", "username", "password", "access"]
                     .iter()
                     .any(|f| entry.file_name() == *f),
                 "Unexpected publisher files",
@@ -175,11 +175,12 @@ pub(crate) fn install(uid: &str, fp: &str, host: &str, work: &Path) -> Result<()
     conn.set_write_timeout(Some(Duration::from_secs(5)))?;
     conn.write_all(&[old])?;
     let mut packet = Zeroizing::new(String::new());
-    BufReader::new((&conn).take(128)).read_line(&mut packet)?;
+    BufReader::new((&conn).take(512)).read_line(&mut packet)?;
     let (user, password) = packet
         .strip_suffix('\n')
         .and_then(|line| line.split_once(' '))
         .ok_or("Host publisher enrollment denied. Check tag:kafka-publisher")?;
+    let (password, policy) = password.split_once(' ').unwrap_or((password, ""));
     require(
         slot(user)? == if old == b'a' { b'b' } else { b'a' }
             && password.len() == 64
@@ -203,6 +204,15 @@ pub(crate) fn install(uid: &str, fp: &str, host: &str, work: &Path) -> Result<()
         out.write_all(value.as_bytes())?;
         out.sync_all()?;
     }
+    if !policy.is_empty() {
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(stage.path().join("access"))?;
+        file.write_all(policy.as_bytes())?;
+        file.sync_all()?;
+    }
     fs::File::open(stage.path())?.sync_all()?;
     let finish = |mut stream: TcpStream, code: u8| -> Result<()> {
         stream.write_all(&[code])?;
@@ -211,7 +221,7 @@ pub(crate) fn install(uid: &str, fp: &str, host: &str, work: &Path) -> Result<()
         require(ack == *b"+", "Unconfirmed Kafka rotation")
     };
     // Serve may need to acquire its first certificate. Keep the current slot
-    // live until a new client authenticates and can see all seven leaders.
+    // live until a new client authenticates and can see the selected leaders.
     let mut verified = false;
     for _ in 0..8 {
         if Command::new("events")

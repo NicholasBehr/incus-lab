@@ -455,6 +455,114 @@ fn bootstrap(cfg: &Value, n: &str) -> Result<()> {
     )
 }
 
+// The broker owns policy. The workstation never receives a SCRAM password here.
+fn kafka_policy() -> Result<()> {
+    use std::net::{Ipv4Addr, TcpStream};
+    let status = Command::new("tailscale")
+        .args(["status", "--json"])
+        .output()?;
+    require(status.status.success(), "Cannot query Tailscale")?;
+    let state: Value = serde_json::from_slice(&status.stdout)?;
+    let mut peers = state["Peer"]
+        .as_object()
+        .ok_or("Missing peers")?
+        .values()
+        .filter(|p| {
+            p["Tags"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|x| x == "tag:kafka"))
+        });
+    let peer = peers.next().ok_or("No tagged Kafka broker")?;
+    require(
+        state["BackendState"] == "Running" && peer["Online"] == true && peers.next().is_none(),
+        "Require exactly one visible Kafka broker, online",
+    )?;
+    let ip = peer["TailscaleIPs"]
+        .as_array()
+        .and_then(|ips| {
+            ips.iter()
+                .find_map(|x| x.as_str()?.parse::<Ipv4Addr>().ok())
+        })
+        .ok_or("No Tailscale IPv4")?;
+    let request = |body: Value| -> Result<Value> {
+        let mut conn = TcpStream::connect_timeout(&(ip, 9094).into(), Duration::from_secs(10))?;
+        conn.set_read_timeout(Some(Duration::from_secs(45)))?;
+        conn.set_write_timeout(Some(Duration::from_secs(5)))?;
+        writeln!(conn, "P{body}")?;
+        let mut line = String::new();
+        BufReader::new(conn.take(LIMIT as u64)).read_line(&mut line)?;
+        require(
+            line.ends_with('\n'),
+            "Policy request failed. Check the Tailscale app grant and current broker policy.",
+        )?;
+        Ok(serde_json::from_str(&line)?)
+    };
+    let list = request(Value::Null)?;
+    let rows = list.as_object().ok_or("Invalid policy response")?;
+    println!("Kafka broker {ip}");
+    for (i, (id, row)) in rows.iter().enumerate() {
+        valid("[a-z0-9-]{1,80}", id)?;
+        println!("{} {id} {}", i + 1, row["current"]);
+    }
+    let selected = prompt("Identity number (Enter cancels) > ")?;
+    if selected.is_empty() {
+        return Ok(());
+    }
+    let (id, row) = rows
+        .iter()
+        .nth(
+            selected
+                .parse::<usize>()?
+                .checked_sub(1)
+                .ok_or("Invalid number")?,
+        )
+        .ok_or("Invalid number")?;
+    let mut desired = json!({});
+    for (topic, modes) in row["allowed"].as_object().ok_or("Missing topics")? {
+        valid("[a-z0-9.-]{1,128}", topic)?;
+        let mut options = vec!["-"];
+        let allowed = s(modes)?;
+        for mode in ["r", "w", "rw"] {
+            if allowed.contains(mode) {
+                options.push(mode);
+            }
+        }
+        let current = row["current"][topic].as_str().unwrap_or("-");
+        require(options.contains(&current), "Invalid topic policy")?;
+        loop {
+            let answer = prompt(&format!("{topic} {} [{current}] > ", options.join(",")))?;
+            let mode = if answer.is_empty() {
+                current
+            } else {
+                answer.as_str()
+            };
+            if options.contains(&mode) {
+                if mode != "-" {
+                    desired[topic] = json!(mode);
+                }
+                break;
+            }
+        }
+    }
+    if desired == row["current"] {
+        println!("Unchanged");
+        return Ok(());
+    }
+    println!("{id} {desired}");
+    if desired == json!({}) {
+        println!("Disable enrollment and retire both slots.");
+    }
+    if prompt("Apply to both slots now? [y/N] > ")? != "y" {
+        return Ok(());
+    }
+    require(
+        request(json!({"identity":id,"previous":row["current"],"desired":desired}))? == true,
+        "Policy update unconfirmed. Inspect current grants.",
+    )?;
+    println!("Policy applied. Repeat client setup to refresh selected topics.");
+    Ok(())
+}
+
 fn enroll_kafka(cfg: &Value, profile: &Path) -> Result<()> {
     let mut pinned = cfg.clone();
     api::pin_machine(&mut pinned, profile, "kafka")?;
@@ -598,6 +706,10 @@ pub fn main(argv: &[String]) -> Result<()> {
     if matches!(args, [] | ["--help" | "-h"]) {
         print!("{help}");
         return Ok(());
+    }
+    if deploying && args == ["setup", "kafka", "--policy"] {
+        api::terminal()?;
+        return kafka_policy();
     }
     if !deploying {
         let p = path.to_str().ok_or("Invalid profile path")?;

@@ -188,6 +188,108 @@ def second_identity():
     print("PASS independent publisher, aborted rotation and original host access")
 
 
+def edit_policy(identity, desired, confirm=True):
+    guest("touch", "/run/policy-admin")
+    t = client("setup", "kafka", "--policy")
+    options = t.read(b"Identity number")
+    [index] = re.findall(r"(?m)^(\d+) " + re.escape(identity) + r" ", options)
+    t.answer(index)
+    ordered = ["github.releases.v1"]
+    if identity != "github-release":
+        ordered += sorted(topics)
+    for topic in ordered:
+        t.read(topic.encode() + b" ")
+        if identity.startswith("observe-"):
+            t.read(b"-,r [")
+        t.answer(desired.get(topic, "-"))
+    t.read(b"Apply to both slots now?")
+    t.answer("y" if confirm else "n")
+    if confirm:
+        t.read(b"Policy applied.")
+    t.finish()
+    guest("rm", "/run/policy-admin")
+
+
+def verify_permissions():
+    from confluent_kafka import Consumer, KafkaError, Producer, TopicPartition
+
+    user, password = credentials()
+    cfg = {
+        "bootstrap.servers": dns + ":9092",
+        "security.protocol": "SASL_SSL",
+        "ssl.ca.location": "/var/lib/kafka-test.pem",
+        "sasl.mechanism": "SCRAM-SHA-512",
+        "sasl.username": user,
+        "sasl.password": password.decode(),
+        "allow.auto.create.topics": False,
+    }
+    producer = Producer({**cfg, "message.timeout.ms": 10000})
+    for name, can_read, can_write in [
+        ("incus.health.v1", True, True),
+        ("incus.inventory.v1", False, True),
+        ("incus.storage.v1", True, False),
+        ("incus.backup.v1", False, False),
+    ]:
+        results = []
+        producer.produce(name, b"{}", key=b"fixture", on_delivery=lambda e, m: results.append(e.code() if e else 0))
+        assert producer.flush(15) == 0
+        assert results == [0 if can_write else KafkaError.TOPIC_AUTHORIZATION_FAILED], (name, results)
+        consumer = Consumer({**cfg, "group.id": "probe", "enable.auto.commit": False})
+        try:
+            # With neither grant even DESCRIBE fails, so no partition
+            # leader is available for a direct fetch. Require an explicit
+            # broker denial instead of treating a poll timeout as proof.
+            if not can_read and not can_write:
+                info = consumer.list_topics(name, timeout=10).topics[name]
+                assert info.error and info.error.code() == KafkaError.TOPIC_AUTHORIZATION_FAILED, info.error
+                continue
+            consumer.assign([TopicPartition(name, 0, 0)])
+            # Coordinator denial is independent of the assigned topic.
+            for _ in range(4):
+                message = consumer.poll(12)
+                assert message is not None, name
+                error = message.error()
+                if error and error.code() == KafkaError.GROUP_AUTHORIZATION_FAILED:
+                    continue
+                if can_read:
+                    assert not error, (name, error)
+                else:
+                    assert error and error.code() == KafkaError.TOPIC_AUTHORIZATION_FAILED, (name, error)
+                break
+            else:
+                raise AssertionError(f"No direct topic result for {name}")
+        finally:
+            consumer.close()
+    print("PASS literal r, w, rw and deny with real producers and consumers")
+
+
+def exercise_policy():
+    new = {
+        "github.releases.v1": "r",
+        "incus.health.v1": "rw",
+        "incus.storage.v1": "r",
+        "incus.inventory.v1": "w",
+    }
+    edit_policy("incus-lab", new, False)
+    guest("test", "!", "-f", "/persist/kafka-access/policies.json")
+    edit_policy("incus-lab", new)
+    probe(credentials(), False)  # old probe still expects all seven topics
+    remote_publisher()
+    assert json.loads((publisher / "access").read_text()) == new
+    run("events", "doctor")
+    run("events", "publish")
+    previous = credentials()
+    os.utime(publisher / "password", (1, 1))
+    run("systemctl", "start", "incus-events-rotate.service")
+    probe(previous, False)
+    verify_permissions()
+    assert json.loads((publisher / "access").read_text()) == new
+    run("events", "doctor")
+    edit_policy("incus-lab", {"github.releases.v1": "r"} | dict.fromkeys(topics, "w"))
+    remote_publisher()
+    print("PASS interactive ACL editing, cancellation, scoped publication and scheduled rotation")
+
+
 def remote_publisher():
     before = credentials()
     t = client("setup", "kafka", "--publisher")
@@ -195,7 +297,7 @@ def remote_publisher():
     yes(t, b"Enroll this host to publish")
     t.finish(180)
     probe(before, False)
-    probe(credentials(), True)
+    run("events", "doctor")
     print("PASS standalone publisher enrollment")
 
 
@@ -226,3 +328,4 @@ if __name__ == "__main__":
     print("PASS manual and scheduled SCRAM rotation preserved cluster and rejected old passwords")
     remote_publisher()
     second_identity()
+    exercise_policy()

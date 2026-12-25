@@ -52,6 +52,10 @@ AllowUsers admin
     run(shutil.which("sshd"),"-f",conf,"-E",root/"login-log")
     fixture["script"](admin/"tailscale",'''#!/bin/sh
 set -eu
+if test "$*" = 'status --json'; then
+  echo '{"BackendState":"Running","Peer":{"kafka":{"Online":true,"Tags":["tag:kafka"],"TailscaleIPs":["10.78.0.2"]}}}'
+  exit
+fi
 test "$1" = ssh && test "$2" = admin@fixture || exit 2
 shift 2
 exec ssh -F /dev/null -i "$HOME/login" -oIdentitiesOnly=yes -oUserKnownHostsFile="$HOME/known" -p 2222 admin@127.0.0.1 "$@"

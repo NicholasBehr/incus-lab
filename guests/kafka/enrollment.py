@@ -13,27 +13,49 @@ from pathlib import Path
 
 def issue(conn, peer):
     ip, port = peer
-    node = json.loads(
+    who = json.loads(
         subprocess.check_output(
             ["tailscale", "whois", "--json", f"{ip}:{port}"], timeout=5
         )
-    )["Node"]
+    )
+    node = who["Node"]
     roles = {
         "tag:kafka-reader",
         "tag:kafka-publisher",
         "tag:github-release",
     }.intersection(node.get("Tags") or [])
-    if (
-        len(roles) != 1
-        or not node.get("StableID")
-        or ipaddress.ip_address(ip)
-        not in [ipaddress.ip_interface(a).ip for a in node["Addresses"]]
-    ):
+    if not node.get("StableID") or ipaddress.ip_address(ip) not in [
+        ipaddress.ip_interface(a).ip for a in node["Addresses"]
+    ]:
         raise ValueError("unauthorized")
-    role = roles.pop()
     reader = hashlib.sha256(node["StableID"].encode()).hexdigest()[:32]
     conn.settimeout(4)
     old = conn.recv(1)
+    if old == b"P":
+        # Administrative access requires a human identity and an explicit
+        # Tailscale application grant on this broker, even with TCP access.
+        if (
+            node.get("Tags")
+            or not who.get("UserProfile", {}).get("LoginName")
+            or {"edit": True}
+            not in (who.get("CapMap") or {}).get("incus-lab.net/kafka-policy", [])
+        ):
+            raise ValueError("admin grant required")
+        line = conn.makefile("rb").readline(4096)
+        if not line.endswith(b"\n"):
+            raise ValueError("invalid policy request")
+        result = subprocess.run(
+            ["kafka-enroll", "policy"],
+            input=line,
+            stdout=subprocess.PIPE,
+            check=True,
+            timeout=40,
+        )
+        conn.sendall(result.stdout)
+        return
+    if len(roles) != 1:
+        raise ValueError("one role required")
+    role = roles.pop()
     ephemeral = role == "tag:github-release"
     if old not in ((b"G",) if ephemeral else (b"-", b"a", b"b")):
         raise ValueError("invalid slot")
@@ -53,13 +75,18 @@ def issue(conn, peer):
     host = Path("/persist/kafka/hostname").read_text().strip()
     retire = new
     try:
-        subprocess.run(
+        applied = subprocess.run(
             ["kafka-enroll", "apply", prefix + new, host],
             input=secret,
+            stdout=subprocess.PIPE,
             timeout=45,
             check=True,
         )
-        conn.sendall((prefix + new).encode() + b" " + secret + b"\n")
+        policy = applied.stdout.strip()
+        conn.sendall(
+            b" ".join([(prefix + new).encode(), secret] + ([policy] if policy else []))
+            + b"\n"
+        )
         conn.settimeout(50 if ephemeral else 150)
         if conn.recv(1) == b"+" and not ephemeral:
             retire = prior

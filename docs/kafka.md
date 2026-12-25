@@ -96,6 +96,47 @@ Check `deploy health kafka`, `backup doctor kafka` and on the host
 checks actual write acknowledgements. During recovery verify the expected
 tailnet name and new credentials before trusting fresh observations.
 
+## Manage topic permissions
+
+Run `deploy setup kafka --policy` on an authorized workstation. The CLI
+discovers the single broker by its Tailscale tag. It connects directly on
+TCP 9094 without an Incus host profile, administrative SSH or a Kafka
+password. Use an untagged administrator workstation. Grant the
+[application capability](https://tailscale.com/docs/reference/syntax/grants)
+to a tightly restricted group. Any process on an authorized workstation
+can edit these policies.
+
+Choose a principal by number. Review the current permissions, then enter
+`r`, `w`, `rw` or `-` at each prompt. Enter keeps the current permission.
+Only choices within the role appear. Confirm the final map after review.
+An empty map disables enrollment and retires both slots. Re-enabling a
+disabled identity requires a fresh client setup.
+
+| Identity | Initial access | Permitted choices |
+| --- | --- | --- |
+| Host | Write seven Incus topics, read release hints | Each Incus topic can be read, written, both or disabled. Release hints are read-only or disabled. |
+| T3 | Read eight topics | Read or disable each topic |
+| GitHub | Write release hints | Write or disable release hints |
+
+The broker lists the two reserved identities and previously enrolled
+node identities. Match the username in the client's credential directory
+without the final slot suffix. The role preset applies on first use.
+Only assign a tag to a node trusted for that entire preset. Revising a
+policy does not delete previously downloaded observations. A new node
+identity gets a separate policy. Remove the role tag when retiring a node.
+
+The broker checks the administrator capability on each request, rejects a
+changed baseline and updates literal Kafka ACLs for the active slots.
+It stores policy in `/persist/kafka-access/policies.json`. After a change
+repeat `deploy setup NAME kafka` for a reader or
+`deploy setup kafka --publisher` for a host. The returned topic selection
+controls the client probes and work until the next renewal. Existing
+clients may report delivery failures until refreshed. A denied topic stays
+denied at the broker even if the client has a previous selection.
+After an interrupted update inspect `kafka-enrollment.service`, the policy
+file and the actual ACLs. Health checks reject inconsistent grants. Keep
+the matching root and data together for recovery.
+
 ## T3 observation access
 
 Kafka 4.0.0 introduced per-node reader slots. Review the broker upgrade
@@ -297,6 +338,8 @@ Keep the tag owners limited to trusted administrators.
     "tag:kafka-publisher": ["group:infra-admins"]
   },
   "grants": [
+    {"src": ["group:infra-admins"], "dst": ["tag:kafka"], "ip": ["tcp:9094"],
+     "app": {"incus-lab.net/kafka-policy": [{"edit": true}]}},
     {"src": ["tag:kafka-publisher"], "dst": ["tag:kafka"], "ip": ["tcp:9092", "tcp:9094"]},
     {"src": ["tag:github-release"], "dst": ["tag:kafka"], "ip": ["tcp:9092", "tcp:9094"]},
     {"src": ["tag:kafka-reader"], "dst": ["tag:kafka"], "ip": ["tcp:9092", "tcp:9094"]}
@@ -336,7 +379,7 @@ the stable node ID. The original host and release runner retain the
 reserved accounts described above. The enrollment channel
 uses Tailscale transport encryption. Kafka on 9092 uses TLS and SCRAM.
 A persistent client sends one ASCII byte (`-` for first use or the current slot
-`a` or `b`). The broker returns `USERNAME PASSWORD` and a newline. Install
+`a` or `b`). The broker returns `USERNAME PASSWORD` with an optional space and compact JSON topic map, then a newline. Install
 only after probing access. Send `+` to commit or `-` to abort and
 require a final `+` after cleanup. Serialize requests per node. Never log
 the response. Retry explicit enrollment after an interrupted exchange.
