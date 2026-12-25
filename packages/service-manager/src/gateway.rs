@@ -246,13 +246,10 @@ pub fn main(argv: &[String]) -> Result<()> {
         ["_kafka", uid, fp, host, work] if root => {
             return deployment::kafka::install(uid, fp, host, Path::new(work))
         }
-        ["_github", uid, fp, host] if root => {
-            return deployment::kafka::github_install(uid, fp, host)
-        }
         ["_observer", n, uid, fp] if root => {
             return deployment::kafka::observer_install(n, uid, fp)
         }
-        ["_rotate-kafka"] if root => return deployment::kafka::rotate(true),
+        ["_rotate-kafka"] if root => return deployment::kafka::enroll(true, false),
         ["_bootstrap", n] if root => return deployment::receive_admin(name(n)?),
         ["_setup", n, uid, fp] | ["_setup", n, uid, fp, _] if root => {
             return deployment::configure(name(n)?, uid, hexid(fp, 64)?, a.get(4).copied())
@@ -262,7 +259,7 @@ pub fn main(argv: &[String]) -> Result<()> {
         [mode @ ("_remote" | "_plain" | "_mono"), host, tail @ ..] => {
             if matches!(
                 tail,
-                ["fleet", "setup", "kafka", "scram" | "github"] | ["fleet", "setup", _, "kafka"]
+                ["fleet", "setup", "kafka", "scram" | "publisher"] | ["fleet", "setup", _, "kafka"]
             ) {
                 require(
                     host.contains(':'),
@@ -300,7 +297,7 @@ pub fn main(argv: &[String]) -> Result<()> {
         match args {
             [verb @ ("inventory" | "audit" | "enroll" | "init" | "profile" | "check-profile" | "evidence" | "revoke-writer" | "rotate-writer" | "compact" | "recover-host" | "--profile"), ..] =>
                 return Err(format!("Run backup {verb} on your trusted workstation with 1Password. For host-side checks use backup doctor.").into()),
-            ["fleet","setup","kafka","scram" | "github"] | ["fleet","setup",_,"kafka"] | ["fleet", "host", "setup", ..] | ["fleet", "create", ..] | ["fleet","setup",_, "--admin"] =>
+            ["fleet","setup","kafka","scram" | "publisher"] | ["fleet","setup",_,"kafka"] | ["fleet", "host", "setup", ..] | ["fleet", "create", ..] | ["fleet","setup",_, "--admin"] =>
                 return Err("Start this deploy command on your trusted workstation.".into()),
             _ => {}
         }

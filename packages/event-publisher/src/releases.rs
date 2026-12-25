@@ -8,9 +8,87 @@ use rdkafka::{
     Message, Offset, TopicPartitionList,
 };
 use std::{
+    io::{BufRead, BufReader, Read},
+    net::{Ipv4Addr, TcpStream},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+
+fn discover(status: &Value, required: &str) -> Result<(String, Ipv4Addr)> {
+    if status["BackendState"] != "Running" || status["Self"]["Online"] != true {
+        return Err("Tailscale is offline".into());
+    }
+    let mut roles = status["Self"]["Tags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|t| {
+            matches!(
+                *t,
+                "tag:kafka-reader" | "tag:kafka-publisher" | "tag:github-release"
+            )
+        });
+    if roles.next() != Some(required) || roles.next().is_some() {
+        return Err(format!("Expected exactly one Kafka client role, {required}").into());
+    }
+    let mut peers = status["Peer"]
+        .as_object()
+        .ok_or("missing peer directory")?
+        .values()
+        .filter(|p| {
+            p["Tags"]
+                .as_array()
+                .is_some_and(|tags| tags.iter().any(|tag| tag == "tag:kafka"))
+        });
+    let peer = peers.next().ok_or("no tagged Kafka peer")?;
+    if peers.next().is_some() || peer["Online"] != true {
+        return Err("expected one online Kafka broker and no other tagged peers".into());
+    }
+    let host = peer["DNSName"]
+        .as_str()
+        .ok_or("missing DNS name")?
+        .trim_end_matches('.');
+    managed_endpoint(host)?;
+    let addr = peer["TailscaleIPs"]
+        .as_array()
+        .and_then(|ips| {
+            ips.iter()
+                .find_map(|ip| ip.as_str()?.parse::<Ipv4Addr>().ok())
+        })
+        .ok_or("missing Tailscale IPv4")?;
+    Ok((host.into(), addr))
+}
+
+pub fn broker(required: &str) -> Result<(String, Ipv4Addr)> {
+    if Path::new("/etc/incus-backup-synthetic-host-lab").is_file() {
+        return Ok(("kafka.example.ts.net".into(), Ipv4Addr::new(10, 78, 0, 2)));
+    }
+    let status = Command::new("tailscale")
+        .args(["status", "--json"])
+        .output()?;
+    if !status.status.success() {
+        return Err("cannot query Tailscale".into());
+    }
+    discover(&serde_json::from_slice(&status.stdout)?, required)
+}
+
+#[test]
+fn only_one_visible_broker() {
+    let peer = json!({"Tags":["tag:kafka"],"Online":true,"DNSName":"kafka.foo.ts.net.","TailscaleIPs":["100.64.0.1"]});
+    let mut status = json!({"BackendState":"Running","Self":{"Online":true},"Peer":{"one":peer}});
+    let discover_host = |s: &Value| discover(s, "tag:kafka-publisher");
+    assert!(discover_host(&status).is_err());
+    status["Self"]["Tags"] = json!(["tag:kafka-reader", "tag:kafka-publisher"]);
+    assert!(discover_host(&status).is_err());
+    status["Self"]["Tags"] = json!(["tag:incus-host", "tag:kafka-publisher"]);
+    assert!(discover(&status, "tag:github-release").is_err());
+    assert_eq!(discover_host(&status).unwrap().0, "kafka.foo.ts.net");
+    status["Peer"]["one"]["Online"] = json!(false);
+    assert!(discover_host(&status).is_err());
+    status["Peer"]["two"] = peer;
+    assert!(discover_host(&status).is_err());
+}
 
 pub fn publish(repository: &str, revision: &str, run_id: u64) -> Result<()> {
     let hint = ReleaseHint {
@@ -19,19 +97,39 @@ pub fn publish(repository: &str, revision: &str, run_id: u64) -> Result<()> {
         run_id,
     };
     hint.validate(repository, repository.as_bytes())?;
-    let broker = env::var("KAFKA_BOOTSTRAP_SERVERS")?;
-    let host = broker
-        .strip_suffix(":9092")
-        .ok_or("expected Kafka port 9092")?;
-    if managed_endpoint(host)? != broker {
-        return Err("invalid Kafka endpoint".into());
-    }
+    let (host, ip) = broker("tag:github-release")?;
+    let broker = managed_endpoint(&host)?;
+    let mut conn = TcpStream::connect_timeout(&(ip, 9094).into(), Duration::from_secs(8))?;
+    conn.set_read_timeout(Some(Duration::from_secs(25)))?;
+    conn.set_write_timeout(Some(Duration::from_secs(5)))?;
+    conn.write_all(b"G")?;
+    let mut packet = String::new();
+    BufReader::new((&conn).take(128)).read_line(&mut packet)?;
+    let password = packet
+        .strip_prefix("github-release-a ")
+        .and_then(|s| s.strip_suffix('\n'))
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("GitHub enrollment denied")?;
     let ca = if Path::new("/etc/incus-backup-synthetic-host-lab").is_file() {
         env::var("INCUS_RELEASE_TEST_CA")?
     } else {
         "/etc/ssl/certs/ca-certificates.crt".into()
     };
-    delivery::hint(&broker, &ca, repository, &serde_json::to_vec(&hint)?)
+    delivery::hint(
+        &broker,
+        &ca,
+        repository,
+        &serde_json::to_vec(&hint)?,
+        "github-release-a",
+        password,
+    )?;
+    conn.write_all(b"+")?;
+    let mut ack = [0];
+    conn.read_exact(&mut ack)?;
+    if ack != *b"+" {
+        return Err("unconfirmed release credential retirement".into());
+    }
+    Ok(())
 }
 
 fn valid_hint(repo: &str, key: Option<&[u8]>, value: Option<&[u8]>) -> bool {

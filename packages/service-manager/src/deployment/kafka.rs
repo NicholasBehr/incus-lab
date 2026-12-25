@@ -1,6 +1,11 @@
-//! The host generates the password locally. Only the Kafka guest receives it on stdin.
+//! Broker-minted publisher credentials travel only over the tagged peer connection.
 use super::*;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::{
+    io::{BufRead, BufReader, Read},
+    net::{Ipv4Addr, TcpStream},
+    time::Duration,
+};
 
 const CLIENT: &str = "/persist/etc/incus-events";
 
@@ -39,7 +44,13 @@ fn identity() -> Result<String> {
     Ok(dns(&status)?.to_owned())
 }
 
-pub(crate) fn rotate(automatic: bool) -> Result<()> {
+fn broker() -> Result<(String, Ipv4Addr)> {
+    let line = text(run(Command::new("events").arg("_broker"), &[])?)?;
+    let (host, ip) = line.trim().split_once(' ').ok_or("invalid Kafka peer")?;
+    Ok((host.into(), ip.parse()?))
+}
+
+pub(crate) fn enroll(automatic: bool, local: bool) -> Result<()> {
     let lease = fs::File::options()
         .create(true)
         .append(true)
@@ -54,22 +65,32 @@ pub(crate) fn rotate(automatic: bool) -> Result<()> {
             return Ok(());
         }
     }
-    let (kind, uid, fp) = destination("kafka")?;
-    require(kind == "kafka", "Unexpected guest kind")?;
-    require(
-        guest("kafka", "test")
-            .args(["-x", "/run/current-system/sw/bin/kafka-enroll"])
-            .status()?
-            .success(),
-        "Upgrade the Kafka guest to 3.0.0 before setup",
-    )?;
-    let host = identity()?;
+    let (host, _) = broker()?;
+    let (uid, fp) = if local {
+        let (kind, uid, fp) = destination("kafka")?;
+        require(kind == "kafka", "Unexpected guest kind")?;
+        require(
+            guest("kafka", "test")
+                .args(["-f", "/etc/systemd/system/kafka-enrollment.service"])
+                .status()?
+                .success(),
+            "Upgrade the Kafka guest to 5.0.0 before setup",
+        )?;
+        require(identity()? == host, "Local broker differs from tagged peer")?;
+        (uid, fp)
+    } else {
+        ("-".to_owned(), "-".to_owned())
+    };
     if !automatic {
         println!(
             "Broker {host}:9092. Enable publishing and rotate the host password every 90 days."
         );
         require(
-            yes("Configure Kafka and capture enrolled state? The guest will briefly stop.")?,
+            yes(if local {
+                "Configure Kafka and capture enrolled state? The guest will briefly stop."
+            } else {
+                "Enroll this host to publish to the shared Kafka broker?"
+            })?,
             "Cancelled.",
         )?;
     }
@@ -98,20 +119,28 @@ pub(crate) fn rotate(automatic: bool) -> Result<()> {
     Ok(())
 }
 
-fn slots(current: &str) -> Result<(&'static str, &'static str)> {
-    match current {
-        "" | "incus-lab-b" => Ok(("incus-lab-a", "incus-lab-b")),
-        "incus-lab-a" => Ok(("incus-lab-b", "incus-lab-a")),
-        _ => Err("Unexpected Kafka principal".into()),
+fn slot(current: &str) -> Result<u8> {
+    if current.is_empty() {
+        return Ok(b'-');
     }
+    valid("(incus-lab|publish-[0-9a-f]{32})-[ab]", current)?;
+    Ok(current.as_bytes()[current.len() - 1])
 }
 
 pub(crate) fn install(uid: &str, fp: &str, host: &str, work: &Path) -> Result<()> {
-    let (kind, current, image) = destination("kafka")?;
-    require(
-        kind == "kafka" && current == uid && image == fp && identity()? == host,
-        "Kafka guest changed during enrollment",
-    )?;
+    let (peer, ip) = broker()?;
+    require(peer == host, "Tagged broker changed")?;
+    if uid != "-" || fp != "-" {
+        let (kind, current, image) = destination("kafka")?;
+        require(
+            kind == "kafka" && current == uid && image == fp && identity()? == host,
+            "Kafka guest changed during enrollment",
+        )?;
+        run(
+            guest("kafka", "kafka-enroll").args(["bootstrap", host]),
+            &[],
+        )?;
+    }
     let dir = Path::new(CLIENT);
     let parent = dir.parent().unwrap();
     trusted(Path::new("/persist"), true)?;
@@ -140,8 +169,23 @@ pub(crate) fn install(uid: &str, fp: &str, host: &str, work: &Path) -> Result<()
             "Incomplete publisher identity",
         )?;
     }
-    let (user, old) = slots(&prior)?;
-    let password = Zeroizing::new(random(32)?);
+    let old = slot(&prior)?;
+    let mut conn = TcpStream::connect_timeout(&(ip, 9094).into(), Duration::from_secs(10))?;
+    conn.set_read_timeout(Some(Duration::from_secs(60)))?;
+    conn.set_write_timeout(Some(Duration::from_secs(5)))?;
+    conn.write_all(&[old])?;
+    let mut packet = Zeroizing::new(String::new());
+    BufReader::new((&conn).take(128)).read_line(&mut packet)?;
+    let (user, password) = packet
+        .strip_suffix('\n')
+        .and_then(|line| line.split_once(' '))
+        .ok_or("Host publisher enrollment denied. Check tag:kafka-publisher")?;
+    require(
+        slot(user)? == if old == b'a' { b'b' } else { b'a' }
+            && password.len() == 64
+            && password.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid host credential",
+    )?;
     let stage = tempfile::Builder::new()
         .prefix(".publisher-")
         .permissions(fs::Permissions::from_mode(0o700))
@@ -149,7 +193,7 @@ pub(crate) fn install(uid: &str, fp: &str, host: &str, work: &Path) -> Result<()
     for (file, value) in [
         ("hostname", host),
         ("username", user),
-        ("password", password.as_str()),
+        ("password", password),
     ] {
         let mut out = fs::OpenOptions::new()
             .create_new(true)
@@ -160,12 +204,12 @@ pub(crate) fn install(uid: &str, fp: &str, host: &str, work: &Path) -> Result<()
         out.sync_all()?;
     }
     fs::File::open(stage.path())?.sync_all()?;
-    run(
-        guest("kafka", "kafka-enroll").args(["apply", user, host]),
-        password.as_bytes(),
-    )
-    .map_err(|_| "Kafka provisioning failed. Inspect the guest journal")?;
-    let revoke = |name: &str| run(guest("kafka", "kafka-enroll").args(["revoke", name]), &[]);
+    let finish = |mut stream: TcpStream, code: u8| -> Result<()> {
+        stream.write_all(&[code])?;
+        let mut ack = [0];
+        stream.read_exact(&mut ack)?;
+        require(ack == *b"+", "Unconfirmed Kafka rotation")
+    };
     // Serve may need to acquire its first certificate. Keep the current slot
     // live until a new client authenticates and can see all seven leaders.
     let mut verified = false;
@@ -182,7 +226,7 @@ pub(crate) fn install(uid: &str, fp: &str, host: &str, work: &Path) -> Result<()
         std::thread::sleep(std::time::Duration::from_secs(2));
     }
     if !verified {
-        revoke(user)?;
+        finish(conn, b'-')?;
         return Ok(());
     }
     if dir.try_exists()? {
@@ -197,90 +241,10 @@ pub(crate) fn install(uid: &str, fp: &str, host: &str, work: &Path) -> Result<()
         fs::rename(stage.path(), dir)?;
     }
     fs::File::open(parent)?.sync_all()?;
-    revoke(old)?;
+    finish(conn, b'+')?;
     fs::write(work.join("installed"), b"ok")?;
     Ok(())
 }
-// Transport the one-use workstation credential packet over the pinned PTY.
-// Only the public recipient and acknowledgements appear on the terminal.
-pub(crate) fn github_setup() -> Result<()> {
-    let (kind, uid, fp) = destination("kafka")?;
-    require(kind == "kafka", "Unexpected guest kind")?;
-    let host = identity()?;
-    require(
-        fs::read_to_string(Path::new(CLIENT).join("hostname"))? == host,
-        "Enroll the host publisher with deploy setup kafka first",
-    )?;
-    run(guest("kafka", "kafka-enroll").arg("next-github"), &[])
-        .map_err(|_| "Upgrade Kafka to 3.0.0 or inspect interrupted publisher enrollment")?;
-    require(
-        runner()
-            .args(["with-lock", "--", BIN, "_github", &uid, &fp, &host])
-            .status()?
-            .success(),
-        "Inspect Kafka and the lifecycle marker before retrying",
-    )
-}
-
-fn reply() -> Result<String> {
-    let mut input = libc::pollfd {
-        fd: 0,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: the single pollfd stays live throughout this bounded wait.
-    require(
-        unsafe { libc::poll(&mut input, 1, 90000) } > 0,
-        "Workstation timed out",
-    )?;
-    let mut line = String::new();
-    io::stdin().lock().take(4096).read_line(&mut line)?;
-    require(line.ends_with('\n'), "Workstation disconnected")?;
-    Ok(line.trim().to_owned())
-}
-
-pub(crate) fn github_install(uid: &str, fp: &str, host: &str) -> Result<()> {
-    let (kind, current, image) = destination("kafka")?;
-    require(
-        kind == "kafka" && current == uid && image == fp && identity()? == host,
-        "Kafka guest changed during enrollment",
-    )?;
-    let slot = text(run(guest("kafka", "kafka-enroll").arg("next-github"), &[])?)?;
-    let user = slot.trim();
-    let old = match user {
-        "github-release-a" => "github-release-b",
-        "github-release-b" => "github-release-a",
-        _ => return Err("Unexpected GitHub publisher slot".into()),
-    };
-    let key = Zeroizing::new(run(&mut Command::new("age-keygen"), &[])?);
-    let recipient = text(run(Command::new("age-keygen").arg("-y"), &key)?)?;
-    let _quiet = Terminal::enter(false)?;
-    println!("BACKUP/1 github {user} {host}:9092 {}", recipient.trim());
-    io::stdout().flush()?;
-    let packet = reply()?;
-    if packet == "cancel" {
-        return Ok(());
-    }
-    let mut file = tempfile::NamedTempFile::new_in("/run")?;
-    file.write_all(&STANDARD.decode(packet)?)?;
-    let password = Zeroizing::new(text(run(
-        Command::new("age").args(["-d", "-i", "-"]).arg(file.path()),
-        &key,
-    )?)?);
-    hexid(&password, 64)?;
-    let call = |args: &[&str], input: &[u8]| run(guest("kafka", "kafka-enroll").args(args), input);
-    call(&["apply", user, host], password.as_bytes())?;
-    call(&["probe", user], password.as_bytes())?;
-    println!("BACKUP/1 verified {user}");
-    io::stdout().flush()?;
-    match reply()?.as_str() {
-        "installed" => call(&["revoke", old], &[])?,
-        "cancel" => call(&["revoke", user], &[])?,
-        _ => return Err("Unexpected credential acknowledgement".into()),
-    };
-    Ok(())
-}
-
 // Only the local T3 guest is involved. Its tailnet identity authorizes
 // enrollment directly with the broker, wherever that broker is hosted.
 pub(crate) fn observer_setup(n: &str) -> Result<()> {
@@ -352,9 +316,9 @@ mod tests {
 
     #[test]
     fn rotate_only_known_slots() {
-        let (a, b) = slots("").unwrap();
-        assert_eq!(slots(a).unwrap(), (b, a));
-        assert_eq!(slots(b).unwrap(), (a, b));
-        assert!(slots("admin").is_err());
+        assert_eq!(slot("").unwrap(), b'-');
+        assert_eq!(slot("incus-lab-a").unwrap(), b'a');
+        assert!(slot("github-release-a").is_err());
+        assert!(slot("admin").is_err());
     }
 }

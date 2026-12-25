@@ -39,6 +39,10 @@ read_topics = {"incus." + name + ".v1" for name in (
 )} | {"github.releases.v1"}
 
 
+def host_writer(user):
+    return user in host_slots or bool(re.fullmatch(r"publish-[0-9a-f]{32}-[ab]", user))
+
+
 def observer(user):
     return bool(re.fullmatch(r"observe-[a-z0-9][a-z0-9-]{0,62}-[ab]", user))
 
@@ -83,7 +87,7 @@ def credentials():
     users = admin.describe_user_scram_credentials(request_timeout=5).result()
     for user, entry in users.items():
         info = entry.scram_credential_infos
-        if ((user not in writers and not observer(user)) or len(info) != 1 or info[0].mechanism != mechanism
+        if ((user not in github_slots and not host_writer(user) and not observer(user)) or len(info) != 1 or info[0].mechanism != mechanism
                 or info[0].iterations < 8192):
             raise SystemExit("unexpected Kafka credential")
     return set(users)
@@ -94,12 +98,12 @@ def grants(users):
         AclBinding(
             ResourceType.TOPIC, name, ResourcePatternType.LITERAL,
             "User:" + user, "*",
-            AclOperation.READ if observer(user) or (name == release and user in host_slots) else AclOperation.WRITE,
+            AclOperation.READ if observer(user) or (name == release and host_writer(user)) else AclOperation.WRITE,
             AclPermissionType.ALLOW,
         )
         for user in users for name in topics
         if (user in github_slots and name == release)
-        or (user in host_slots)
+        or (host_writer(user) and name in read_topics)
         or (observer(user) and name in read_topics)
         or (user == "CN=incus-publisher" and name != release)
     }
@@ -111,9 +115,9 @@ def managed_acls():
         AclOperation.ANY, AclPermissionType.ANY,
     )
     current = set(admin.describe_acls(query, request_timeout=5).result())
-    readers = {a.principal.removeprefix("User:") for a in current
-               if observer(a.principal.removeprefix("User:"))}
-    if current - grants(writers | readers | {"CN=incus-publisher"}):
+    clients = {a.principal.removeprefix("User:") for a in current
+               if observer(a.principal.removeprefix("User:")) or host_writer(a.principal.removeprefix("User:"))}
+    if current - grants(writers | clients | {"CN=incus-publisher"}):
         raise SystemExit("unexpected Kafka ACL")
     return current
 
@@ -151,7 +155,7 @@ def authorized(migrate=False):
     # Add release reads only for a complete 2.0 publisher grant. Never
     # repair a partial grant or bless unknown principals during migration.
     if migrate and current != grants(users):
-        if any(map(observer, users)) or current != {acl for acl in grants(users) if acl.name != release}:
+        if not users <= writers | {"CN=incus-publisher"} or current != {acl for acl in grants(users) if acl.name != release}:
             raise SystemExit("incomplete publisher ACLs")
         if not users <= credentials():
             raise SystemExit("publisher credential mismatch")
@@ -198,7 +202,7 @@ def advertise(host):
 
 
 def enroll(command, user, *args):
-    if (user not in writers and not observer(user)) or command not in {"apply", "check", "probe", "revoke"}:
+    if (user not in github_slots and not host_writer(user) and not observer(user)) or command not in {"apply", "check", "probe", "revoke"}:
         raise SystemExit("unsupported publisher or operation")
     if len(args) != int(command == "apply"):
         raise SystemExit("expected apply USER HOST or check|probe|revoke USER")
@@ -227,13 +231,13 @@ def enroll(command, user, *args):
                 pass
         raise SystemExit("credential or broker access unavailable")
     if command == "apply":
-        advertise(args[0])
+        if args[0] == "--loopback":
+            advertise(args[0])
+        elif hostname.read_text().strip() != args[0]:
+            raise SystemExit("unexpected Kafka address")
         users = authorized()
         set_password(user, password)
         update_acls(users | {user})
-        if args[0] != "--loopback":
-            subprocess.run(["systemctl", "start", "service-tailscale-serve"], check=True)
-            subprocess.run(["systemctl", "is-active", "--quiet", "service-tailscale-serve"], check=True)
     if command == "revoke":
         # KAFKA-20774 can discard the surviving user's verifier on replay
         # after REMOVE. Fence existing sessions first, then overwrite the
@@ -247,11 +251,15 @@ def enroll(command, user, *args):
 
 
 if sys.argv[2] == "enroll":
-    if sys.argv[3:] == ["next-github"]:
-        active = authorized() & github_slots
-        if len(active) > 1:
-            raise SystemExit("inspect interrupted GitHub rotation before retrying")
-        print(sorted(github_slots - active)[0])
+    if len(sys.argv) == 5 and sys.argv[3] == "bootstrap":
+        if sys.argv[4] == "--loopback":
+            raise SystemExit("require the broker DNS name")
+        advertise(sys.argv[4])
+        subprocess.run(["systemctl", "start", "service-tailscale-serve"], check=True)
+        subprocess.run(["systemctl", "is-active", "--quiet", "service-tailscale-serve"], check=True)
+    elif sys.argv[3:] == ["retire-github"]:
+        for user in authorized() & github_slots:
+            enroll("revoke", user)
     else:
         enroll(*sys.argv[3:])
     sys.exit(0)

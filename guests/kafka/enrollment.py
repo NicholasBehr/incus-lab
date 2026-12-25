@@ -1,4 +1,4 @@
-"""One bounded Tailscale-only exchange per reader. Never accept an account name."""
+"""One bounded Tailscale-only exchange per tagged peer. Never accept an account name."""
 
 import hashlib
 import ipaddress
@@ -18,48 +18,67 @@ def issue(conn, peer):
             ["tailscale", "whois", "--json", f"{ip}:{port}"], timeout=5
         )
     )["Node"]
+    roles = {
+        "tag:kafka-reader",
+        "tag:kafka-publisher",
+        "tag:github-release",
+    }.intersection(node.get("Tags") or [])
     if (
-        "tag:kafka-reader" not in (node.get("Tags") or [])
+        len(roles) != 1
         or not node.get("StableID")
         or ipaddress.ip_address(ip)
         not in [ipaddress.ip_interface(a).ip for a in node["Addresses"]]
     ):
         raise ValueError("unauthorized")
+    role = roles.pop()
     reader = hashlib.sha256(node["StableID"].encode()).hexdigest()[:32]
     conn.settimeout(4)
     old = conn.recv(1)
-    if old not in (b"-", b"a", b"b"):
+    ephemeral = role == "tag:github-release"
+    if old not in ((b"G",) if ephemeral else (b"-", b"a", b"b")):
         raise ValueError("invalid slot")
     new, prior = ("b", "a") if old == b"a" else ("a", "b")
-    prefix = f"observe-{reader}-"
+    if ephemeral:
+        prefix = "github-release-"
+    elif role == "tag:kafka-publisher":
+        # Preserve the existing host's alternating slots on the first rotation.
+        prefix = (
+            "incus-lab-"
+            if node["Name"].split(".")[0] == "incus-lab"
+            else f"publish-{reader}-"
+        )
+    else:
+        prefix = f"observe-{reader}-"
     secret = secrets.token_hex(32).encode()
     host = Path("/persist/kafka/hostname").read_text().strip()
-    subprocess.run(
-        ["kafka-enroll", "apply", prefix + new, host],
-        input=secret,
-        timeout=45,
-        check=True,
-    )
     retire = new
     try:
+        subprocess.run(
+            ["kafka-enroll", "apply", prefix + new, host],
+            input=secret,
+            timeout=45,
+            check=True,
+        )
         conn.sendall((prefix + new).encode() + b" " + secret + b"\n")
-        conn.settimeout(110)
-        if conn.recv(1) == b"+":
+        conn.settimeout(50 if ephemeral else 150)
+        if conn.recv(1) == b"+" and not ephemeral:
             retire = prior
     finally:
-        subprocess.run(
-            ["kafka-enroll", "revoke", prefix + retire], check=True, timeout=45
-        )
+        # There is one serialized release lease. Disconnect, timeout and
+        # acknowledgement all retire it. Restart before serving on failure.
+        try:
+            subprocess.run(
+                ["kafka-enroll", "revoke", prefix + retire], check=True, timeout=45
+            )
+        except (OSError, subprocess.SubprocessError):
+            raise SystemExit("Credential retirement failed") from None
     conn.sendall(b"+")
 
 
 if __name__ == "__main__":
     # Never fall back to a wildcard listener if the tunnel disappears.
     interface = sys.argv[1]
-    while (
-        not Path("/sys/class/net", interface).exists()
-        or not Path("/persist/kafka/hostname").exists()
-    ):
+    while not Path("/sys/class/net", interface).exists():
         time.sleep(2)
     index = socket.if_nametoindex(interface)
     with socket.socket() as server:
@@ -69,6 +88,13 @@ if __name__ == "__main__":
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind(("0.0.0.0", 9094))
         server.listen(8)
+        # Bootstrap can take several seconds to initialize KRaft and Serve.
+        # Queue the first caller, but issue nothing before cleaning up leases.
+        while not Path("/persist/kafka/hostname").exists():
+            if socket.if_nametoindex(interface) != index:
+                sys.exit(1)
+            time.sleep(1)
+        subprocess.run(["kafka-enroll", "retire-github"], check=True, timeout=60)
         server.settimeout(10)
         while socket.if_nametoindex(interface) == index:
             try:
@@ -85,7 +111,5 @@ if __name__ == "__main__":
                     TypeError,
                     subprocess.SubprocessError,
                 ):
-                    print(
-                        "Kafka reader enrollment denied or interrupted", file=sys.stderr
-                    )
+                    print("Kafka enrollment denied or interrupted", file=sys.stderr)
             time.sleep(1)

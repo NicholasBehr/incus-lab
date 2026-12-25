@@ -1400,22 +1400,22 @@ workflow publication commands against a local GitHub CLI double.
 
 After the managed Kafka enrollment test, copy `tests/hostlab-release.py`
 into the disposable host and run `python3 tests/hostlab-release.py`.
-The test broker uses synthetic tailnet DNS and TLS. The workstation double
-stores its test secret only in the lab. A counting service replaces the
+The test broker uses synthetic tailnet DNS and TLS. A synthetic peer directory switches the test node from host publisher
+to GitHub runner. Check credential retirement after completion, disconnect and issuer restart. A counting service replaces the
 GitHub sync command there. Verify cross-topic writes are denied, foreign
 notifications are ignored, queued messages coalesce, a failed scan leaves
 the checkpoint untouched, and a restart resumes at the next offset.
 Destroy the entire lab after testing. The exercise cannot establish live
 GitHub OIDC, tailnet grants, or environment access.
 
-To exercise the populated 2.0.0 to 3.0.0 transition, copy
+To exercise a populated Kafka upgrade to 5.0.0, copy
 `tests/hostlab-kafka-migration.sh` and `tests/events/kafka/negative.py` to
 an empty disposable nested host. Place the old Kafka metadata and root in
 `old-meta.tar.xz` and `old-root.tar.xz`. Name the candidate pair
 `metadata.tar.xz` and `rootfs.tar.xz`. Run
 `bash hostlab-kafka-migration.sh`. The synthetic guest has no NIC.
 The test snapshots its populated volume while stopped, rebuilds the root,
-verifies offsets and both principals, then restores the original snapshot
+verifies offsets and access for the original host, a second host and GitHub, then restores the original snapshot
 and root before checking the old publisher again. Dispose of the lab.
 
 ### T3 observer acceptance

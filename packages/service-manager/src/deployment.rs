@@ -561,9 +561,9 @@ pub fn host(args: &[&str], remote: bool) -> Result<()> {
             require(remote, "Use the pinned workstation")?;
             return kafka::observer_setup(values[0]);
         }
-        "setup" if values == ["kafka", "github"] => {
-            require(remote, "Start GitHub enrollment on the pinned workstation")?;
-            return kafka::github_setup();
+        "setup" if values == ["kafka", "publisher"] => {
+            require(remote, "Use the pinned workstation")?;
+            return enroll_kafka(false);
         }
         "setup" => return setup(values[0], values.get(1).copied()),
         "bootstrap" => {
@@ -644,15 +644,17 @@ fn yes(question: &str) -> Result<bool> {
 }
 pub(crate) mod kafka;
 
-fn enroll_kafka() -> Result<()> {
-    kafka::rotate(false)?;
-    require(
-        Command::new(DEPLOY_BIN)
-            .args(["resume", "prod", "kafka"])
-            .status()?
-            .success(),
-        "Verify Kafka health and run deploy resume kafka before starting the publisher",
-    )?;
+fn enroll_kafka(local: bool) -> Result<()> {
+    kafka::enroll(false, local)?;
+    if local {
+        require(
+            Command::new(DEPLOY_BIN)
+                .args(["resume", "prod", "kafka"])
+                .status()?
+                .success(),
+            "Verify Kafka health and run deploy resume kafka before starting the publisher",
+        )?;
+    }
     for action in ["doctor", "publish"] {
         require(
             Command::new("events").arg(action).status()?.success(),
@@ -666,7 +668,11 @@ fn enroll_kafka() -> Result<()> {
             .success(),
         "Could not start host publisher",
     )?;
-    println!("Kafka enrolled, recovery point verified and host publishing enabled.");
+    if local {
+        println!("Kafka enrolled, recovery point verified and host publishing enabled.");
+    } else {
+        println!("Host publishing enabled.");
+    }
     Ok(())
 }
 
@@ -696,7 +702,7 @@ fn setup(n: &str, key: Option<&str>) -> Result<()> {
         std::process::exit(3)
     }
     if scram {
-        return enroll_kafka();
+        return enroll_kafka(true);
     }
     if broker {
         return Err(

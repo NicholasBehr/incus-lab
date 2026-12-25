@@ -70,18 +70,20 @@ fn config(broker: &str, ca: &str, username: &str, password: &str) -> Result<Clie
     Ok(cfg)
 }
 
-pub(super) fn hint(broker: &str, ca: &str, key: &str, body: &[u8]) -> Result<()> {
-    let p: BaseProducer<Receipts> = config(
-        broker,
-        ca,
-        &env::var("KAFKA_USERNAME")?,
-        &env::var("KAFKA_PASSWORD")?,
-    )?
-    .set("acks", "all")
-    .set("enable.idempotence", "false")
-    .set("retries", "3")
-    .set("message.timeout.ms", "30000")
-    .create_with_context(Receipts::default())?;
+pub(super) fn hint(
+    broker: &str,
+    ca: &str,
+    key: &str,
+    body: &[u8],
+    user: &str,
+    password: &str,
+) -> Result<()> {
+    let p: BaseProducer<Receipts> = config(broker, ca, user, password)?
+        .set("acks", "all")
+        .set("enable.idempotence", "false")
+        .set("retries", "3")
+        .set("message.timeout.ms", "30000")
+        .create_with_context(Receipts::default())?;
     p.send(
         BaseRecord::to(event_contract::release::TOPIC)
             .key(key)

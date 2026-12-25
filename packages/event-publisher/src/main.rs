@@ -193,6 +193,11 @@ fn run() -> Result<()> {
     if let ["_observe", host, ca] = args.as_slice() {
         return observe::consume(host, ca);
     }
+    if args == ["_broker"] {
+        let (name, ip) = releases::broker("tag:kafka-publisher")?;
+        println!("{name} {ip}");
+        return Ok(());
+    }
     if let ["release-publish", repo, sha, id] = args.as_slice() {
         return releases::publish(repo, sha, id.parse()?);
     }

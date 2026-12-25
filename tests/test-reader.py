@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location(
-    "readers", Path(__file__).resolve().parents[1] / "guests/kafka/readers.py"
+    "readers", Path(__file__).resolve().parents[1] / "guests/kafka/enrollment.py"
 )
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -49,3 +49,52 @@ with (
             conn.sendall.call_args_list[0].args[0].startswith(apply[2].encode() + b" ")
         )
 print("PASS reader tag, peer address, stable identity and slot retirement")
+
+with (
+    patch.object(module.subprocess, "check_output") as whois,
+    patch.object(module.subprocess, "run") as invoke,
+    patch.object(Path, "read_text", return_value="kafka.example.ts.net"),
+):
+    for tags, request in [
+        (["tag:kafka-reader", "tag:kafka-publisher"], b"-"),
+        (["tag:kafka-reader"], b"G"),
+        (["tag:kafka-publisher"], b"G"),
+        (["tag:github-release"], b"a"),
+    ]:
+        whois.return_value = json.dumps({"Node": node | {"Tags": tags}})
+        try:
+            module.issue(Mock(recv=Mock(return_value=request)), peer)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(tags)
+        invoke.assert_not_called()
+    for tag, name, request, ack, prefix, retirement in [
+        (
+            "tag:kafka-publisher",
+            "incus-lab.example.ts.net.",
+            b"a",
+            b"+",
+            "incus-lab-",
+            "a",
+        ),
+        (
+            "tag:kafka-publisher",
+            "incus-second.example.ts.net.",
+            b"a",
+            b"-",
+            "publish-",
+            "b",
+        ),
+        ("tag:github-release", "runner", b"G", b"+", "github-release-", "a"),
+        ("tag:github-release", "runner", b"G", b"", "github-release-", "a"),
+    ]:
+        invoke.reset_mock()
+        whois.return_value = json.dumps({"Node": node | {"Tags": [tag], "Name": name}})
+        module.issue(Mock(recv=Mock(side_effect=[request, ack])), peer)
+        apply, revoke = [c.args[0] for c in invoke.call_args_list]
+        assert apply[2].startswith(prefix)
+        assert revoke == ["kafka-enroll", "revoke", apply[2][:-1] + retirement]
+print(
+    "PASS conflicting roles, host scoping, aborted renewal and temporary GitHub leases"
+)

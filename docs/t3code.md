@@ -154,7 +154,7 @@ documented in [dependencies](dependencies.md).
 
 ## Read-only production observations
 
-Update the host and workstation first. Review and install Kafka 4.0 and T3
+Update the host and workstation first. Review and install Kafka 5.0 and T3
 2.3 or newer. On the pinned workstation finish `deploy setup kafka` and
 verify host publication. Add `tag:kafka-reader` alongside `tag:t3` using
 the [reader policy](kafka.md#one-broker-for-multiple-hosts). Then run
