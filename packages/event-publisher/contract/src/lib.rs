@@ -1,4 +1,5 @@
 //! Incus wire types, per-topic validation and JSON Schema export.
+pub mod release;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -222,6 +223,9 @@ pub struct DeploymentReport {
     pub revision: Option<String>,
     pub current: Option<String>,
     pub available: Option<String>,
+    pub github: Option<String>,
+    pub github_observed_at: Option<u64>,
+    pub github_stale: Option<bool>,
     pub image_sync: String,
     pub action: String,
     pub upgrade_policy: Option<String>,

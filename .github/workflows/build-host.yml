@@ -20,6 +20,9 @@ jobs:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
       - name: Build incus-lab from the exact main commit
+        env:
+          CACHE_NAME: ${{ vars.CI_NIX_CACHE_NAME }}
+          CACHE_KEY: ${{ vars.CI_NIX_CACHE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
           src="$RUNNER_TEMP/nix-source"
@@ -27,7 +30,14 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git archive HEAD | tar -x -C "$src"
           drv=$(nix path-info --derivation --no-update-lock-file "path:$src#nixosConfigurations.incus-lab.config.system.build.toplevel")
-          system=$(nix-store --realise --option max-jobs 1 --option cores 1 "$drv")
+          options=(--option max-jobs 1 --option cores 1)
+          if [[ "$CACHE_NAME" =~ ^[a-z0-9][a-z0-9-]*$ && "$CACHE_KEY" =~ ^[a-zA-Z0-9.-]+:[a-zA-Z0-9+/=]+$ ]]; then
+            options+=(--fallback --option extra-substituters "https://$CACHE_NAME.cachix.org"
+              --option extra-trusted-public-keys "$CACHE_KEY"
+              --option connect-timeout 5 --option stalled-download-timeout 30)
+          fi
+          system=$(nix-store --realise "${options[@]}" "$drv")
+          test "$system" = "$(nix-store -q --outputs "$drv")"
           jq -n --arg revision "$GITHUB_SHA" --arg system "$system" '{revision:$revision, system:$system}' > release/host.json
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:

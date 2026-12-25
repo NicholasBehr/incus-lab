@@ -15,7 +15,9 @@ project/service null, and set `user.service.project` on each Incus instance.
 The runtime reads the Incus metadata hostname and explicitly accepts only `prod`
 or `test`; the operator must match that declaration to the actual project.
 Static reference fixtures can still declare their identity in Nix.
-Add the guest to the fixed choice list and output mapping in `build-guest.yml`.
+Expose `<service>-container-image` and `<service>-container-metadata` in the
+flake. Main CI discovers production guests from the versioned releases and
+calls `build-guest.yml` for each bump. See [release distribution](deployment.md#build-import-and-create).
 
 Import `modules/nixos/guest-persistence.nix`, declare the project, name, instance
 type and all services needing persistence in `guardedServices`. Import

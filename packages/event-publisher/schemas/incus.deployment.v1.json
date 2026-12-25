@@ -53,6 +53,26 @@
                     "null"
                   ]
                 },
+                "github": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "github_observed_at": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "github_stale": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "image": {
                   "type": [
                     "string",

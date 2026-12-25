@@ -95,6 +95,10 @@ while (( SECONDS < deadline )); do
         echo "Revoked publisher still has access" >&2
         exit 1
       fi
+      github=$(openssl rand -hex 32)
+      printf '%s' "$github" | guest kafka-enroll apply github-release-a --loopback
+      printf '%s' "$github" | guest kafka-enroll probe github-release-a
+      guest kafka-enroll revoke github-release-a
       guest kafka-enroll revoke incus-lab-b
     fi
     guest guest-health --json

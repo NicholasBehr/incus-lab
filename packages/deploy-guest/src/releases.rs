@@ -122,7 +122,24 @@ pub(super) fn import(config: &Config, project: &str, run: &str, kind: Option<&st
     sync::signals()?;
     let id: u64 = run.parse()?;
     let info = download::metadata(config, &format!("actions/runs/{id}"))?;
-    let release = load_run(config, id, &info)?.select(id, kind)?;
+    let source = load_run(config, id, &info)?;
+    let mut matches = mirrors::list(config)?
+        .0
+        .into_iter()
+        .filter(|r| r.run_id == id && kind.is_none_or(|kind| r.kind == kind));
+    let release = if let Some(mirror) = matches.next() {
+        require(
+            matches.next().is_none(),
+            "specify a service for multi-guest runs",
+        )?;
+        require(
+            source.revision == mirror.revision,
+            "wrong mirrored release revision",
+        )?;
+        mirror
+    } else {
+        source.select(id, kind)?
+    };
     sync::process(config, project, &[release])
 }
 

@@ -1,0 +1,78 @@
+name: Notify release
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: >-
+      vars.RELEASE_NOTIFICATIONS == 'true' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: release-publisher
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Only the trusted default branch supplies code. Never download a triggering
+      # run's artifacts, restore its caches or execute its branch or commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - name: Prepare trusted release producer before joining the tailnet
+        env:
+          CACHE_NAME: ${{ vars.CI_NIX_CACHE_NAME }}
+          CACHE_KEY: ${{ vars.CI_NIX_CACHE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/source"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/source"
+          opts=()
+          if [[ "$CACHE_NAME" =~ ^[a-z0-9][a-z0-9-]*$ && "$CACHE_KEY" =~ ^[a-zA-Z0-9.-]+:[a-zA-Z0-9+/=]+$ ]]; then
+            opts+=(--fallback --option extra-substituters "https://$CACHE_NAME.cachix.org"
+              --option extra-trusted-public-keys "$CACHE_KEY")
+          fi
+          nix build "path:$RUNNER_TEMP/source#event-publisher" --no-update-lock-file "${opts[@]}"
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:github-release
+          use-cache: 'false'
+      - name: Request reconciliation
+        timeout-minutes: 3
+        env:
+          KAFKA_CREDENTIAL: ${{ secrets.KAFKA_CREDENTIAL }}
+          KAFKA_BOOTSTRAP_SERVERS: ${{ vars.KAFKA_BOOTSTRAP_SERVERS }}
+          REVISION: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          [[ "$KAFKA_CREDENTIAL" =~ ^github-release-[ab]:[0-9a-f]{64}$ ]]
+          export KAFKA_USERNAME="${KAFKA_CREDENTIAL%%:*}" KAFKA_PASSWORD="${KAFKA_CREDENTIAL#*:}"
+          echo "::add-mask::$KAFKA_PASSWORD"
+          unset KAFKA_CREDENTIAL
+          for wait in 2 8 0; do
+            if timeout 40s result/bin/events release-publish "$GITHUB_REPOSITORY" "$REVISION" "$RUN_ID"; then
+              exit 0
+            fi
+            sleep "$wait"
+          done
+          echo "::error::Notification failed. Scheduled reconciliation remains active."
+          exit 1

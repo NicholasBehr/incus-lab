@@ -229,7 +229,7 @@ until a separate full-access compaction; retained archives are verified afterwar
 ## Built reference images
 
 Build `reference-container-image`, `reference-container-metadata`,
-`reference-vm-image` and `reference-vm-metadata` from the flake, or run **Build guest** on `main` once for each reference guest. Verify their
+`reference-vm-image` and `reference-vm-metadata` from the flake. Record their
 `SHA256SUMS`, retain `source-revision.txt` and `flake.lock`, then import into the
 nested test project:
 
@@ -1389,3 +1389,31 @@ and `stress-read.py` into the disposable host's /root after enrollment.
 Run `python3 /root/stress.py`. This stops timers and injects outages in
 the disposable broker. The independent reader checks partition order
 and deletion markers.
+
+### Release notifications and durable imports
+
+On a fresh disposable backup lab run the catalog-only test above with the
+new deploy-guest package. It uses real Incus imports with a synthetic GitHub
+API, including an expired Actions artifact and a missing mirror part.
+Run `bash tests/deploy-guest-mirror.sh` in the checkout to test the actual
+workflow publication commands against a local GitHub CLI double.
+
+After the managed Kafka enrollment test, copy `tests/hostlab-release.py`
+into the disposable host and run `python3 tests/hostlab-release.py`.
+The test broker uses synthetic tailnet DNS and TLS. The workstation double
+stores its test secret only in the lab. A counting service replaces the
+GitHub sync command there. Verify cross-topic writes are denied, foreign
+notifications are ignored, queued messages coalesce, a failed scan leaves
+the checkpoint untouched, and a restart resumes at the next offset.
+Destroy the entire lab after testing. The exercise cannot establish live
+GitHub OIDC, tailnet grants, or environment access.
+
+To exercise the populated 2.0.0 to 3.0.0 transition, copy
+`tests/hostlab-kafka-migration.sh` and `tests/events/kafka/negative.py` to
+an empty disposable nested host. Place the old Kafka metadata and root in
+`old-meta.tar.xz` and `old-root.tar.xz`. Name the candidate pair
+`metadata.tar.xz` and `rootfs.tar.xz`. Run
+`bash hostlab-kafka-migration.sh`. The synthetic guest has no NIC.
+The test snapshots its populated volume while stopped, rebuilds the root,
+verifies offsets and both principals, then restores the original snapshot
+and root before checking the old publisher again. Dispose of the lab.

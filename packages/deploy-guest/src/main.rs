@@ -1,4 +1,5 @@
 mod download;
+mod mirrors;
 mod releases;
 mod remove;
 mod sync;
@@ -100,10 +101,9 @@ fn run_revision(run: &Value) -> Result<&str> {
         run["conclusion"] == "success"
             && run["status"] == "completed"
             && run["head_branch"] == "main"
-            && ((run["path"] == ".github/workflows/build-guest.yml"
-                && run["event"] == "workflow_dispatch")
-                || (run["path"] == ".github/workflows/ci.yml" && run["event"] == "push")),
-        "run must be a successful CI push or Build guest dispatch from main",
+            && run["path"] == ".github/workflows/ci.yml"
+            && run["event"] == "push",
+        "run must be a successful CI push from main",
     )?;
     let rev = run["head_sha"]
         .as_str()
@@ -184,6 +184,7 @@ fn load_run(config: &Config, run_id: u64, info: &Value) -> Result<Run> {
     })
 }
 
+#[derive(Clone)]
 struct Release {
     run_id: u64,
     revision: String,
@@ -192,6 +193,8 @@ struct Release {
     id: u64,
     digest: String,
     size: Option<u64>,
+    assets: Vec<(u64, u64)>,
+    checksums: Option<String>,
 }
 impl Run {
     fn select(&self, run_id: u64, guest: Option<&str>) -> Result<Release> {
@@ -214,6 +217,8 @@ impl Run {
             version: version.into(),
             id: artifact["id"].as_u64().ok_or("invalid artifact ID")?,
             digest: digest.into(),
+            assets: vec![],
+            checksums: None,
             size: artifact["size_in_bytes"].as_u64(),
         })
     }
@@ -283,6 +288,12 @@ fn verify(
         sums.metadata()?.len() <= 4096,
         "oversized guest checksum manifest",
     )?;
+    if let Some(expected) = &release.checksums {
+        require(
+            &sha256(&sums)? == expected,
+            "mirrored checksum manifest changed",
+        )?;
+    }
     let sums = fs::read_to_string(sums)?;
     service_manager::release::guest(
         &mut as_user(config, "gh")?,
@@ -1141,7 +1152,7 @@ mod tests {
     #[test]
     fn only_successful_main_builds_are_accepted() {
         let good = json!({"status":"completed","conclusion":"success","head_branch":"main","head_sha":"a".repeat(40),"path":".github/workflows/build-guest.yml","event":"workflow_dispatch"});
-        assert!(run_revision(&good).is_ok());
+        assert!(run_revision(&good).is_err());
         let mut automatic = good.clone();
         automatic["event"] = json!("push");
         automatic["path"] = json!(".github/workflows/ci.yml");
@@ -1156,6 +1167,8 @@ mod tests {
             ("head_sha", "main"),
         ] {
             let mut bad = good.clone();
+            bad["path"] = json!(".github/workflows/ci.yml");
+            bad["event"] = json!("push");
             bad[key] = json!(value);
             assert!(run_revision(&bad).is_err());
         }

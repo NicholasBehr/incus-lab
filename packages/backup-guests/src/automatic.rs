@@ -81,6 +81,22 @@ pub fn dispatch(window: &str) -> Result<(), String> {
     if batch.is_empty() {
         return Ok(());
     }
+    // Release discovery can take the same lifecycle lock. Only start it in
+    // the gap between the completed capture and the locked upgrade review.
+    if Path::new("/etc/systemd/system/guest-image-sync.timer").exists()
+        && !fs::metadata("/var/lib/incus-backup/releases.json")
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|mtime| mtime.elapsed().ok())
+            .is_some_and(|age| age.as_secs() < 25 * 3600)
+        && !Command::new("systemctl")
+            .args(["start", "guest-image-sync.service"])
+            .status()
+            .is_ok_and(|s| s.success())
+    {
+        eprintln!("Release refresh failed. Deferring upgrades after successful backup.");
+        return Ok(());
+    }
     let mut child = Command::new(std::env::current_exe().map_err(err)?)
         .env_remove("BACKUP_PROGRESS_DIR")
         .args([

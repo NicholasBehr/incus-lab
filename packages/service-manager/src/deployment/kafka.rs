@@ -61,7 +61,7 @@ pub(crate) fn rotate(automatic: bool) -> Result<()> {
             .args(["-x", "/run/current-system/sw/bin/kafka-enroll"])
             .status()?
             .success(),
-        "Upgrade the Kafka guest to 2.0.0 before setup",
+        "Upgrade the Kafka guest to 3.0.0 before setup",
     )?;
     let host = identity()?;
     if !automatic {
@@ -85,7 +85,17 @@ pub(crate) fn rotate(automatic: bool) -> Result<()> {
             .success(),
         "Inspect Kafka and the lifecycle marker before retrying",
     )?;
-    require(work.path().join("installed").try_exists()?, "Kafka TLS or SCRAM verification failed. Previous publisher configuration retained. Check Tailscale Serve and grants.")
+    require(work.path().join("installed").try_exists()?, "Kafka TLS or SCRAM verification failed. Previous publisher configuration retained. Check Tailscale Serve and grants.")?;
+    if automatic && Path::new("/etc/systemd/system/incus-release-listener.service").exists() {
+        require(
+            Command::new("systemctl")
+                .args(["try-restart", "incus-release-listener.service"])
+                .status()?
+                .success(),
+            "Restart the release listener to load the rotated password",
+        )?;
+    }
+    Ok(())
 }
 
 fn slots(current: &str) -> Result<(&'static str, &'static str)> {
@@ -191,6 +201,86 @@ pub(crate) fn install(uid: &str, fp: &str, host: &str, work: &Path) -> Result<()
     fs::write(work.join("installed"), b"ok")?;
     Ok(())
 }
+// Transport the one-use workstation credential packet over the pinned PTY.
+// Only the public recipient and acknowledgements appear on the terminal.
+pub(crate) fn github_setup() -> Result<()> {
+    let (kind, uid, fp) = destination("kafka")?;
+    require(kind == "kafka", "Unexpected guest kind")?;
+    let host = identity()?;
+    require(
+        fs::read_to_string(Path::new(CLIENT).join("hostname"))? == host,
+        "Enroll the host publisher with deploy setup kafka first",
+    )?;
+    run(guest("kafka", "kafka-enroll").arg("next-github"), &[])
+        .map_err(|_| "Upgrade Kafka to 3.0.0 or inspect interrupted publisher enrollment")?;
+    require(
+        runner()
+            .args(["with-lock", "--", BIN, "_github", &uid, &fp, &host])
+            .status()?
+            .success(),
+        "Inspect Kafka and the lifecycle marker before retrying",
+    )
+}
+
+fn reply() -> Result<String> {
+    let mut input = libc::pollfd {
+        fd: 0,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: the single pollfd stays live throughout this bounded wait.
+    require(
+        unsafe { libc::poll(&mut input, 1, 90000) } > 0,
+        "Workstation timed out",
+    )?;
+    let mut line = String::new();
+    io::stdin().lock().take(4096).read_line(&mut line)?;
+    require(line.ends_with('\n'), "Workstation disconnected")?;
+    Ok(line.trim().to_owned())
+}
+
+pub(crate) fn github_install(uid: &str, fp: &str, host: &str) -> Result<()> {
+    let (kind, current, image) = destination("kafka")?;
+    require(
+        kind == "kafka" && current == uid && image == fp && identity()? == host,
+        "Kafka guest changed during enrollment",
+    )?;
+    let slot = text(run(guest("kafka", "kafka-enroll").arg("next-github"), &[])?)?;
+    let user = slot.trim();
+    let old = match user {
+        "github-release-a" => "github-release-b",
+        "github-release-b" => "github-release-a",
+        _ => return Err("Unexpected GitHub publisher slot".into()),
+    };
+    let key = Zeroizing::new(run(&mut Command::new("age-keygen"), &[])?);
+    let recipient = text(run(Command::new("age-keygen").arg("-y"), &key)?)?;
+    let _quiet = Terminal::enter(false)?;
+    println!("BACKUP/1 github {user} {host}:9092 {}", recipient.trim());
+    io::stdout().flush()?;
+    let packet = reply()?;
+    if packet == "cancel" {
+        return Ok(());
+    }
+    let mut file = tempfile::NamedTempFile::new_in("/run")?;
+    file.write_all(&STANDARD.decode(packet)?)?;
+    let password = Zeroizing::new(text(run(
+        Command::new("age").args(["-d", "-i", "-"]).arg(file.path()),
+        &key,
+    )?)?);
+    hexid(&password, 64)?;
+    let call = |args: &[&str], input: &[u8]| run(guest("kafka", "kafka-enroll").args(args), input);
+    call(&["apply", user, host], password.as_bytes())?;
+    call(&["probe", user], password.as_bytes())?;
+    println!("BACKUP/1 verified {user}");
+    io::stdout().flush()?;
+    match reply()?.as_str() {
+        "installed" => call(&["revoke", old], &[])?,
+        "cancel" => call(&["revoke", user], &[])?,
+        _ => return Err("Unexpected credential acknowledgement".into()),
+    };
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

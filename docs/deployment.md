@@ -12,7 +12,7 @@ Agent credentials remain restricted to `test`; production is operator-only.
 Follow the [host install runbook](installation.md) for Tailscale and Incus
 management. Set up [Borg credentials](backup.md#credential-enrollment)
 before production rotation or removal. As `admin`, prepare the persistent
-checkout and enroll GitHub for repository contents, Actions and attestation reads.
+checkout and enroll GitHub for repository contents, Releases, Actions and attestation reads.
 
 ```sh
 git clone https://github.com/NicholasBehr/incus-lab.git /home/admin/incus-lab
@@ -47,7 +47,20 @@ VERSION file, rerun the check and explain the choices in the PR.
 On the first rollout, every new VERSION triggers a build.
 After the main CI checks pass, the release matrix builds bumped guests at the
 exact push revision. Each artifact is named like `immich-1.4.1-37ab912e-attested` and
-retained for 30 days. Retry failed releases from that CI run.
+retained in Actions for 30 days. CI also publishes the exact ZIP as 1 GiB
+parts on a GitHub Release tagged `guest-<service>-<version>`. The JSON
+release notes identify the successful run, artifact, full revision, byte
+count, ZIP digest and digest of the attested checksum manifest. Keep the
+original CI run, source commit, attestations and published assets available.
+The importer fails closed if it can no longer verify the run. GitHub Releases
+do not replace Borg recovery pairs.
+
+Retry failed jobs in the original CI run. An existing published version must
+match the commit, run and checksum manifest. Inspect any unpublished draft
+before removing that draft and retrying. Never replace a published tag or asset.
+Only versions built since mirroring began have persistent assets. Publish
+a new version if an older Actions artifact has expired and there is no retained
+image.
 The GitHub-hosted build attests `SHA256SUMS`, covering the root, metadata,
 release declaration, source revision and flake lock. The importer verifies
 the attestation against the configured repository, exact build workflow,
@@ -59,8 +72,11 @@ after successful publication. Protect Incus administrative access and
 review changes to the release workflows as deployment authorizations.
 
 The physical host enables `services.serviceDeployment.sync`. After enrollment,
-`guest-image-sync.timer` checks for missing successful main CI releases every
-five minutes. It uses the configured unprivileged GitHub account and checkout.
+`guest-image-sync.service` reconciles successful main CI releases. It
+uses the configured unprivileged GitHub account and checkout. The host
+records the upstream catalog in `/var/lib/incus-backup/releases.json` before
+import. A discovered version can still fail verification or publication.
+Only verified Incus images are eligible for deployment.
 The workshop VM keeps sync disabled. To inspect or trigger a sync on the host:
 
 ```sh
@@ -69,10 +85,10 @@ sudo deploy-guest sync prod
 ```
 
 For an explicit import, use the numeric Actions run ID after `/runs/`. Include
-the service when the run produced several releases. **Build guest** remains
-available on main for manual builds and test images. Manual dispatches require
-an explicit import. Rebuilding a service at a later commit changes the embedded
-revision, so use a new version to publish that commit.
+the service when the run produced several releases. Both sync and explicit
+imports require successful pushes to main through `ci.yml`. Build disposable
+test fixtures locally with Nix. Publishing a different commit requires a new
+guest version.
 
 ```sh
 sudo deploy-guest import prod RUN_ID immich

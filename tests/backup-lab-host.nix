@@ -19,6 +19,16 @@
   services.incusEvents = {
     enable = true;
     testCAFile = "/var/lib/kafka-test.pem";
+    releaseListener = true;
+  };
+
+  # Only count fixed local wake-ups. No real GitHub credentials or downloads.
+  systemd.services.guest-image-sync = {
+    serviceConfig.Type = "oneshot";
+    script = ''
+      echo sync >> /run/release-sync-count
+      test ! -e /run/release-sync-fail
+    '';
   };
 
   networking = {
@@ -84,7 +94,7 @@
       gcc
       git
       jq
-      python3
+      (python3.withPackages (ps: [ ps.confluent-kafka ]))
       rustc
       zfs
     ];

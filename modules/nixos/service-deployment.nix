@@ -51,7 +51,9 @@ in
       wantedBy = [ "timers.target" ];
       timerConfig = {
         OnBootSec = "5min";
-        OnUnitInactiveSec = "5min";
+        OnCalendar = "*-*-* 02:00:00";
+        RandomizedDelaySec = "5min";
+        Persistent = true;
       };
     };
     environment.etc."deploy-guest.json".text = builtins.toJSON (

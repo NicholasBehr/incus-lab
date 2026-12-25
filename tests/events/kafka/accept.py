@@ -54,7 +54,7 @@ all_acls = AclBindingFilter(
     AclPermissionType.ANY,
 )
 acls = admin.describe_acls(all_acls, request_timeout=10).result()
-assert len(acls) == 7 and {a.name for a in acls} == set(topics), acls
+assert len(acls) == 8 and {a.name for a in acls} == set(topics) | {"github.releases.v1"}, acls
 for acl in acls:
     assert (
         acl.restype == ResourceType.TOPIC
@@ -62,7 +62,7 @@ for acl in acls:
     ), acl
     assert acl.principal == "User:incus-lab-a" and acl.host == "*", acl
     assert (
-        acl.operation == AclOperation.WRITE
+        acl.operation == (AclOperation.READ if acl.name == "github.releases.v1" else AclOperation.WRITE)
         and acl.permission_type == AclPermissionType.ALLOW
     ), acl
 print("PASS retention, bounded segments and exact producer ACLs")

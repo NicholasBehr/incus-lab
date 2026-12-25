@@ -256,3 +256,26 @@ including fencing and old writer revocation. Stay connected for interactive
 operations. A failed locked operation blocks further changes. Follow the
 [reconciliation procedure](deployment.md#rotate-the-root) before resolving
 the exact operation ID.
+
+## Release visibility
+
+`deploy status` compares CURRENT (installed), AVAILABLE (verified and
+imported) and GITHUB (latest discovered version by kind). A higher GITHUB
+value can mean an import is pending or failed. Use `deploy status --details`
+to see the last published host manifest and guest source run, then `deploy sync` to reconcile. The local
+`/var/lib/incus-backup/releases.json` catalog is informational. A missing,
+future-dated or 25-hour-old observation suppresses the GitHub version.
+JSON includes `github`, `github_observed_at` (Unix seconds),
+`github_run_id` and `github_stale`.
+
+[Kafka release notifications](kafka.md#github-release-notifications) wake
+the same GitHub scanner as the safety timer. The host listens on partition
+zero and checkpoints locally after successful discovery and import. A burst
+causes a single reconciliation per batch. A failed scan retries after a minute.
+The timer runs at startup and daily around 02:00 host time, including
+missed calendar runs. After a scheduled capture with eligible guests, an
+older or missing catalog triggers a refresh before locked upgrade review.
+A failed refresh defers that review. Host upgrade selection still checks
+the exact main revision independently. A notification carries no version
+selection, installation command or URL. Normal backup, policy and offline
+health checks continue to apply.

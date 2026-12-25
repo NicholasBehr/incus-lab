@@ -1,7 +1,21 @@
 # Incus observation schemas
 
 Each file describes one Kafka topic's UTF-8 JSON value in JSON Schema
-Draft 2020-12. The key is the UTF-8 string `source/subject`. These are
+Draft 2020-12.
+
+## Release notifications
+
+`github.releases.v1` uses the repository name as key and a `ReleaseHint`
+value containing the repository, full revision and numeric run ID. Use
+`events schema releases` to inspect it. A valid notification may wake the
+catalog scanner. It does not select an image, URL, revision or operation.
+The scanner always rediscovers releases and verifies them independently.
+Replays are expected. A consumer can safely combine many hints into one
+reconciliation.
+
+## Incus observations
+
+For `incus.*.v1` the key is the UTF-8 string `source/subject`. These are
 current observations with expiry, so receiving a record alone never proves
 that the subject is still healthy. See [broker semantics](../../../docs/kafka.md)
 for retention, source naming and inventory reconciliation.
@@ -19,7 +33,8 @@ inventory even when a tombstone was missed.
    `observed_at_ms + valid_for_seconds * 1000`. Compare timestamps before
    replacing newer state. An unavailable or expired source means unknown.
    Backup payload fields such as `last_capture` and `next_dispatch` use Unix
-   seconds. Envelope and job timestamps ending in `_ms` use Unix milliseconds.
+   seconds. Deployment reports use Unix seconds for `github_observed_at` and
+   omit a usable upstream version when `github_stale` is true. Envelope and job timestamps ending in `_ms` use Unix milliseconds.
 
 Use `events schema health` to inspect a schema locally. Rust readers can use
 the [event-contract crate](../contract/src/lib.rs) with default features,

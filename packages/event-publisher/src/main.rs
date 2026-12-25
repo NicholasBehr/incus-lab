@@ -1,6 +1,7 @@
 //! Fresh host observations. Only the unprivileged pipe reader can send.
 mod delivery;
 mod keys;
+mod releases;
 mod scan;
 use event_contract::{valid, Observation, Topic, ALL};
 use operation_progress::now;
@@ -72,6 +73,7 @@ fn enrollment_supplies_one_magicdns_name_without_a_port() {
 const HELP: &str = "events  •  Incus state observations
   status [--json]     Timer, outcome and age per topic
   schema TOPIC        Export the JSON Schema for a topic
+  release-publish REPOSITORY FULL_SHA RUN_ID    Signal successful main CI from GitHub
   sample TOPIC        Inspect fresh observations locally
   doctor              Check TLS, SCRAM and Kafka topic metadata
   publish             Collect and publish all topics now
@@ -187,6 +189,19 @@ fn run() -> Result<()> {
         println!("{HELP}");
         return Ok(());
     }
+    if let ["release-publish", repo, sha, id] = args.as_slice() {
+        return releases::publish(repo, sha, id.parse()?);
+    }
+    if matches!(
+        args.as_slice(),
+        ["schema", "releases" | "github.releases.v1"]
+    ) {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&event_contract::release::ReleaseHint::schema())?
+        );
+        return Ok(());
+    }
     if let ["schema", topic] = args.as_slice() {
         println!(
             "{}",
@@ -239,6 +254,11 @@ fn run() -> Result<()> {
             Ok(())
         }
         ["_send", topic] => delivery::send(Topic::parse(topic)?, host, &endpoint(&cfg)?, ca),
+        ["_release-wait"] => releases::wait(
+            &endpoint(&cfg)?,
+            ca,
+            cfg["repository"].as_str().ok_or("missing repository")?,
+        ),
         ["_doctor"] => delivery::doctor(&endpoint(&cfg)?, ca),
         ["doctor" | "publish"] => {
             if awaiting_setup() {

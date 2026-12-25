@@ -42,7 +42,7 @@ fn get<T: Send>(
             .args([
                 "--foreground",
                 "--kill-after=5s",
-                if endpoint.ends_with("/zip") {
+                if endpoint.ends_with("/zip") || endpoint.starts_with("releases/assets/") {
                     "1h"
                 } else {
                     "90s"
@@ -51,8 +51,13 @@ fn get<T: Send>(
                 "api",
                 "--hostname",
                 "github.com",
-                &format!("repos/{}/{endpoint}", config.repository),
             ])
+            .args(if endpoint.starts_with("releases/assets/") {
+                &["-H", "Accept: application/octet-stream"][..]
+            } else {
+                &[]
+            })
+            .arg(format!("repos/{}/{endpoint}", config.repository))
             .process_group(0)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -122,7 +127,13 @@ pub(super) fn metadata(config: &Config, endpoint: &str) -> Result<Value> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-fn stream(mut body: ChildStdout, file: &mut File, row: &sync::Row, limit: u64) -> Result<u64> {
+fn stream(
+    mut body: ChildStdout,
+    file: &mut File,
+    row: &sync::Row,
+    limit: u64,
+    offset: u64,
+) -> Result<u64> {
     let interval = Duration::from_secs(if row.terminal { 1 } else { 30 });
     let start = Instant::now();
     let mut last = start;
@@ -144,7 +155,7 @@ fn stream(mut body: ChildStdout, file: &mut File, row: &sync::Row, limit: u64) -
                 (previous, last.elapsed())
             };
             let rate = (bytes - from) as f64 / elapsed.as_secs_f64().max(0.001) / 1e6;
-            row.transfer(bytes, rate);
+            row.transfer(offset + bytes, rate);
             last = Instant::now();
             previous = bytes;
         }
@@ -288,16 +299,29 @@ pub(super) fn artifact(
         .mode(0o600)
         .create_new(true)
         .open(&zip)?;
-    let length = get(
-        config,
-        &format!("actions/artifacts/{}/zip", release.id),
-        |body| {
-            use std::io::Seek;
-            file.set_len(0)?;
-            file.rewind()?;
-            stream(body, &mut file, row, limit)
-        },
-    )?;
+    let mut length = 0;
+    let mut append = |endpoint: String, size: u64| -> Result<()> {
+        require(size <= limit - length, "asset exceeds release size")?;
+        let n = get(config, &endpoint, |body| {
+            use std::io::{Seek, SeekFrom};
+            file.set_len(length)?;
+            file.seek(SeekFrom::Start(length))?;
+            stream(body, &mut file, row, size, length)
+        })?;
+        require(
+            release.size.is_none() || n == size,
+            "incomplete release part",
+        )?;
+        length += n;
+        Ok(())
+    };
+    if release.assets.is_empty() {
+        append(format!("actions/artifacts/{}/zip", release.id), limit)?;
+    } else {
+        for (id, size) in &release.assets {
+            append(format!("releases/assets/{id}"), *size)?;
+        }
+    }
     require(
         release.size.is_none_or(|s| s == length),
         "incomplete artifact download",
