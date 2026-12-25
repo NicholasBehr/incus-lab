@@ -75,6 +75,7 @@ def setup():
     guest("guest-state prepare --initialize")
     incus("restart", name, "--timeout", "120")
     wait("systemctl is-active --quiet t3code")
+    wait("ip -4 -o addr show dev eth0 | grep -q inet")
     guest(
         """
         cp -L /etc/hosts /etc/hosts.fixture

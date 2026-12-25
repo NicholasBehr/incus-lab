@@ -54,6 +54,8 @@ in
     Type = lib.mkForce "simple";
     ExecStart = lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
   };
+  # The synthetic CLI reads a state file instead of talking to tailscaled.
+  systemd.services.kafka-readers.serviceConfig.InaccessiblePaths = lib.mkForce [ ];
   systemd.services.kafka-readers.environment.READER_INTERFACE = lib.mkForce "eth0";
   networking.firewall.interfaces.eth0.allowedTCPPorts = [
     9092

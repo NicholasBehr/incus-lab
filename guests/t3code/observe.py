@@ -412,7 +412,7 @@ def main():
                 "data": json.loads(data),
             }
             for i, t, s, stamp, data in source.execute(
-                """SELECT * FROM records WHERE stamp>=? AND instr(subject,?)=1 AND (? IS NULL OR subject=? OR subject=?)
+                """SELECT id,topic,subject,stamp,data FROM records WHERE stamp>=? AND instr(subject,?)=1 AND (? IS NULL OR subject=? OR subject=?)
                                ORDER BY id DESC LIMIT ?""",
                 (
                     since,

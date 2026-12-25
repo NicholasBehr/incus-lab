@@ -1,6 +1,8 @@
 """Exercise the shipped observer projection, matcher and dispatch without live credentials."""
 
 import importlib.util
+import io
+import json
 import sqlite3
 import subprocess
 import sys
@@ -56,6 +58,13 @@ with tempfile.TemporaryDirectory() as tmp:
         source="lab-b",
     )
     assert len(snapshot(start)) == 2
+    with (
+        patch.object(sys, "argv", ["observe", "history", "app", "--json"]),
+        patch.object(sys, "stdout", io.StringIO()) as output,
+    ):
+        o.main()
+        history = json.loads(output.getvalue())["records"]
+        assert [r["data"]["instance_id"] for r in history] == ["old"]
     assert (
         next(r for r in snapshot(start) if r["topic"] == "health")["data"]["status"]
         == "healthy"
