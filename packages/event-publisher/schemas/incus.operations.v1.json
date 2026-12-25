@@ -1,0 +1,425 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "properties": {
+        "data": {
+          "properties": {
+            "backup": {
+              "anyOf": [
+                {
+                  "properties": {
+                    "active": {
+                      "items": {
+                        "properties": {
+                          "finished_ms": {
+                            "format": "uint64",
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "operation": {
+                            "type": "string"
+                          },
+                          "services": {
+                            "additionalProperties": {
+                              "properties": {
+                                "downloaded": {
+                                  "format": "uint64",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "phase": {
+                                  "type": "string"
+                                },
+                                "processed": {
+                                  "format": "uint64",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "remote_read": {
+                                  "format": "uint64",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "remote_reused": {
+                                  "format": "uint64",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "uploaded": {
+                                  "format": "uint64",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "phase",
+                                "uploaded",
+                                "downloaded",
+                                "processed",
+                                "remote_read",
+                                "remote_reused"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "object"
+                          },
+                          "started_ms": {
+                            "format": "uint64",
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "state": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "operation",
+                          "started_ms",
+                          "finished_ms",
+                          "state",
+                          "services"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "latest": {
+                      "properties": {
+                        "finished_ms": {
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "operation": {
+                          "type": "string"
+                        },
+                        "services": {
+                          "additionalProperties": {
+                            "properties": {
+                              "downloaded": {
+                                "format": "uint64",
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "phase": {
+                                "type": "string"
+                              },
+                              "processed": {
+                                "format": "uint64",
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "remote_read": {
+                                "format": "uint64",
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "remote_reused": {
+                                "format": "uint64",
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "uploaded": {
+                                "format": "uint64",
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "phase",
+                              "uploaded",
+                              "downloaded",
+                              "processed",
+                              "remote_read",
+                              "remote_reused"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "object"
+                        },
+                        "started_ms": {
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "state": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "operation",
+                        "started_ms",
+                        "finished_ms",
+                        "state",
+                        "services"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "active"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "status": {
+                      "enum": [
+                        "unknown"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "deploy": {
+              "anyOf": [
+                {
+                  "properties": {
+                    "active": {
+                      "items": {
+                        "properties": {
+                          "finished_ms": {
+                            "format": "uint64",
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "operation": {
+                            "type": "string"
+                          },
+                          "services": {
+                            "additionalProperties": {
+                              "properties": {
+                                "downloaded": {
+                                  "format": "uint64",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "phase": {
+                                  "type": "string"
+                                },
+                                "processed": {
+                                  "format": "uint64",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "remote_read": {
+                                  "format": "uint64",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "remote_reused": {
+                                  "format": "uint64",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "uploaded": {
+                                  "format": "uint64",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "phase",
+                                "uploaded",
+                                "downloaded",
+                                "processed",
+                                "remote_read",
+                                "remote_reused"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "object"
+                          },
+                          "started_ms": {
+                            "format": "uint64",
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "state": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "operation",
+                          "started_ms",
+                          "finished_ms",
+                          "state",
+                          "services"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "latest": {
+                      "properties": {
+                        "finished_ms": {
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "operation": {
+                          "type": "string"
+                        },
+                        "services": {
+                          "additionalProperties": {
+                            "properties": {
+                              "downloaded": {
+                                "format": "uint64",
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "phase": {
+                                "type": "string"
+                              },
+                              "processed": {
+                                "format": "uint64",
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "remote_read": {
+                                "format": "uint64",
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "remote_reused": {
+                                "format": "uint64",
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "uploaded": {
+                                "format": "uint64",
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "phase",
+                              "uploaded",
+                              "downloaded",
+                              "processed",
+                              "remote_read",
+                              "remote_reused"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "object"
+                        },
+                        "started_ms": {
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "state": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "operation",
+                        "started_ms",
+                        "finished_ms",
+                        "state",
+                        "services"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "active"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "status": {
+                      "enum": [
+                        "unknown"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "lifecycle_marker": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "backup",
+            "deploy",
+            "lifecycle_marker"
+          ],
+          "title": "Operations",
+          "type": "object"
+        },
+        "subject": {
+          "const": "host"
+        }
+      }
+    }
+  ],
+  "properties": {
+    "data": true,
+    "observed_at_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "schema": {
+      "const": 1
+    },
+    "source": {
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "valid_for_seconds": {
+      "const": 40
+    }
+  },
+  "required": [
+    "schema",
+    "source",
+    "subject",
+    "observed_at_ms",
+    "valid_for_seconds",
+    "data"
+  ],
+  "title": "incus.operations.v1",
+  "type": "object"
+}

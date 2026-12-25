@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "properties": {
+        "data": {
+          "properties": {
+            "available": {
+              "type": "boolean"
+            },
+            "instances": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "available",
+            "instances"
+          ],
+          "title": "HostDeployment",
+          "type": "object"
+        },
+        "subject": {
+          "const": "host"
+        }
+      }
+    },
+    {
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "properties": {
+                "action": {
+                  "type": "string"
+                },
+                "automatic": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "available": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "current": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "image": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "image_sync": {
+                  "type": "string"
+                },
+                "instance": {
+                  "type": "string"
+                },
+                "instance_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "upgrade_policy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "instance_id",
+                "instance",
+                "image_sync",
+                "action"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "image": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "instance": {
+                  "type": "string"
+                },
+                "instance_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "enum": [
+                    "unknown"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "instance_id",
+                "instance",
+                "status"
+              ],
+              "type": "object"
+            }
+          ],
+          "title": "GuestDeployment"
+        },
+        "subject": {
+          "pattern": "^guest/[A-Za-z0-9_-]{1,128}$"
+        }
+      }
+    }
+  ],
+  "properties": {
+    "data": true,
+    "observed_at_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "schema": {
+      "const": 1
+    },
+    "source": {
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "valid_for_seconds": {
+      "const": 180
+    }
+  },
+  "required": [
+    "schema",
+    "source",
+    "subject",
+    "observed_at_ms",
+    "valid_for_seconds",
+    "data"
+  ],
+  "title": "incus.deployment.v1",
+  "type": "object"
+}

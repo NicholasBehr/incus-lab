@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "properties": {
+        "data": {
+          "properties": {
+            "available_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "cpu_ticks": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "idle_ticks": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "memory_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "rx_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tx_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "cpu_ticks",
+            "rx_bytes",
+            "tx_bytes"
+          ],
+          "title": "HostResources",
+          "type": "object"
+        },
+        "subject": {
+          "const": "host"
+        }
+      }
+    },
+    {
+      "properties": {
+        "data": {
+          "properties": {
+            "cpu_ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "disks": {
+              "additionalProperties": {
+                "properties": {
+                  "total": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "usage": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "type": "object"
+            },
+            "instance": {
+              "type": "string"
+            },
+            "instance_id": {
+              "type": "string"
+            },
+            "memory_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "memory_limit_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "network": {
+              "properties": {
+                "rx_bytes": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "tx_bytes": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "rx_bytes",
+                "tx_bytes"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "name",
+            "instance_id",
+            "instance",
+            "network",
+            "disks"
+          ],
+          "title": "GuestResources",
+          "type": "object"
+        },
+        "subject": {
+          "pattern": "^guest/[A-Za-z0-9_-]{1,128}$"
+        }
+      }
+    }
+  ],
+  "properties": {
+    "data": true,
+    "observed_at_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "schema": {
+      "const": 1
+    },
+    "source": {
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "valid_for_seconds": {
+      "const": 180
+    }
+  },
+  "required": [
+    "schema",
+    "source",
+    "subject",
+    "observed_at_ms",
+    "valid_for_seconds",
+    "data"
+  ],
+  "title": "incus.resources.v1",
+  "type": "object"
+}

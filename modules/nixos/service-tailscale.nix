@@ -8,6 +8,7 @@
 let
   cfg = config.services.serviceTailscale;
   guest = config.services.incusGuestPersistence.enable or false;
+  servePort = if cfg.tlsTerminatedUpstream != null then cfg.tlsTerminatedPort else 443;
   httpsListener = cfg.serve != { } || cfg.tlsTerminatedUpstream != null;
   hasServe = httpsListener || cfg.tcpForwards != { };
   enrollment = pkgs.callPackage ../../packages/enroll-service/package.nix { };
@@ -86,7 +87,12 @@ in
     tlsTerminatedUpstream = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "Local TCP upstream for TLS-terminated forwarding on tailnet port 443.";
+      description = "Local TCP upstream for TLS-terminated forwarding on the selected tailnet port.";
+    };
+    tlsTerminatedPort = lib.mkOption {
+      type = lib.types.port;
+      default = 443;
+      description = "Tailnet TCP port for the TLS-terminated upstream.";
     };
     upstreamServices = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -109,9 +115,9 @@ in
           builtins.all (port: builtins.match "[1-9][0-9]{0,4}" port != null && lib.toInt port <= 65535) (
             builtins.attrNames cfg.tcpForwards
           )
-          && !(httpsListener && cfg.tcpForwards ? "443")
+          && !(httpsListener && builtins.hasAttr (toString servePort) cfg.tcpForwards)
           && !(cfg.serve != { } && cfg.tlsTerminatedUpstream != null);
-        message = "serviceTailscale requires valid TCP ports without an HTTPS 443 conflict";
+        message = "serviceTailscale requires valid TCP ports without a Serve port conflict";
       }
     ];
     services.serviceEnrollment = {
@@ -139,7 +145,7 @@ in
       extraSetFlags = [ ];
     };
     networking.firewall.interfaces.tailscale0.allowedTCPPorts =
-      lib.optional httpsListener 443 ++ map lib.toInt (builtins.attrNames cfg.tcpForwards);
+      lib.optional httpsListener servePort ++ map lib.toInt (builtins.attrNames cfg.tcpForwards);
     systemd.services.tailscaled = {
       unitConfig.ConditionPathExistsGlob = guestNetwork;
       requires = runtimeRequires;
@@ -184,7 +190,7 @@ in
       script = ''
         ${tailscale} serve reset
         ${lib.optionalString (cfg.tlsTerminatedUpstream != null)
-          "${tailscale} serve --bg --tls-terminated-tcp=443 ${lib.escapeShellArg cfg.tlsTerminatedUpstream}"
+          "${tailscale} serve --bg --tls-terminated-tcp=${toString servePort} ${lib.escapeShellArg cfg.tlsTerminatedUpstream}"
         }
         ${lib.concatStringsSep "\n" (
           lib.mapAttrsToList (

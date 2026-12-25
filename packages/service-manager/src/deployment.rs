@@ -591,6 +591,34 @@ fn yes(question: &str) -> Result<bool> {
         "y" | "yes"
     ))
 }
+pub(crate) mod kafka;
+
+fn enroll_kafka() -> Result<()> {
+    kafka::rotate(false)?;
+    require(
+        Command::new(DEPLOY_BIN)
+            .args(["resume", "prod", "kafka"])
+            .status()?
+            .success(),
+        "Verify Kafka health and run deploy resume kafka before starting the publisher",
+    )?;
+    for action in ["doctor", "publish"] {
+        require(
+            Command::new("events").arg(action).status()?.success(),
+            "Check the Kafka Tailscale grant and run events doctor and events publish on the host",
+        )?;
+    }
+    require(
+        Command::new("systemctl")
+            .args(["start", "incus-events.target"])
+            .status()?
+            .success(),
+        "Could not start host publisher",
+    )?;
+    println!("Kafka enrolled, recovery point verified and host publishing enabled.");
+    Ok(())
+}
+
 fn setup(n: &str, key: Option<&str>) -> Result<()> {
     let (kind, uid, fp) = destination(n)?;
     println!("Setup   {n}   {kind}   {fp}");
@@ -598,6 +626,9 @@ fn setup(n: &str, key: Option<&str>) -> Result<()> {
         io::stdin().is_terminal(),
         "Setup requires an interactive terminal",
     )?;
+    let broker = n == "kafka" && kind == "kafka";
+    let scram = broker && key == Some("scram");
+    let key = if scram { Some("tailscale") } else { key };
     health(n)?;
     if key.is_some() {
         keys(n, key)?;
@@ -612,6 +643,15 @@ fn setup(n: &str, key: Option<&str>) -> Result<()> {
     )?;
     if !guest(n, "enroll-service").arg("status").status()?.success() {
         std::process::exit(3)
+    }
+    if scram {
+        return enroll_kafka();
+    }
+    if broker {
+        return Err(
+            "Finish publisher enrollment with deploy setup kafka on your updated workstation."
+                .into(),
+        );
     }
     if yes("Check health and capture enrolled state now? Running guests briefly stop.")? {
         return Err(Command::new(DEPLOY_BIN)

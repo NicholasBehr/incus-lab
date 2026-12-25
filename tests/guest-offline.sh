@@ -67,21 +67,6 @@ for _ in {1..60}; do
   sleep 2
 done
 guest guest-state prepare --initialize
-if [[ $kind == kafka ]]; then
-  # Use the normal production TLS checks and topic reconciler. Never accept
-  # the initial setup exemption in kafka-deployment-health.
-  cd "$work"
-  echo kafka.invalid >hostname
-  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=fixture-ca \
-    -keyout ca.key -out ca.pem 2>/dev/null
-  openssl req -new -newkey rsa:2048 -nodes -subj /CN=kafka.invalid \
-    -keyout server.key -out server.csr 2>/dev/null
-  echo subjectAltName=DNS:kafka.invalid >extensions
-  openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
-    -days 1 -extfile extensions -out server.pem
-  guest install -d -m0700 /persist/kafka/tls
-  localTest file push ca.pem server.pem server.key hostname "$name/persist/kafka/tls/"
-fi
 localTest restart "$name" --timeout 120
 deadline=$((SECONDS + 300))
 while (( SECONDS < deadline )); do
@@ -95,6 +80,23 @@ while (( SECONDS < deadline )); do
         test "$(/run/current-system/sw/bin/systemctl show "$unit.service" -p ActiveState --value)" = inactive
       done
     '
+    if [[ $kind == kafka ]]; then
+      # The offline release must start a real broker and authenticate a
+      # fresh, synthetic SCRAM credential without a tailnet or TLS secrets.
+      secret=$(openssl rand -hex 32)
+      printf '%s' "$secret" | guest kafka-enroll apply incus-lab-a --loopback
+      printf '%s' "$secret" | guest kafka-enroll probe incus-lab-a
+      replacement=$(openssl rand -hex 32)
+      printf '%s' "$replacement" | guest kafka-enroll apply incus-lab-b --loopback
+      guest kafka-enroll revoke incus-lab-a
+      guest systemctl restart kafka kafka-topics
+      printf '%s' "$replacement" | guest kafka-enroll probe incus-lab-b
+      if printf '%s' "$secret" | guest kafka-enroll probe incus-lab-a; then
+        echo "Revoked publisher still has access" >&2
+        exit 1
+      fi
+      guest kafka-enroll revoke incus-lab-b
+    fi
     guest guest-health --json
     localTest stop "$name" --timeout 120
     echo "Verified $kind $fingerprint offline"

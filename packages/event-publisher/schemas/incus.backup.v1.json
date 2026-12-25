@@ -1,0 +1,224 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "properties": {
+        "data": {
+          "properties": {
+            "available": {
+              "type": "boolean"
+            },
+            "healthy": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "orphaned_captures": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "scheduling": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "available"
+          ],
+          "title": "HostBackup",
+          "type": "object"
+        },
+        "subject": {
+          "const": "host"
+        }
+      }
+    },
+    {
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "properties": {
+                "capacity": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "healthy": {
+                  "type": "boolean"
+                },
+                "instance": {
+                  "type": "string"
+                },
+                "instance_id": {
+                  "type": "string"
+                },
+                "last_capture": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "local_exclusive_bytes": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "next_dispatch": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "next_window": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "pending_phase": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "pending_since": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "phase": {
+                  "type": "string"
+                },
+                "protection": {
+                  "type": "string"
+                },
+                "reason_code": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "repository_check": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "service_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "signed": {
+                  "type": "boolean"
+                },
+                "verification": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "instance_id",
+                "instance",
+                "healthy",
+                "phase",
+                "protection",
+                "signed",
+                "verification"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "instance": {
+                  "type": "string"
+                },
+                "instance_id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "unknown"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "instance_id",
+                "instance",
+                "status"
+              ],
+              "type": "object"
+            }
+          ],
+          "title": "GuestBackup"
+        },
+        "subject": {
+          "pattern": "^guest/[A-Za-z0-9_-]{1,128}$"
+        }
+      }
+    }
+  ],
+  "properties": {
+    "data": true,
+    "observed_at_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "schema": {
+      "const": 1
+    },
+    "source": {
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "valid_for_seconds": {
+      "const": 180
+    }
+  },
+  "required": [
+    "schema",
+    "source",
+    "subject",
+    "observed_at_ms",
+    "valid_for_seconds",
+    "data"
+  ],
+  "title": "incus.backup.v1",
+  "type": "object"
+}

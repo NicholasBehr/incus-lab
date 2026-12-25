@@ -1,24 +1,10 @@
 #!/usr/bin/env bash
-# Disposable acceptance test only. Never transfer the signing key to the broker.
+# Synthetic TLS endpoint in the disposable nested host.
 set -euo pipefail
 umask 077
-[[ $# == 1 ]]
-if [[ $1 == localhost ]]; then
-  san=DNS:localhost
-elif [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  san=IP:$1
-else
-  exit 1
-fi
-[[ -z $(ls -A) ]]
+[[ $# == 1 && $1 =~ ^10\.78\.0\.[0-9]+$ && -z $(ls -A) ]]
 echo "$1" >hostname
-openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -x509 -days 2 -addext "keyUsage=critical,keyCertSign,cRLSign" -subj /CN=synthetic-root -keyout ca.key -out ca.pem
-for name in server client denied; do
-  case $name in
-    server) cn=kafka-test; printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' "$san" >usage ;;
-    client) cn=incus-publisher; echo extendedKeyUsage=clientAuth >usage ;;
-    denied) cn=unknown; echo extendedKeyUsage=clientAuth >usage ;;
-  esac
-  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$cn" -keyout "$name.key" -out "$name.csr"
-  openssl x509 -req -in "$name.csr" -days 2 -CA ca.pem -CAkey ca.key -CAcreateserial -extfile usage -out "$name.pem"
-done
+echo incus-lab-a >username
+openssl rand -hex 32 >password
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=synthetic \
+  -addext "subjectAltName=IP:$1" -keyout server.key -out ca.pem

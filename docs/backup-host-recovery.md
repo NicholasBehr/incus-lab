@@ -40,8 +40,9 @@ old writer key, journal, machine ID or Borg cache from an untrusted host.
    your independent service inventory. A service with no escrow may be
    absent from this report.
 2. Fence the previous machine. Revoke obsolete Tailscale devices, GitHub
-   tokens, publisher certificates and repository writers. Confirm denial.
-   Keep the offline CA and Storage Box administrator key off the host.
+   tokens and repository writers. Confirm denial. Keep the Storage Box
+   administrator key off the host. Keep the old host fenced even after
+   restoring Kafka, since the restored broker can trust an older SCRAM verifier.
 3. Follow the [installation guide](installation.md) to rebuild `incus-lab`.
    Verify the new machine ID at the console and check the Tailscale
    destination before authorizing any remote action. Retain the original
@@ -51,11 +52,15 @@ old writer key, journal, machine ID or Borg cache from an untrusted host.
    `backup evidence import SERVICE_ID --vault` using the independently
    preserved audit digests. Confirm external mounts and application
    dependencies. Keep Kafka clients disabled until the broker identity,
-   DNS and trust roots are ready.
+   DNS and Tailscale Serve are ready.
 5. Run `backup recover-host` on the workstation. Select one paired recovery
    point per service. Review the credential imports, new restricted writers
    and each restore plan separately. Recover dependencies first. Verify
    guest identity, volume mounts and application health after each restore.
+   After restoring [Kafka](kafka.md), run `deploy setup kafka` on the
+   workstation to issue a fresh publisher password and retire the other
+   credential. The old host's password is outside guest backups. Check
+   `sudo events doctor` and `sudo events status` on the replacement host.
 6. Run a fresh verified backup, renew each signed inventory with
    `backup audit NAME` and preserve the new independent digest. Inspect the
    next scheduled point before resuming maintenance. Record any lost writes

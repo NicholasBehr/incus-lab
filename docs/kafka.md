@@ -12,84 +12,81 @@ the event stream.
 
 ## Access and trust
 
-Allow the infrastructure administrators to assign `tag:kafka`. Grant only
-`tag:incus-host` access to `tag:kafka` on TCP 9092. Tailscale Serve forwards raw
-TCP to the loopback listener. Kafka terminates TLS, requires a client certificate
-and advertises the same tailnet DNS name as the bootstrap endpoint. Keep
-MagicDNS available to publishers. No LAN access or public ingress is needed.
+Allow administrators to assign `tag:kafka`. Enable MagicDNS and HTTPS
+certificates for the tailnet. Certificate names appear in public certificate
+transparency logs. Grant only `tag:incus-host` access to `tag:kafka` on
+TCP 9092. Keep LAN access and Funnel disabled.
 
-The loopback admin and controller sockets (19092 and 9093) trust local callers
-as Kafka administrators. Treat all code in this dedicated guest as privileged.
-Keep other applications and interactive users out of the container. Use a
-dedicated private CA and keep its signing key offline. Issue separate private
-keys per machine. All authorized producer certificates currently share the
-same Kafka role. A compromised publisher could impersonate another publisher
-in event contents. Do not use an event alone to authorize actions.
+Clients bootstrap with the broker's full MagicDNS name on 9092, using
+`SASL_SSL`, SCRAM-SHA-512, the public CA bundle and hostname verification.
+[Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
+terminates TLS and manages its renewal. Kafka receives SASL traffic on
+127.0.0.1:19093. Internal administration and KRaft on 127.0.0.1 ports
+19092 and 9093 trust local callers as administrators. Restrict this guest
+to broker code. Never forward the internal listeners or expose them on a
+bridge. The host verifies topic leaders over the client route before
+activating credentials. Offline checks use the local admin connection.
 
 ## Provision the broker
 
-1. Apply the lab configuration first. On the host, check
-   `sudo incus project get prod limits.memory` for `22GiB` and inspect
-   `sudo incus project info prod` for 2 GiB of available memory quota and
-   at least 40 GiB on `fast` plus room for the image. Check physical
-   headroom too. From the workstation run `deploy sync` and
-   `deploy images kafka`. Follow [the deploy guide](deploy-console.md).
-   Review `deploy create kafka kafka-latest --plan`, then run
-   `deploy create kafka kafka-latest`. Complete Tailscale enrollment during setup
-   or with `deploy setup kafka tailscale`. Defer the post-enrollment capture
-   until TLS is installed. While both Tailscale enrollment and the Kafka state
-   directory are absent, the deployment check only requires valid guest state.
-   The independent `guest-health` probe reports the unavailable broker. Once
-   either exists, deployment checks require a working broker as well.
-   Confirm the assigned tailnet FQDN before issuing the certificate.
-2. Issue the server certificate with that DNS SAN and the serverAuth extended
-   key usage. Use an unencrypted PKCS#8 PEM key. Issue a clientAuth certificate
-   for the publisher with the **exact** subject `CN=incus-publisher`, without
-   additional DN fields. Use a direct issuing CA for both certificates. Keep
-   all key material out of Git, command arguments and the Nix store.
-3. Stage just four files on the host in a private, root-only temporary
-   directory. Set `hostname` to the FQDN alone, without a port or trailing dot.
-   The remaining files are `ca.pem`, `server.pem` and `server.key`. Run the
-   following on the host from that directory under the normal lifecycle lock.
+Use the updated host and workstation together. Check the machine pin with
+`deploy host doctor`. Use `deploy host setup REV` for initial pinning after
+comparing the independent console machine ID.
 
-   ```sh
-   sudo backup-guests with-lock -- bash -eu -c '
-     bin=/run/current-system/sw/bin
-     incus exec kafka --project prod -- "$bin/guest-state" status
-     incus exec kafka --project prod -- "$bin/install" -d -m 0755 /persist/kafka
-     incus exec kafka --project prod -- "$bin/install" -d -m 0700 /persist/kafka/tls
-     for file in ca.pem server.pem server.key hostname; do
-       incus file push --project prod --mode=0600 "$file" "kafka/persist/kafka/tls/$file"
-     done
-     incus exec kafka --project prod -- "$bin/systemctl" restart kafka kafka-topics service-tailscale-serve
-     incus exec kafka --project prod -- "$bin/guest-health" --json
-   '
-   ```
+* **Existing Tailscale-only 1.1.0 guest** – use `deploy sync`, then review
+  `deploy upgrade kafka 2.0.0 --plan`. The new authentication protocol
+  requires an explicit major upgrade. Run `deploy upgrade kafka 2.0.0`
+  and check `deploy health kafka` before `deploy setup kafka`. Keep the
+  original guest, persistence, Tailscale identity and backup enrollment.
+  The new guest initializes KRaft only on first startup with no Kafka
+  directory or initialization marker. An incomplete existing installation
+  requires inspection. If both the candidate and original fail health,
+  follow lifecycle reconciliation before clearing any marker.
+* **Existing mTLS clients** – coordinate downtime and migrate clients.
+  The new guest retains populated KRaft data and retires the old managed
+  producer grants. It cannot serve old client certificates. Inspect any
+  unexpected ACLs or host credential files separately. Preserve the old
+  root and paired data for recovery.
+* **New installation** – allow 2 GiB RAM and 40 GiB on fast plus image and
+  backup headroom. Review `deploy create kafka kafka-latest --plan`, create
+  using the reviewed fingerprint and accept setup. Complete Tailscale
+  approval when prompted. If interrupted, run `deploy setup kafka`.
 
-4. Remove the temporary copies after checking the result. Use `deploy resume kafka`
-   to capture the configured state. Check `deploy health kafka` and
-   `backup doctor kafka`. Configure the host publisher with the same endpoint
-   on port 9092 and only its `ca.pem`, `client.pem` and `client.key`. Check
-   `sudo events doctor`, `sudo events publish` and `sudo events status`. A successful
-   metadata probe alone does not demonstrate write permission.
+The pinned workstation initiates enrollment. Check the displayed broker
+name and approve the brief backup interruption. The host checks the guest
+UUID, image and online tagged identity under the lifecycle lock. It generates
+a random 256-bit password and sends it to the guest on stdin. Kafka stores
+the SCRAM verifier in KRaft. Only the host retains the password in the
+root-only directory `/persist/etc/incus-events`. The normal backup escrow
+protects Kafka persistence. The publisher password can be replaced without
+the workstation storing a copy.
 
-Repeat certificate provisioning before expiry. A compromised issuer or client
-requires a new trust chain and reissued credentials. Fence the old publisher in
-the tailnet while rotating trust. No automated revocation list is configured.
+The host alternates between `incus-lab-a` and `incus-lab-b` with literal
+WRITE permissions on the seven observation topics. After a successful
+staged connection it switches the credential directory atomically and
+removes prior grants and overwrites the retired password with a discarded random value. A failed connection leaves the
+previous host credential installed and removes the candidate. Inspect
+interrupted changes and the lifecycle marker before retrying. A daily timer
+rotates passwords at 90 days. Use `deploy setup kafka` to force rotation,
+including after restoring an older broker or replacing the host. Rotation
+does not require a new TLS certificate. Previously authenticated sessions
+may persist until disconnected. Removal of the old ACL cuts off writes.
+
+Check `deploy health kafka`, `backup doctor kafka` and on the host
+`sudo events doctor`, `sudo events publish`, `sudo events status` and
+`systemctl list-timers 'incus-events*'`. Doctor checks metadata. Publishing
+checks actual write acknowledgements. During recovery verify the expected
+tailnet name and new credentials before trusting fresh observations.
 
 ## Publishing state
 
-The Rust `events` tool runs on `incus-lab`. Enable the module only
-after provisioning the broker and the root-owned TLS files under
-`/persist/etc/incus-events`. A different directory can be selected with
-`credentialDirectory`. Keep private keys outside the Nix store.
-
-```nix
-services.incusEvents = {
-  enable = true;
-  broker = "kafka.example.ts.net:9092";
-};
-```
+The host enables managed publication after setup. For a separately managed
+endpoint configure `services.incusEvents.broker` and provide root-only
+`username` and `password` files. For message shapes see the
+[versioned JSON schemas](../packages/event-publisher/schemas/README.md)
+and `events schema health`. Collectors and senders validate the contract.
+Consumers must also validate Kafka values. The broker enforces permissions
+and does not parse the payload.
 
 Use `sudo events sample health` for a local JSON-lines preview and
 `sudo events status --json` for systemd outcomes. The table includes the timer state, last finish in host time and age.
@@ -152,8 +149,10 @@ as authorization.
 
 Consumers must treat expired observations as unknown, including the inventory
 itself. Use the latest fresh inventory to exclude removed guests. Ignore
-records whose instance ID differs from that inventory. Old keys can remain
-in compacted topics because stateless publishers emit no tombstones. Missing
+records whose instance ID differs from that inventory. On health, backup and deployment topics a Kafka null value
+is a removal tombstone. Handle it before JSON decoding. The publisher
+tracks acknowledged guest keys locally. Losing that cache can leave older
+keys, so always reconcile with fresh inventory. Missing
 reports never imply a successful backup. Short operations and intermediate
 failures can be missed, including during Kafka downtime. Keep the original
 backup journals and signed recovery evidence as the authority.
@@ -165,8 +164,8 @@ maximum compaction lag setting of one day. Resources use delete retention
 of seven days or 2 GiB, whichever limit is reached first. Segments roll at
 16 MiB or one hour. Compaction is asynchronous and does not bound the number
 of distinct keys. Monitor disk use. The startup task reconciles settings and
-adds literal WRITE ACLs for the publisher. It leaves unrelated topics and ACLs
-untouched. Auto-creation is disabled. Consumers need independent permissions.
+checks literal WRITE ACLs for the publisher. Unexpected ACLs or SCRAM
+users require inspection. Auto-creation is disabled. Consumers need independent permissions.
 
 A single broker can lose acknowledged records if its disk is lost. A restore
 may rewind offsets. Recover the exact root and volume together, fence the
@@ -179,18 +178,17 @@ lost. Never initialize a blank replacement as a recovery step.
 For a release image smoke test in a disposable backup-lab VM, copy the
 metadata and root archives into an empty working directory as
 `kafka-meta.tar.xz` and `kafka-root.tar.xz`. Copy
-[lab.sh](../tests/events/kafka/lab.sh), [tls.sh](../tests/events/kafka/tls.sh)
+[lab.sh](../tests/events/kafka/lab.sh)
 and [negative.py](../tests/events/kafka/negative.py) alongside them. Run
 `bash lab.sh` as root with an empty nested test project. This checks the
-actual container, encrypted loopback writes, unauthorized clients and
-broker restart. Dispose of the VM including its synthetic CA afterward.
+actual container, SCRAM authentication over loopback, write-only ACLs,
+broker restart and revocation. Dispose of the VM afterward.
 Tailscale enrollment and the real tailnet ACLs require separate verification.
 
 Use [the nested fixture](../tests/events/kafka/mvp.nix) only on the disposable
 backup-lab bridge. [The bootstrap script](../tests/events/kafka/start-mvp.sh)
-expects the synthetic image and TLS helper in the lab VM. Use the synthetic
-address as the publisher endpoint. Run `negative.py` in the guest with only
-the denied client pair, CA certificate and test hostname. Place `accept.py`
+expects the synthetic image and [TLS helper](../tests/events/kafka/tls.sh) in
+the lab VM. Use the synthetic address as the publisher endpoint. Place `accept.py`
 in the guest's root home and run [the outage test](../tests/events/kafka/host-mvp.sh)
 on the synthetic host after the per-instance tests. This exercises the
 actual broker and TLS with synthetic names. Production Tailscale access
