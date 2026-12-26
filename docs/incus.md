@@ -77,17 +77,22 @@ containers or KVM. This is required for a VM used as a NixOS image builder.
 
 | Project | Memory budget | CPU allocation budget | `fast` budget | `bulk` budget |
 | --- | --- | --- | --- | --- |
-| `prod` | 22 GiB | No project cap | 2,560 GiB | 8 TiB |
-| `test` | 6 GiB | 8 | 512 GiB | 1 TiB |
+| `prod` | 32 GiB | No project cap | 2,560 GiB | 8 TiB |
+| `test` | 12 GiB | 8 | 512 GiB | 1 TiB |
 
 Memory and CPU project limits sum configured instance limits, rather than current
 usage. Every instance must declare the corresponding limit, directly or through
 a profile. Stopped instances still consume these allocation budgets. These limits
-do not reserve physical CPUs or RAM. The five application guests use 20 GiB.
-[Kafka](kafka.md) brings production to 22 GiB. On the 32 GiB host that
-leaves 10 GiB with no test guests and 4 GiB at the full test allocation
-for the host, ZFS ARC and VM overhead. Avoid heavy test workloads during
-indexing and backups. Check actual memory pressure before provisioning.
+do not reserve physical CPUs or RAM. The five application guests use 24 GiB.
+[Kafka](kafka.md) brings production to 26 GiB. The 32 GiB production cap
+leaves 6 GiB of admission space. Together the projects allow 44 GiB on
+a 32 GiB host before host, ARC and VM overhead. Check MemAvailable, memory
+pressure and swap activity before provisioning. Avoid overlapping heavy
+test workloads with indexing or backups.
+
+The host uses zstd-compressed zram at priority 100 with an 8 GiB logical
+cap. Actual RAM savings depend on compression. Verify with `zramctl` and
+`swapon --show` after boot.
 
 Both projects have aggregate disk limits. Check `incus project show prod`
 and project usage before activating the caps, especially on hosts with

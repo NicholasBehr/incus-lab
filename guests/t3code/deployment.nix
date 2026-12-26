@@ -22,6 +22,6 @@
   };
   nesting = true;
   cpu = "2";
-  memory = "4GiB";
+  memory = "8GiB";
   health = [ [ "/run/current-system/sw/bin/guest-health" ] ];
 }

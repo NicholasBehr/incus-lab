@@ -34,6 +34,11 @@ their selected mode. Policy changes take effect when the replacement image boots
 
 ## State and access
 
+The T3 container has an 8 GiB memory limit. Apply the 32 GiB production
+project budget before increasing an existing guest from 4 GiB. With 26 GiB
+allocated, retaining a stopped 8 GiB original during restore requires at
+least 34 GiB of project quota. Plan temporary headroom before recovery.
+
 New deployments allocate a 64 GiB replaceable root for the Nix store and build
 scratch space, plus a 32 GiB independent persistence volume for workspaces and
 service state. These are storage limits, not space preallocated to files. Existing

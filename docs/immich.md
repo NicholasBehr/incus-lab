@@ -106,11 +106,11 @@ while other guests are active. Keep uploads and browsing responsive. Reduce
 background concurrency if pressure causes stalls or out-of-memory kills.
 
 Before provisioning, verify that the host has the updated production limits
-of 22 GiB RAM and per-volume disk quotas. One T3 instance, Nextcloud, Paperless,
-Home Assistant and Kafka total 16 GiB in declared limits. Immich uses the
-remaining 6 GiB. With the full test budget, that leaves a nominal 4 GiB for
-the host and ZFS on a 32 GiB machine. An in-place restore retains the stopped
-original. Incus counts its memory limit too, so plan an extra 6 GiB of
+of 32 GiB RAM and per-volume disk quotas. One T3 instance, Nextcloud, Paperless,
+Home Assistant and Kafka total 20 GiB in declared limits. Immich uses
+another 6 GiB. The combined project limits can exceed physical memory.
+An in-place restore retains the stopped original.
+Incus counts its memory limit too, so plan an extra 6 GiB of
 production admission capacity for that operation. Keep test workloads out
 of that recovery window.
 

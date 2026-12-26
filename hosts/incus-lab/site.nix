@@ -10,15 +10,15 @@
   radio = (import ../../guests/home-assistant/network.nix).bridge;
   budgets = {
     prod = {
-      # Five application guests (20 GiB) and the local Kafka broker (2 GiB).
-      memory = "22GiB";
+      # Admission limit. Running all guests at their limits overcommits RAM.
+      memory = "32GiB";
       disk = {
         fast = "2560GiB";
         bulk = "8TiB";
       };
     };
     test = {
-      memory = "6GiB";
+      memory = "12GiB";
       cpu = 8;
       disk = {
         fast = "512GiB";
