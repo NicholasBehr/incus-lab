@@ -129,7 +129,11 @@ in
       "/persist/observer-client/current/password"
       "/sys/class/net/eth0"
     ];
-    path = [ server ];
+    path = [
+      server
+      pkgs.curl
+      pkgs.coreutils
+    ];
     serviceConfig = {
       User = "t3code";
       Group = "t3code";

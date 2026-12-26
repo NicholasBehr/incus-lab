@@ -9,6 +9,7 @@ members = ["contract"]
 default-members = [".", "contract"]
 
 [dependencies]
+base64 = "0.22"
 event-contract = { path = "contract", features = ["publisher"] }
 libc = "0.2"
 operation-progress = { path = "../operation-progress" }

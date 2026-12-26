@@ -196,6 +196,7 @@ observe history paperless --since 24h
 observe watch backup --host incus-lab --until completed
 observe watch health --guest paperless --until healthy
 observe watches
+observe watches --all
 observe cancel 1
 ```
 
@@ -211,11 +212,35 @@ finished jobs seen in operations, including manual runs. Health and
 deployment watches match a new qualifying observation. Watches expire
 after seven days. The history command reads only the local cache.
 
+Register one-shot watches inside a T3 conversation. The shell supplies
+`T3CODE_THREAD_ID`. The dispatcher queues a follow-up there through the
+local T3 MCP server. End the turn after registration. Pending approvals
+and questions stay pending. There is no custom watch badge. Use
+`observe watches` for this conversation or `observe watches --all` for
+all conversations and independent diagnostics. This filter is a convenience
+among users sharing the T3 account. Only waiting watches can be cancelled.
+
+The observer uses the local CLI to issue a 30-second bootstrap session
+and pairs an auto-level MCP client using PKCE on loopback. The resulting
+bearer lives in dispatcher memory. T3 controls access to higher permission
+threads. A missing, archived or settled destination at preflight blocks
+delivery. Closing a thread and sending are separate operations and can race.
+A sent receipt means T3 accepted the message. It does not prove model completion.
+
+The dispatcher makes up to five attempts over 15 minutes with the same
+request ID. After a restart or credential renewal, an interrupted send
+requires exact evidence in the last 20 items. Otherwise delivery becomes
+`uncertain`, including when the message may still be queued. Inspect the
+conversation before re-registering. Earlier watches with no origin retain
+their original standalone behavior. Rolling back leaves matched thread
+deliveries pending. Cancel waiting watches before rolling back because
+older dispatchers cannot interpret their bindings.
+
 The diagnostic rules in `guests/t3code/observer.nix` cover recent failed
 backup jobs and five minutes of continuously observed unhealthy state.
-The dispatcher checks every ten seconds and coalesces reports. It targets
+The dispatcher checks every ten seconds and coalesces these independent reports. It targets
 the existing `/var/lib/t3code/projects/incus-lab` checkout. A dedicated
-thread avoids inadvertently answering an approval in an existing session.
+thread requires a configured project model.
 Only fixed diagnostic prompts and validated identifiers cross that boundary.
 T3 uses the project's configured provider and permissions. The read-only
 prompt provides guidance only. Allow for inference costs.

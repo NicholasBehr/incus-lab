@@ -31,7 +31,7 @@ fn send(
 
 fn queued(db: &Connection) -> i64 {
     db.query_row(
-        "SELECT count(*) FROM deliveries WHERE status='queued'",
+        "SELECT count(*) FROM deliveries WHERE status IN ('queued','pending')",
         [],
         |r| r.get(0),
     )
@@ -172,7 +172,15 @@ fn watches_survive_restart_and_match_new_job_once() -> Result<()> {
     std::fs::File::create_new(&path)?;
     let db = Connection::open(&path)?;
     dispatch::initialize(&db)?;
-    register(&db, &[], HOST, "backup", None, "completed", START)?;
+    register(
+        &db,
+        &[],
+        HOST,
+        "backup",
+        None,
+        "completed",
+        (START, "thread-a"),
+    )?;
     drop(db);
     let mut db = Connection::open(&path)?;
     dispatch::initialize(&db)?;
@@ -289,5 +297,40 @@ fn coalesce_cap_expire_and_never_replay_ambiguous_delivery() -> Result<()> {
     deliver(&mut db, START + 3_600_000, &mut success)?;
     assert_eq!(attempts, 5);
     assert_eq!(queued(&db), 0);
+    Ok(())
+}
+
+#[test]
+fn watch_burst_is_bound_once_and_never_launched_as_diagnostics() -> Result<()> {
+    let (mut feed, mut db) = databases()?;
+    for n in 0..120 {
+        let thread = format!("thread-{n}");
+        let id = dispatch::register(&db, &[], HOST, "health", None, "healthy", (START, &thread))?;
+        assert!(dispatch::cancel(&db, id, Some("other")).is_err());
+        if n % 2 == 0 {
+            dispatch::cancel(&db, id, Some(&thread))?;
+        }
+    }
+    send(
+        &mut feed,
+        HOST,
+        "health",
+        "host",
+        START + 1,
+        json!({"status":"healthy","untrusted":"evil"}),
+    )?;
+    let rows = current(&feed, HOST, START + 1)?;
+    for i in 1..=100 {
+        evaluate(&mut db, &rows, &[], HOST, START + i)?;
+    }
+    assert_eq!(queued(&db), 60);
+    let unique:i64=db.query_row("SELECT COUNT(DISTINCT request) FROM bindings JOIN deliveries ON deliveries.id=delivery WHERE detail NOT LIKE '%evil%' AND origin='thread-'||(watch-1)",[],|r| r.get(0))?;
+    assert_eq!(unique, 60);
+    deliver(&mut db, START + 100, |_| panic!("wrong channel"))?;
+    evaluate(&mut db, &[], &[], HOST, START + 2 * WEEK + 1)?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM bindings", [], |r| r.get::<_, i64>(0))?,
+        0
+    );
     Ok(())
 }

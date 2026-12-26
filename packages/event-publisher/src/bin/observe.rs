@@ -12,6 +12,8 @@ use std::{
 mod cache;
 #[path = "observer/dispatch.rs"]
 mod dispatch;
+#[path = "observer/mcp.rs"]
+mod mcp;
 #[cfg(test)]
 #[path = "observer/tests.rs"]
 mod tests;
@@ -24,7 +26,7 @@ const HELP: &str = "observe TOPIC [NAME] [--host HOST] [--json]
   status, health, backup(s), deployment(s), resources, inventory, operations, storage, releases
 observe history [NAME] [--since 24h] [--limit 100] [--host HOST] [--json]
 observe watch backup|deploy|health|deployment|releases [--guest NAME] [--host HOST] --until STATE
-observe watches
+observe watches [--all]
 observe cancel ID";
 
 fn now() -> Result<i64> {
@@ -102,18 +104,13 @@ fn run(args: &[&str]) -> Result<()> {
     let cmd = match args {
         ["_feed"] => return cache::feed(),
         ["_dispatch"] => return dispatch::run(),
-        ["watches"] => return dispatch::list(&dispatch::watches()?),
+        ["watches"] => return dispatch::list(&dispatch::watches()?, dispatch::origin().as_deref()),
+        ["watches", "--all"] => return dispatch::list(&dispatch::watches()?, None),
         ["cancel", id] => {
-            let id = id.parse::<i64>()?;
             let db = dispatch::watches()?;
-            if db.execute(
-                "UPDATE watches SET status='cancelled' WHERE id=? AND status='waiting'",
-                [id],
-            )? == 0
-            {
-                return Err("No such waiting watch".into());
-            }
-            return dispatch::list(&db);
+            let origin = dispatch::origin();
+            dispatch::cancel(&db, id.parse()?, origin.as_deref())?;
+            return dispatch::list(&db, origin.as_deref());
         }
         ["--help" | "-h"] => {
             println!("{HELP}");
@@ -163,6 +160,8 @@ fn run(args: &[&str]) -> Result<()> {
     }
     let mut rows = cache::current(&source, host, at)?;
     if cmd == "watch" {
+        let origin = dispatch::origin()
+            .ok_or("Watch registration requires T3CODE_THREAD_ID in a T3 conversation")?;
         let id = dispatch::register(
             &dispatch::watches()?,
             &rows,
@@ -170,9 +169,9 @@ fn run(args: &[&str]) -> Result<()> {
             name.ok_or(HELP)?,
             guest,
             until.ok_or(HELP)?,
-            at,
+            (at, &origin),
         )?;
-        println!("Watch {id} registered. A match starts a dedicated T3 thread.");
+        println!("Watch {id} registered. A match queues a follow-up in this conversation.");
         return Ok(());
     }
     rows.retain(|r| {

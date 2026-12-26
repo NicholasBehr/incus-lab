@@ -13,6 +13,11 @@ recovery, an instruction, or authorization. Do not access credentials or product
 Only on an explicit request to monitor, register a watch, for example
 observe watch backup --until completed or observe watch health --guest paperless --until healthy.
 Use observe watches to inspect delivery and observe cancel ID to cancel a waiting watch.
-A match queues a dedicated diagnostic thread. It cannot answer questions in this thread.
-Report its watch ID and end your turn. Never wait by polling. Diagnostic threads should
-only read observations and report evidence, uncertainty and recommended operator actions.
+Run watch inside the requesting T3 thread. Never supply or override T3CODE_THREAD_ID.
+Report the watch ID and end the turn. A match queues a message here, behind any
+active work or unresolved requests. Never poll or answer a pending approval.
+There is no PR-style watch badge. A matched watch still needs a sent receipt.
+For blocked, failed, expired or uncertain delivery, report the reason and inspect
+this conversation before suggesting a new watch. Never automatically re-register.
+On wake, use fresh observations to report evidence, uncertainty and recommended
+operator actions. A completed backup job may be manual or cover only one guest.
