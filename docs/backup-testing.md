@@ -1435,6 +1435,33 @@ pool to 18 GiB. Repeat the synthetic image build above with
 the synthetic peer directory. Copy that metadata and root as `t3-meta.tar.xz`
 and `t3-root.tar.xz` in the working directory. Run
 `python3 tests/hostlab-observe.py` with the workstation tools on PATH.
-The test uses the private test CA and a CLI double for thread creation.
+The test uses the private test CA and a missing destination thread.
 It exercises workstation setup, guest shell rotation, real credentials and denied writes without a live
 T3 model session. Discard the disposable VM after testing.
+
+For conversation delivery, use a **fresh disposable VM** in the test project.
+Use the pinned T3 server, the observer output of event-publisher, curl,
+Git and Python 3 on PATH. Copy the two observe-*.py files to /root.
+The fake provider must be the only codex on PATH. Use no real accounts.
+The fixture injects synthetic records and resets the observer rate budget.
+
+```sh
+cd /root
+touch fixture-watch
+install -m755 observe-codex.py codex
+ln -s "$(command -v t3code)" ./t3code
+export PATH=/root:$PATH
+mkdir -p /var/lib/t3code/projects/incus-lab /var/lib/t3code/.t3 /var/lib/incus-observe
+echo '[]' >/etc/observe-rules.json
+git init -q /var/lib/t3code/projects/incus-lab
+systemd-run --unit=watchbot --working-directory=/var/lib/t3code/projects/incus-lab \
+  --setenv=PATH="$PATH" --setenv=HOME=/root /root/t3code --host 127.0.0.1 \
+  --port 3773 --base-dir /var/lib/t3code/.t3 --auto-bootstrap-project-from-cwd --no-browser
+# Once the T3 server is ready
+python3 observe-threads.py
+```
+
+The real T3 MCP queue must keep questions and command approvals pending,
+recognize a lost receipt when visible, and avoid replay across client identities.
+Exercise closed and missing destinations, a transport outage and the hourly limit.
+Discard the whole VM afterwards.

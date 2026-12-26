@@ -50,7 +50,7 @@ def setup():
         .replace("4GiB", "12GiB")
         .replace("nesting = false", "nesting = true")
     )
-    (service / "VERSION").write_text("2.4.1\n")
+    (service / "VERSION").write_text("2.5.0\n")
     run = lab["run"]
     run("chown", "-R", "nobody", service)
     git = ["runuser", "-u", "nobody", "--", "git", "-C", checkout]
@@ -73,7 +73,7 @@ def setup():
         "t3-root.tar.xz",
         "--alias",
         "synthetic-t3",
-        "user.service.version=2.4.1",
+        "user.service.version=2.5.0",
         "user.service.artifact-1=verified",
         "user.service.kind=t3code",
         "user.service.repository=lab/fixture",
@@ -142,7 +142,7 @@ def rotate():
         yes(t, b"Enroll kafka on t3-lab")
         # The fixture intentionally has no GitHub or Codex login.
         t.read(b"installed", 180)
-        t.read(b"exit status: 3", 30)
+        t.read(b"Guest setup pending", 30)
         assert t.proc.wait(timeout=30) != 0
         os.close(t.fd)
     else:
@@ -188,7 +188,7 @@ def test():
     assert guest("observe-enroll status") == "a"
     guest("runuser -u t3code -- test ! -r /persist/observer-client/current/password")
     assert guest(
-        "runuser -u t3code -- observe watch health --until healthy"
+        "runuser -u t3code -- env T3CODE_THREAD_ID=synthetic-thread observe watch health --until healthy"
     ).startswith("Watch")
     host, secret = lab["credentials"]()
 
@@ -216,27 +216,8 @@ def test():
     send()
     wait("""runuser -u t3code -- observe health --json | grep -q '"fresh": true'""")
     wait("runuser -u t3code -- observe watches | grep -q matched")
-    assert "queued" in guest("runuser -u t3code -- observe watches")
-    # A CLI double receives only the fixed diagnostic, never a live agent turn.
-    guest("""
-       mkdir -p /run/fixture /run/systemd/system/observe-dispatch.service.d
-       cat >/run/fixture/t3code <<'SH'
-#!/run/current-system/sw/bin/bash
-set -eu
-test "$1 $2" = "thread start"
-cat >/var/lib/t3code/.t3/userdata/synthetic-diagnostic
-echo synthetic-thread
-SH
-       chmod +x /run/fixture/t3code
-       echo -e '[Service]\\nEnvironment=PATH=/run/fixture:/run/current-system/sw/bin' >/run/systemd/system/observe-dispatch.service.d/test.conf
-       systemctl daemon-reload
-       systemctl restart observe-dispatch
-       runuser -u t3code -- mkdir -p /var/lib/t3code/projects/incus-lab/.git
-    """)
-    wait("runuser -u t3code -- observe watches | grep -q synthetic-thread")
-    assert "Read-only Incus diagnostic" in guest(
-        "cat /var/lib/t3code/.t3/userdata/synthetic-diagnostic"
-    )
+    # No provider is enrolled. The dispatcher must refuse the missing destination.
+    wait("runuser -u t3code -- observe watches | grep -q thread-unavailable")
     user = guest("cat /persist/observer-client/current/username")
     assert user.startswith("observe-") and user.endswith("-a")
     reader = guest("cat /persist/observer-client/current/password")
@@ -272,7 +253,7 @@ SH
     guest("if systemctl start observe-renew; then exit 1; fi")
     assert guest("observe-enroll status") == "a"
     print(
-        "PASS enrollment, TLS observation, queued watch, CLI double, denied writes, manual/automatic renewal and denied re-enrollment"
+        "PASS enrollment, TLS observation, missing-thread refusal, denied writes, manual/automatic renewal and denied re-enrollment"
     )
 
 
