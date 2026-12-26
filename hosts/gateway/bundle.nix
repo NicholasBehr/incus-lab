@@ -12,7 +12,8 @@
 }:
 let
   system = ram.system.build.toplevel;
-  squash = pkgs.callPackage "${pkgs.path}/nixos/lib/make-squashfs.nix" {
+  # Keep the import a path so read-only flake checks need no extra store copy.
+  squash = pkgs.callPackage (pkgs.path + "/nixos/lib/make-squashfs.nix") {
     storeContents = [ system ];
     comp = "zstd -Xcompression-level 12";
   };
