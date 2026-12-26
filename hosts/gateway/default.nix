@@ -32,15 +32,7 @@
     after = [ "nftables.service" ];
   };
   networking.useDHCP = false;
-  systemd.network.networks."20-uplink" = {
-    matchConfig.Name = "en* eth*";
-    dhcpV4Config.UseHostname = false;
-    dhcpV6Config.UseHostname = false;
-    networkConfig = {
-      DHCP = "ipv4";
-      IPv6AcceptRA = true;
-    };
-  };
+  # The installer persists a MAC-matched networkd file with link group 42.
   networking.firewall.enable = true;
   networking.nftables.enable = true;
 
@@ -55,8 +47,7 @@
         iifname "tailscale0" oifname "tailscale0" drop
         iifname "tailscale0" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } drop
         iifname "tailscale0" ip6 daddr != 2000::/3 drop
-        iifname "tailscale0" oifname "en*" accept
-        iifname "tailscale0" oifname "eth*" accept
+        iifname "tailscale0" meta oifgroup 42 accept
         oifname "tailscale0" ct state established,related accept
       }
     '';

@@ -72,6 +72,11 @@ pub(super) fn upgrade(check_only: bool) -> Result {
         valid(&hostname) && Path::new("/var/lib/gateway/console.hash").is_file(),
         "unrecognized gateway",
     )?;
+    check(
+        Path::new(network::FILE).is_file(),
+        "missing persistent gateway network configuration",
+    )?;
+    println!("Preserving network configuration, console password and Tailscale identity.");
     let lock = File::create("/run/gateway-upgrade.lock")?;
     lock.try_lock()?;
     run("sha256sum", &["--check", "SHA256SUMS"])?;

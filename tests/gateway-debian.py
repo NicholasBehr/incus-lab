@@ -41,7 +41,7 @@ def interact(disk, name, confirm):
             expect(b"Password:")
             os.write(fd, password + b"\n")
         expect(b"to continue:")
-        answer = f"ERASE {disk} {name}" if confirm else "cancel"
+        answer = f"ERASE {disk} {name or run('hostname')}" if confirm else "cancel"
         os.write(fd, answer.encode() + b"\n")
         expect(b"Kernel loaded" if confirm else b"cancelled")
         _, status = os.waitpid(pid, 0)
@@ -60,7 +60,10 @@ if __name__ == "__main__":
     require(10_000_000_000 <= size < 10_001_000_000, "wrong disk size")
     require(run("nproc") == "1" and run("swapon", "--show") == "", "check CPU or swap")
     os.chdir("/root/installer")
-    run("./gateway-install", "--check")
+    summary = run("./gateway-install", "--check")
+    require(f"Default hostname: {instance}" in summary, "missing hostname default")
+    require("MACAddress=" in summary and "Group=42" in summary, "no WAN selected")
+    print(summary, flush=True)
     params = Path("params")
     original = params.read_bytes()
     try:
@@ -71,8 +74,8 @@ if __name__ == "__main__":
         params.write_bytes(original)
     invalid = subprocess.run(["./gateway-install"], input=b"INSTALL\nbad.name\n", capture_output=True)
     require(invalid.returncode and b"invalid hostname" in invalid.stderr, "invalid name accepted")
-    interact(disk, name, False)
+    interact(disk, "", False)
     require(not Path("/.gateway-install").exists(), "unexpected staging after cancel")
     require(run("cat", "/sys/kernel/kexec_loaded") == "0", "unexpected kernel loaded")
     print("Safeguards passed, starting installation", flush=True)
-    interact(disk, name, True)
+    interact(disk, "" if name == instance else name, True)
