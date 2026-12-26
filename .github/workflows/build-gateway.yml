@@ -1,0 +1,109 @@
+name: Release standalone Gateway installer
+on:
+  push:
+    branches: [main]
+    paths: &gateway_paths
+      - 'hosts/gateway/**'
+      - 'packages/gateway-install/**'
+      - 'tests/gateway*'
+      - 'flake.nix'
+      - 'flake.lock'
+      - '.github/workflows/build-gateway.yml'
+  pull_request:
+    paths: *gateway_paths
+permissions: {}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: version
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          version=$(cat hosts/gateway/VERSION)
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          previous=$(git show "$BASE:hosts/gateway/VERSION" 2>/dev/null || true)
+          if [[ "$previous" != "$version" ]]; then
+            if [[ -n "$previous" ]]; then
+              printf '%s\n' "$previous" "$version" | sort -V -C
+            fi
+            echo "tag=gateway-v$version" >> "$GITHUB_OUTPUT"
+          elif ! git diff --quiet "$BASE" HEAD -- hosts/gateway packages/gateway-install; then
+            echo 'Bump hosts/gateway/VERSION when changing the gateway.'
+            exit 1
+          fi
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - name: Build installer and recovery ISO
+        run: |
+          set -euo pipefail
+          mkdir release "$RUNNER_TEMP/src"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/src"
+          drv=$(nix path-info --derivation --no-update-lock-file "path:$RUNNER_TEMP/src#gateway-install")
+          bundle=$(nix-store --realise --option max-jobs 1 --option cores 1 "$drv")
+          cp "$bundle"/gateway-install.tar{,.sha256} release/
+          drv=$(nix path-info --derivation --no-update-lock-file "path:$RUNNER_TEMP/src#gateway-iso")
+          iso=$(nix-store --realise --option max-jobs 1 --option cores 1 "$drv")
+          cp "$iso"/iso/gateway-installer.iso release/
+          cd release
+          sha256sum --check gateway-install.tar.sha256
+          sha256sum gateway-installer.iso > gateway-installer.iso.sha256
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        if: github.event_name == 'push' && steps.version.outputs.tag != ''
+        with:
+          subject-path: |
+            release/gateway-install.tar
+            release/gateway-installer.iso
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gateway-${{ github.sha }}-${{ github.run_attempt }}
+          path: release/
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+  publish:
+    if: github.event_name == 'push' && needs.build.outputs.tag != ''
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: release
+      - name: Publish once with a digest-pinned Debian command
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum --check gateway-install.tar.sha256
+          sha=$(cut -d' ' -f1 gateway-install.tar.sha256)
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/gateway-install.tar"
+          cat > notes.md <<END
+          **Fresh installations erase the selected /dev/sda or /dev/vda disk after confirmation.** Existing gateways stage an in-place upgrade. Reboot manually to activate it. Read the [installation guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/gateway.md) first.
+
+          Run in a root shell. Check the digest against an independently verified copy before proceeding.
+
+          ~~~sh
+          (set -eu; cd "\$(mktemp -d /root/gateway.XXXXXXXX)"; curl -fL '$url' -o gateway-install.tar; echo '$sha  gateway-install.tar' | sha256sum -c -; tar -xf gateway-install.tar; ./gateway-install)
+          ~~~
+          END
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest=false --notes-file notes.md gateway-install.tar gateway-install.tar.sha256 gateway-installer.iso gateway-installer.iso.sha256

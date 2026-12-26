@@ -10,6 +10,7 @@ Agents use credentials restricted to `test`.
 | --- | --- |
 | Review automatic updates or change the host generation | [Guarded host updates](docs/host-lifecycle.md) |
 | Install or reinstall the physical host | [Installation, including Secure Boot and the KVM-to-SSH handoff](docs/installation.md) |
+| Rehearse the standalone Dutch exit node | [Gateway installer and lab results](docs/gateway.md) |
 | Update or recover the host, or check HDD standby | [Bare-metal host operations](docs/host-operations.md) |
 | Manage access and storage | [Tailscale and Incus client access](docs/tailscale.md), [network boundaries](docs/networking.md), [Incus projects and pools](docs/incus.md), [Nix store maintenance](docs/nix-maintenance.md) |
 | Build, import or rotate a service | [Guest deployment](docs/deployment.md) |
