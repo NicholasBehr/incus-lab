@@ -176,6 +176,33 @@
           ./tests/backup-lab-host.nix
         ];
       };
+      hosts.gateway = mkSystem {
+        inherit system;
+        modules = [
+          disko.nixosModules.disko
+          ./hosts/gateway
+        ];
+      };
+      gatewayTargets = {
+        sda = hosts.gateway.config.system.build;
+        vda =
+          (hosts.gateway.extendModules {
+            modules = [ ({ lib, ... }: { disko.devices.disk.system.device = lib.mkForce "/dev/vda"; }) ];
+          }).config.system.build;
+      };
+      gatewayInstaller = mkSystem {
+        inherit system;
+        specialArgs = { inherit gatewayTargets; };
+        modules = [ ./hosts/gateway/iso.nix ];
+      };
+      gatewayTools = pkgs.callPackage ./packages/gateway-install { };
+      gatewayRam = mkSystem {
+        inherit system;
+        specialArgs = {
+          inherit gatewayTools gatewayTargets;
+        };
+        modules = [ ./hosts/gateway/ram.nix ];
+      };
       hosts.incus-lab = mkSystem {
         inherit system;
         specialArgs = { inherit lanzaboote; };
@@ -253,6 +280,11 @@
       packages.aarch64-linux.backup-admin = workstation "aarch64-linux";
       packages.aarch64-darwin.backup-admin = workstation "aarch64-darwin";
       packages.${system} = {
+        gateway-iso = gatewayInstaller.config.system.build.isoImage;
+        gateway-install = pkgs.callPackage ./hosts/gateway/bundle.nix {
+          inherit gatewayTools gatewayTargets;
+          ram = gatewayRam.config;
+        };
         deploy = deployConsole system;
         backup = backupConsole system;
         backup-admin = workstation system;
