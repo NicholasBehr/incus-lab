@@ -113,7 +113,9 @@ updating the MAC through the console.
    as `gateway-nl-01`. Enter a strong console password twice.
 2. Check the disk again. The final confirmation includes its path and
    hostname, for example `ERASE /dev/vda gateway-nl-01`. SSH disconnects
-   at kexec. Follow the provider console until the installed login prompt.
+   at kexec. The temporary `gateway-installer` console needs no login.
+   Follow progress on the serial console and wait for the chosen hostname
+   before signing in as root with the new console password.
 3. Verify console login, addresses and routes, DNS, `systemctl --failed`
    and `nft list table inet gateway`. Retire any old device registration
    and run `tailscale up --advertise-exit-node --accept-dns=false`.
@@ -133,6 +135,28 @@ Tailscale handles authorization and masquerading. The gateway firewall
 blocks common private IPv4 destinations and restricts IPv6 forwarding to
 2000::/3. The client still needs its own kill switch. No peer forwarding,
 torrent client or backup relay is configured.
+
+## Forwarding performance
+
+For the Amsterdam Aluy deployment we use 2 vCPUs, 1 GiB RAM and a 10 GB
+disk. The Debian interface name changed from `eth0` to `ens18` on NixOS.
+Starting with 0.2.1, udev uses the saved `MACAddress=` line to apply
+[Tailscale's UDP forwarding settings](https://tailscale.com/docs/reference/best-practices/performance)
+when the WAN appears, including after an upgrade. Unsupported offloads
+can reduce throughput but do not block network setup.
+
+Find the WAN with `ip link show group 42`. Substitute its name below.
+
+```sh
+ethtool -k ens18 | grep -E 'rx-udp-gro-forwarding|rx-gro-list'
+```
+
+Expect `rx-udp-gro-forwarding: on` and `rx-gro-list: off` on supported
+devices. The included `iperf3` command starts no background listener.
+To measure forwarded UDP, run a reverse UDP test from an authorized
+client using this exit node against a public test server that permits UDP.
+Use the same endpoint and rate when comparing loss and throughput. A TCP
+test on the gateway exercises a different path.
 
 ## Local builds and recovery ISO
 
@@ -194,7 +218,9 @@ Use the instance name as the new hostname to exercise the default.
 Repeat with DHCP and with static IPv4 and IPv6, using lab addresses only.
 Check the version, root mount, hostname, firewall, `ip link show group 42`,
 both default routes, DNS resolution and Tailscale. Compare the network file
-before and after a cold boot. Confirm that unused NICs remain unconfigured.
+before and after a cold boot. Check the WAN offloads and `iperf3 --version`
+after both boots. Confirm unused NICs keep their original offload settings
+and remain unconfigured.
 For upgrades enroll against a disposable Headscale server, record the node
 ID and console hash locally, stage a different version and compare both
 after a cold boot. Never use production credentials in the lab.
