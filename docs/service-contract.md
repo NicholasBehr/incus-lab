@@ -34,8 +34,9 @@ T3 demonstrates impermanence mappings and packaged skills.
 | Production instance | `prod/<name>`, non-ephemeral, replaceable root |
 | Primary custom volume | `fast/<name>-persist`, filesystem, mounted at `/persist` |
 | Optional secondary | `fast` or `bulk`, `<name>-persist-data`, mounted at `/persist-data` |
+| Optional scratch | Exclusive `fast/<name>-scratch` mounted at `/scratch`, persistent and excluded from backup |
 | Marker in each volume | `.incus-service-volume`: `PROJECT:NAME:ROLE:NAME-ROLE` |
-| External data | Read-only, independently protected and excluded from service backups |
+| External data | Read-only by default, independently managed and excluded from service backups |
 
 Volumes are exclusive and independent of production instance deletion. No block
 or ZFS block-mode persistence. `lib.mkServiceDevices` generates canonical devices;
@@ -50,8 +51,8 @@ Preserve numeric service UIDs/GIDs. Map only authoritative state; keep caches,
 packaged skills and release configuration on the replaceable root. Do not persist
 an entire home to preserve a few application directories.
 
-Mount `/data` and every other external filesystem read-only. Keep every
-application write on the two owned volumes or disposable storage. Document
+Mount external filesystems read-only by default. The [qBittorrent](qbittorrent.md)
+publisher has a narrow exception for the independent `bulk/media` library. Document
 the external data source, its independent backup and how to restore access.
 The guest backup excludes external mounts even when the application needs
 them at startup. The managed deployment path rejects unrecognized devices.
@@ -120,8 +121,19 @@ and evaluates it in restricted mode. Declare sizing, profile, nesting and health
 checks as argv arrays. Declare `volumes.persist = { pool = "fast"; size = "32GiB"; };`
 and optional `volumes.persist-data` with its own `pool` (`fast` or `bulk`) and
 `size`. Arbitrary mounts and changes to the set of roles fail closed. Keep
-lifecycle behavior in the shared Rust package. Every owned volume belongs
-to the same pre-upgrade snapshot set and off-host backup.
+lifecycle behavior in the shared Rust package. All declared `volumes` belong to
+the same pre-upgrade snapshot set and off-host backup.
+
+Unprivileged containers without nesting can declare a top-level
+`scratch = "256GiB";` and enable `services.incusGuestPersistence.scratch`.
+Use `guest-scratch initialize` only on a new empty volume after primary
+initialization. The service must tolerate complete loss of scratch. Keep it
+attached through root replacement. During an isolated upgrade include the
+shutdown scratch snapshot in paired rollback and delete it after healthy
+startup. Historical recovery creates fresh scratch. Never archive it.
+Declare `media = {};` to attach the independently provisioned `bulk/media`
+at `/data` read-only. Only qBittorrent may set `media.writable = true;`.
+Detach it during isolated trials. Deployment never owns the library.
 
 Schema 2 requires a `backup` declaration. Declare `mode = "scheduled"` with
 distinct `windows` drawn from `night`, `morning`, `afternoon` and `evening`,

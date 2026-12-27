@@ -17,6 +17,7 @@ fn phase<T>(service: &str, label: &str, run: impl FnOnce() -> Result<T>) -> Resu
 struct Fence<'a> {
     plan: &'a StoragePlan,
     nic: Value,
+    media: Value,
     local: bool,
     autostart: Option<String>,
 }
@@ -50,13 +51,14 @@ impl<'a> Fence<'a> {
         validate_nic(&guest)?;
         let fence = Self {
             plan,
+            media: guest["devices"]["media"].clone(),
             nic: guest["expanded_devices"]["eth0"].clone(),
             local: !guest["devices"]["eth0"].is_null(),
             autostart: guest["config"]["boot.autostart"]
                 .as_str()
                 .map(str::to_owned),
         };
-        let saved = json!({"nic":fence.nic,"local":fence.local,"autostart":fence.autostart,"candidate":plan.target_image});
+        let saved = json!({"nic":fence.nic,"media":fence.media,"local":fence.local,"autostart":fence.autostart,"candidate":plan.target_image});
         set(
             p,
             n,
@@ -65,6 +67,9 @@ impl<'a> Fence<'a> {
                 format!("user.service.isolation={saved}"),
             ],
         )?;
+        if op.previous.media.is_some() {
+            execute(incus(p).args(["config", "device", "remove", n, "media"]))?;
+        }
         if fence.local {
             execute(incus(p).args(["config", "device", "remove", n, "eth0"]))?;
         }
@@ -97,6 +102,15 @@ impl<'a> Fence<'a> {
         )?;
         // Reuse full production validation for all other devices and settings.
         guest["expanded_devices"]["eth0"] = self.nic.clone();
+        if spec.media.is_some() {
+            require(
+                guest["devices"]["media"].is_null() && guest["expanded_devices"]["media"].is_null(),
+                "media was not fenced",
+            )?;
+            guest["devices"]["media"] = self.media.clone();
+            guest["expanded_devices"]["media"] = self.media.clone();
+        }
+        spec.check_scratch(&plan.project, &plan.instance)?;
         validate_instance(&guest, &plan.project, &plan.instance, spec)
     }
 
@@ -139,6 +153,7 @@ impl<'a> Fence<'a> {
             }
             execute(&mut add)?;
         }
+        spec.attach_aux(p, n, "media")?;
         let guest = instance(p, n, spec)?;
         require(
             guest["status"] == "Stopped" && guest["expanded_devices"]["eth0"] == self.nic,
@@ -162,6 +177,9 @@ impl<'a> Fence<'a> {
             "committed instance failed to resume with its original network and startup policy",
         )?;
         emit(n, Event::DowntimeEnd);
+        if spec.scratch.is_some() {
+            healthy(p, n, spec)?;
+        }
         set(
             p,
             n,
@@ -178,7 +196,7 @@ pub(super) fn run(op: &Operation, record: &Recovery) -> Result<()> {
     let (p, n) = (&plan.project, &plan.instance);
     emit(n, Event::Phase("Fencing network".into()));
     let fence = Fence::install(op)?;
-    let checkpoint = trial::prepare(plan, record)?;
+    let checkpoint = trial::prepare(plan, record, &op.previous)?;
     let candidate = || -> Result<()> {
         fence.check(
             &op.previous,
@@ -209,10 +227,12 @@ pub(super) fn run(op: &Operation, record: &Recovery) -> Result<()> {
         let old = &plan.source;
         fence.boot(&op.previous, &old.image, &old.revision)?;
         fence.commit(&op.previous, &old.image, &old.revision)?;
+        trial::retire_scratch(record, &op.previous, &checkpoint)?;
         emit(n, Event::RolledBack);
         return Err(format!("{n} isolated upgrade failed ({error}), paired rollback completed. Inspect and resolve the lifecycle marker before retrying").into());
     }
     fence.commit(&op.spec, &plan.target_image, &op.revision)?;
+    trial::retire_scratch(record, &op.spec, &checkpoint)?;
     set(
         p,
         n,

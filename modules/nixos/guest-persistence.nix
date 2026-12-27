@@ -12,6 +12,7 @@ let
     mkOption
     types
     ;
+  scratch = pkgs.callPackage ../../packages/guest-scratch/package.nix { };
   package = pkgs.callPackage ../../packages/guest-state/package.nix { };
 
 in
@@ -39,6 +40,7 @@ in
         "virtual-machine"
       ];
     };
+    scratch = mkEnableOption "a separate unbacked scratch filesystem";
     secondary = mkOption {
       type = types.bool;
       default = false;
@@ -79,7 +81,7 @@ in
         message = "incusGuestPersistence requires at least one guarded service";
       }
     ];
-    environment.systemPackages = [ package ];
+    environment.systemPackages = [ package ] ++ lib.optional cfg.scratch scratch;
     environment.etc."guest-state.json".text = builtins.toJSON cfg.declaration;
     systemd.services = {
       incus-guest-persistence = {
@@ -100,7 +102,10 @@ in
       after = [ "incus-guest-persistence.service" ];
       # Applications may use User=/DynamicUser= and hide credential/metadata
       # paths. Validate guest mounts as root before entering that sandbox.
-      serviceConfig.ExecStartPre = [ "+${package}/bin/guest-state status" ];
+      serviceConfig.ExecStartPre = [
+        "+${package}/bin/guest-state status"
+      ]
+      ++ lib.optional cfg.scratch "+${scratch}/bin/guest-scratch status";
     });
   };
 }

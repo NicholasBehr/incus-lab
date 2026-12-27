@@ -21,6 +21,7 @@ assert builtins.elem guest [
   "immich"
   "nextcloud"
   "home-assistant"
+  "qbittorrent"
   "kafka"
 ];
 pkgs.testers.runNixOSTest {

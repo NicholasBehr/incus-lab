@@ -2567,6 +2567,20 @@ mod tests {
     }
 
     #[test]
+    fn scratch_and_media_are_never_archived() {
+        let mut instance = fixture_instance(CONTAINER);
+        let devices = instance.expanded_devices.as_mut().unwrap();
+        devices.insert("scratch".into(),serde_json::from_value(serde_json::json!({"type":"disk","pool":"fast","source":"app-scratch","path":"/scratch"})).unwrap());
+        let plan = plan_instance(&instance);
+        assert!(plan.violations.is_empty());
+        assert_eq!(plan.volumes.len(), 1);
+        assert_eq!(plan.volumes[0].mount, "/persist");
+        for path in ["/scratch", "/data"] {
+            assert!(plan.excluded_devices.iter().any(|d| d.mount == path));
+        }
+    }
+
+    #[test]
     fn rejects_unsafe_persistence_caching() {
         let mut instance = fixture_instance(CONTAINER);
         instance

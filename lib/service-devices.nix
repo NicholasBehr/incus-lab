@@ -5,6 +5,7 @@
   name,
   type,
   secondaryPool ? null,
+  scratch ? false,
   project ? "prod",
   dependent ? false,
 }:
@@ -25,6 +26,9 @@ assert lib.assertMsg (builtins.elem project [
   "test"
 ]) "service project must be prod or test";
 assert lib.assertMsg (builtins.isBool dependent) "dependent must be a boolean";
+assert lib.assertMsg (
+  builtins.isBool scratch && (!scratch || type == "container")
+) "scratch requires a container";
 assert lib.assertMsg (
   !dependent || project == "test"
 ) "dependent persistence is only allowed in test";
@@ -48,4 +52,7 @@ in
 }
 // lib.optionalAttrs (secondaryPool != null) {
   persist-data = mkDisk secondaryPool "persist-data" "/persist-data";
+}
+// lib.optionalAttrs scratch {
+  scratch = mkDisk "fast" "scratch" "/scratch";
 }

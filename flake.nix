@@ -145,6 +145,10 @@
         inherit system;
         modules = [ ./guests/kafka ];
       };
+      qbittorrent = mkSystem {
+        inherit system;
+        modules = [ ./guests/qbittorrent ];
+      };
       homeAssistant = mkSystem {
         inherit system;
         modules = [ ./guests/home-assistant ];
@@ -227,6 +231,7 @@
           paperless
           nextcloud
           kafka
+          qbittorrent
           ;
         home-assistant = homeAssistant;
       };
@@ -318,6 +323,8 @@
         kafka-container-metadata = kafka.config.system.build.metadata;
         nextcloud-container-image = nextcloud.config.system.build.tarball;
         nextcloud-container-metadata = nextcloud.config.system.build.metadata;
+        qbittorrent-container-image = qbittorrent.config.system.build.tarball;
+        qbittorrent-container-metadata = qbittorrent.config.system.build.metadata;
         home-assistant-container-image = homeAssistant.config.system.build.tarball;
         home-assistant-container-metadata = homeAssistant.config.system.build.metadata;
         t3code-server = t3codeServer;
@@ -411,6 +418,7 @@
         kafka-guest =
           assert import ./tests/kafka-guest.nix { guest = kafka; };
           pkgs.runCommand "kafka-guest" { } "touch $out";
+        qbittorrent = qbittorrent.config.system.build.toplevel;
         home-assistant = homeAssistant.config.system.build.toplevel;
         home-assistant-guest =
           assert import ./tests/home-assistant-guest.nix {

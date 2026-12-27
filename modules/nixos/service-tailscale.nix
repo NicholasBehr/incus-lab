@@ -26,13 +26,16 @@ let
       "$(${state}/bin/guest-state identity | ${pkgs.jq}/bin/jq -er .name)"
     else
       lib.escapeShellArg config.networking.hostName;
-  upFlags = lib.escapeShellArgs [
-    "--advertise-tags=${cfg.tag}"
-    "--accept-routes=false"
-    "--accept-dns=${lib.boolToString cfg.acceptDNS}"
-    "--ssh=${lib.boolToString cfg.ssh}"
-    "--netfilter-mode=${cfg.netfilterMode}"
-  ];
+  upFlags = lib.escapeShellArgs (
+    [
+      "--advertise-tags=${cfg.tag}"
+      "--accept-routes=false"
+      "--accept-dns=${lib.boolToString cfg.acceptDNS}"
+      "--ssh=${lib.boolToString cfg.ssh}"
+      "--netfilter-mode=${cfg.netfilterMode}"
+    ]
+    ++ lib.optional (cfg.exitNode != null) "--exit-node=${cfg.exitNode}"
+  );
   activate = pkgs.writeShellScript "activate-service-tailscale" ''
     set -eu
     test "$(${pkgs.coreutils}/bin/realpath ${lib.escapeShellArg cfg.stateDirectory})" = ${lib.escapeShellArg cfg.stateDirectory}
@@ -56,6 +59,11 @@ in
     stateDirectory = lib.mkOption {
       type = lib.types.str;
       default = "/var/lib/tailscale";
+    };
+    exitNode = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Tailscale IP of the exit node selected on activation.";
     };
     tag = lib.mkOption { type = lib.types.strMatching "tag:[A-Za-z0-9-]+"; };
     ssh = lib.mkOption {

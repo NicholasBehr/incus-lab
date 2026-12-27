@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod auxiliary;
+pub use auxiliary::Media;
 mod isolation;
 mod quota;
 mod render;
@@ -52,6 +54,10 @@ impl Capabilities {
             self.profiles.contains(&spec.profile),
             &format!("host lacks profile {}", spec.profile),
         )?;
+        require(
+            spec.media.is_none() || self.pools.contains("bulk"),
+            "host lacks bulk storage",
+        )?;
         for volume in spec.volumes.values() {
             require(
                 self.pools.contains(&volume.pool),
@@ -78,6 +84,10 @@ pub struct Spec {
     pub nesting: bool,
     #[serde(default)]
     pub intel_render: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<Media>,
     pub cpu: String,
     pub memory: String,
     pub health: Vec<Vec<String>>,
@@ -550,6 +560,7 @@ pub fn recovery_spec(config: &Config, kind: &str, revision: &str) -> Result<Spec
         "automatic upgrades require scheduled backups",
     )?;
     spec.validate_render_request(kind)?;
+    spec.validate_auxiliary(kind)?;
     storage::validate_layout(&spec.volumes)?;
     storage::bytes(&spec.root_size)?;
     if let Some(capabilities) = &config.capabilities {
@@ -675,8 +686,9 @@ pub fn validate_instance(
         .as_object()
         .ok_or("missing expanded devices")?;
     spec.validate_render_device(instance)?;
+    spec.validate_auxiliary_devices(instance, instance_name)?;
     require(
-        devices.len() == spec.volumes.len() + 2 + usize::from(spec.intel_render),
+        devices.len() == spec.volumes.len() + 2 + spec.extra_devices(),
         "expected only root, one network device and declared service devices",
     )?;
     let mut nic = 0;
@@ -688,6 +700,8 @@ pub fn validate_instance(
             .map(String::as_str)
             .collect();
         match key.as_str() {
+            "scratch" if spec.scratch.is_some() => continue,
+            "media" if spec.media.is_some() => continue,
             "render" if spec.intel_render => continue,
             "root" => require(
                 d["type"] == "disk"
@@ -737,6 +751,8 @@ pub fn validate_instance(
 pub fn instance(project: &str, name: &str, spec: &Spec) -> Result<Value> {
     let value = query(project, &format!("instances/{name}"))?;
     validate_instance(&value, project, name, spec)?;
+    spec.check_scratch(project, name)?;
+    spec.check_media(project)?;
     storage::read(project, name, &value)?;
     Ok(value)
 }
@@ -853,6 +869,16 @@ fn operation(
     if let Some(capabilities) = &config.capabilities {
         capabilities.check(&spec)?;
     }
+    require(
+        spec.scratch == old_spec.scratch && spec.media == old_spec.media,
+        "scratch and media layout changes require explicit migration",
+    )?;
+    require(
+        action != "rollback" || spec.scratch.is_none(),
+        "unbacked scratch cannot participate in historical rollback; restore into fresh volumes",
+    )?;
+    spec.check_scratch(project, name)?;
+    spec.check_media(project)?;
     validate_instance(&old, project, name, &spec)?;
     spec.check_render_host(project)?;
     // Use one action name for the plan and its subsequently locked execution.
@@ -1065,12 +1091,19 @@ pub fn config() -> Result<Config> {
 }
 pub fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()> {
     spec.validate_render_device(instance)?;
+    spec.validate_auxiliary_devices(instance, name)?;
     let devices = instance["expanded_devices"]
         .as_object()
         .ok_or("missing device layout")?;
     let mut nic = 0;
     for (key, d) in devices {
         match d["type"].as_str() {
+            Some("disk")
+                if (key == "scratch" && spec.scratch.is_some())
+                    || (key == "media" && spec.media.is_some()) =>
+            {
+                continue
+            }
             Some("unix-char") if key == "render" && spec.intel_render => continue,
             Some("nic") => {
                 require(
@@ -1112,7 +1145,7 @@ pub fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()>
     }
     require(
         nic == 1
-            && devices.len() == 2 + spec.volumes.len() + usize::from(spec.intel_render)
+            && devices.len() == 2 + spec.volumes.len() + spec.extra_devices()
             && devices.contains_key("root")
             && spec
                 .volumes()

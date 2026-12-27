@@ -55,6 +55,7 @@ fn stopped(project: &str, name: &str, record: &Recovery) -> Result<Value> {
             && record.instance == name
             && guest["status"] == "Stopped"
             && guest["expanded_config"]["boot.autostart"] == "false"
+            && guest["expanded_devices"]["media"].is_null()
             && cfg["user.service.network-release"].is_null()
             && cfg["user.service.isolation"].is_string()
             && guest["name"] == name
@@ -126,7 +127,72 @@ fn capture(record: &Recovery, latest: bool) -> Result<Checkpoint> {
     })
 }
 
-pub(super) fn prepare(plan: &StoragePlan, record: &Recovery) -> Result<Checkpoint> {
+fn scratch_identity(record: &Recovery, spec: &Spec, offline: bool) -> Result<(u64, u64)> {
+    let name = &record.instance;
+    spec.check_scratch("prod", name)?;
+    let vol = format!("{name}-scratch");
+    let ds = storage::dataset("prod", "fast", &vol)?;
+    let snap = format!("{ds}@snapshot-{}", record.point);
+    if offline {
+        safe_restore("fast", &vol)?;
+        newest(&ds, &snap)?;
+        require(zfs("mounted", &ds)? == "no", "scratch still mounted")?;
+    }
+    Ok((zfs("guid", &ds)?.parse()?, zfs("guid", &snap)?.parse()?))
+}
+
+fn complete(record: &Recovery, spec: &Spec) -> Result<Checkpoint> {
+    let mut checkpoint = capture(record, true)?;
+    if spec.scratch.is_some() {
+        checkpoint
+            .members
+            .insert("scratch".into(), scratch_identity(record, spec, true)?);
+    }
+    Ok(checkpoint)
+}
+
+// Scratch is present only in the short-lived trial, never in Recovery or Borg.
+pub(super) fn retire_scratch(
+    record: &Recovery,
+    spec: &Spec,
+    checkpoint: &Checkpoint,
+) -> Result<()> {
+    if spec.scratch.is_none() {
+        return Ok(());
+    }
+    let name = &record.instance;
+    let guest = instance("prod", name, spec)?;
+    let key = format!("{PREFIX}{}", record.point);
+    require(
+        guest["status"] == "Running"
+            && guest["config"]["volatile.uuid"] == checkpoint.uuid
+            && guest["config"][&key] == serde_json::to_string(checkpoint)?
+            && checkpoint.members.get("scratch") == Some(&scratch_identity(record, spec, false)?),
+        "trial scratch identity changed",
+    )?;
+    let mut retained = capture(record, false)?;
+    retained
+        .members
+        .insert("scratch".into(), checkpoint.members["scratch"]);
+    require(retained == *checkpoint, "trial checkpoint changed")?;
+    retained.members.remove("scratch");
+    execute(incus("prod").args([
+        "storage",
+        "volume",
+        "snapshot",
+        "delete",
+        "fast",
+        &format!("{name}-scratch"),
+        &record.point,
+    ]))?;
+    set(
+        "prod",
+        name,
+        &[format!("{key}={}", serde_json::to_string(&retained)?)],
+    )
+}
+
+pub(super) fn prepare(plan: &StoragePlan, record: &Recovery, spec: &Spec) -> Result<Checkpoint> {
     preflight(plan)?;
     plan.check()?;
     let name = &plan.instance;
@@ -138,7 +204,22 @@ pub(super) fn prepare(plan: &StoragePlan, record: &Recovery) -> Result<Checkpoin
             && record.volumes == plan.from,
         "unexpected shutdown volume set",
     )?;
-    let checkpoint = capture(record, true)?;
+    if spec.scratch.is_some() {
+        spec.check_scratch("prod", name)?;
+        let vol = format!("{name}-scratch");
+        safe_restore("fast", &vol)?;
+        execute(incus("prod").args([
+            "storage",
+            "volume",
+            "snapshot",
+            "create",
+            "--no-expiry",
+            "fast",
+            &vol,
+            &record.point,
+        ]))?;
+    }
+    let checkpoint = complete(record, spec)?;
     set(
         "prod",
         name,
@@ -166,10 +247,15 @@ pub(super) fn recover(
     )?;
     let validate = || -> Result<()> {
         let guest = stopped(project, name, record)?;
+        // Media is detached for the entire trial. Scratch must still be
+        // attached at the canonical path before restoring any member.
+        let mut isolated = previous.clone();
+        isolated.media = None;
+        isolated.validate_auxiliary_devices(&guest, name)?;
         require(
             guest["config"]["user.service.kind"] == kind
                 && storage::read(project, name, &guest)? == record.volumes
-                && capture(record, true)? == *checkpoint,
+                && complete(record, previous)? == *checkpoint,
             "trial identity changed before paired recovery",
         )
     };
@@ -198,6 +284,21 @@ pub(super) fn recover(
             &record.point,
         ]))?;
         let ds = storage::dataset(project, &v.pool, &vol)?;
+        storage::check_head(&ds, &format!("{ds}@snapshot-{}", record.point))?;
+    }
+    if previous.scratch.is_some() {
+        validate()?;
+        let vol = format!("{name}-scratch");
+        execute(incus(project).args([
+            "storage",
+            "volume",
+            "snapshot",
+            "restore",
+            "fast",
+            &vol,
+            &record.point,
+        ]))?;
+        let ds = storage::dataset(project, "fast", &vol)?;
         storage::check_head(&ds, &format!("{ds}@snapshot-{}", record.point))?;
     }
     validate()?;

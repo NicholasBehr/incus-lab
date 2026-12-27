@@ -234,6 +234,11 @@ pub fn plan(config: &Config, project: &str, name: &str) -> Result<Plan> {
         root_snapshots: BTreeMap::new(),
         evidence: Vec::new(),
     };
+    if spec.scratch.is_some() {
+        spec.check_scratch(project, name)?;
+        let owned = volume(project, "fast", &format!("{name}-scratch"))?;
+        plan.volumes.insert(owned.dataset.clone(), owned);
+    }
     for (role, layout) in layout {
         let owned = volume(project, &layout.pool, &format!("{name}-{role}"))?;
         plan.volumes.insert(owned.dataset.clone(), owned);
@@ -312,7 +317,7 @@ pub fn plan(config: &Config, project: &str, name: &str) -> Result<Plan> {
                 let role = v["mount"]
                     .as_str()
                     .and_then(|s| s.strip_prefix('/'))
-                    .filter(|s| matches!(*s, "persist" | "persist-data"))
+                    .filter(|s| matches!(*s, "persist" | "persist-data" | "scratch"))
                     .ok_or("invalid retained role")?;
                 let pool = v["pool"]
                     .as_str()

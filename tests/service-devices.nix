@@ -14,6 +14,7 @@ let
     name = "app";
     type = "container";
     secondaryPool = "fast";
+    scratch = true;
   };
   ephemeralTest = mk {
     name = "scratch";
@@ -32,6 +33,19 @@ assert
     source = "app-persist";
   };
 assert !(container ? persist-data);
+assert !(container ? scratch);
+assert
+  samePool.scratch == {
+    type = "disk";
+    pool = "fast";
+    source = "app-scratch";
+    path = "/scratch";
+  };
+assert rejects {
+  name = "app";
+  type = "virtual-machine";
+  scratch = true;
+};
 assert samePool.persist.pool == "fast";
 assert samePool.persist-data.pool == "fast";
 assert samePool.persist.source != samePool.persist-data.source;

@@ -238,6 +238,7 @@ fn build_plan(
     )?;
     ensure_safe_instance(&archived, &manifest.instance, kind, &spec)?;
     spec.check_render_host("prod")?;
+    spec.check_media("prod")?;
     let target = original;
     require(hex(target, &[64]), "root image must be a full fingerprint")?;
     let image = if let Some(local) = local_image(target)? {
@@ -335,6 +336,22 @@ fn build_plan(
     incoming.volumes.clear();
     let mut volumes = BTreeMap::new();
     let mut pools = BTreeMap::new();
+    if spec.scratch.is_some() {
+        let source = format!("{}-scratch", manifest.instance);
+        let previous = volume_metadata("fast", &source)?;
+        if let Some(v) = &previous {
+            validate_volume(v, current.as_ref().map(|_| manifest.instance.as_str()))?;
+        }
+        require(
+            current.is_none() || previous.is_some(),
+            "missing current scratch volume",
+        )?;
+        require(
+            volume_metadata("fast", &format!("{retained_name}-scratch"))?.is_none(),
+            "retained scratch already exists",
+        )?;
+        volumes.insert(source, previous.unwrap_or(Value::Null));
+    }
     for volume in &manifest.volumes {
         let role = volume.mount.trim_start_matches('/');
         require(
@@ -528,6 +545,12 @@ fn show(plan: &Plan) -> Result<()> {
         "Existing instance/volumes, when present, will be retained under {}.",
         plan.retained_name
     );
+    if let Some(size) = &plan.spec.scratch {
+        println!("Recreate /scratch empty on fast ({size}). No scratch data is archived.");
+    }
+    if plan.spec.media.is_some() {
+        println!("Reattach independent bulk/media. Its contents are not restored.");
+    }
     println!("Pool capacity (recovery copies data into fresh volumes):");
     for pool in plan.pools.keys() {
         let resources = query("prod", &format!("storage-pools/{pool}/resources"))?;
@@ -643,6 +666,26 @@ fn retain_current(plan: &Plan) -> Result<()> {
                     key,
                     "none",
                 ]))?;
+            }
+        }
+    }
+    if plan.spec.scratch.is_some() {
+        let source = format!("{name}-scratch");
+        if !plan.volumes[&source].is_null() {
+            let saved = format!("{}-scratch", plan.retained_name);
+            if plan.current.is_some() {
+                execute(incus("prod").args([
+                    "config",
+                    "device",
+                    "remove",
+                    &plan.retained_name,
+                    "scratch",
+                ]))?;
+            }
+            execute(incus("prod").args(["storage", "volume", "rename", "fast", &source, &saved]))?;
+            if plan.current.is_some() {
+                plan.spec
+                    .attach_aux("prod", &plan.retained_name, "scratch")?;
             }
         }
     }
@@ -948,6 +991,7 @@ fn provision(plan: &Plan, client: &BorgClient) -> Result<()> {
         finish_volume(plan, v, target)?;
     }
     drop(std::mem::ManuallyDrop::into_inner(stage));
+    plan.spec.provision_auxiliary("prod", name)?;
     let restored = query("prod", &format!("instances/{name}"))?;
     ensure_safe_instance(
         &restored,
@@ -958,6 +1002,35 @@ fn provision(plan: &Plan, client: &BorgClient) -> Result<()> {
         &plan.spec,
     )?;
     execute(incus("prod").args(["start", name]))?;
+    if plan.spec.scratch.is_some() {
+        // The guard prevents application startup before initialization.
+        let initialize = || -> Result<()> {
+            for _ in 0..30 {
+                if incus("prod")
+                    .args([
+                        "exec",
+                        name,
+                        "--",
+                        "/run/current-system/sw/bin/guest-state",
+                        "status",
+                    ])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()?
+                    .success()
+                {
+                    plan.spec.initialize_scratch("prod", name)?;
+                    return execute(incus("prod").args(["restart", name, "--timeout", "120"]));
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            Err("restored persistence did not become ready".into())
+        };
+        if let Err(error) = initialize() {
+            let _ = execute(incus("prod").args(["stop", name, "--timeout", "120"]));
+            return Err(error);
+        }
+    }
     if let Err(error) = healthy("prod", name, &plan.spec) {
         let _ = execute(incus("prod").args(["stop", name, "--timeout", "120"]));
         return Err(error);
@@ -1037,6 +1110,15 @@ fn worker(path: &Path) -> Result<()> {
         metadata.is_dir() && metadata.uid() == 0 && metadata.permissions().mode() & 0o077 == 0,
         "restore records require a private root-owned directory",
     )?;
+    let mut retained_volumes = serde_json::to_value(&plan.point.manifest.volumes)?;
+    if plan.spec.scratch.is_some()
+        && !plan.volumes[&format!("{}-scratch", plan.point.manifest.instance)].is_null()
+    {
+        retained_volumes
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"mount":"/scratch","pool":"fast"}));
+    }
     let evidence = records.join(format!("restore-{}.json", plan.retained_name));
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -1045,7 +1127,7 @@ fn worker(path: &Path) -> Result<()> {
         .open(&evidence)?;
     serde_json::to_writer_pretty(
         &mut file,
-        &json!({"archive":plan.point.archive,"service":plan.point.manifest.instance,"retained_instance":plan.retained_name,"volumes":plan.point.manifest.volumes,"image":plan.target_image,"previous_image":plan.current.as_ref().map(|i|&i["config"]["volatile.base_image"]),"pre_restore_recovery_point":std::env::var("INCUS_BACKUP_RECOVERY_POINT").ok()}),
+        &json!({"archive":plan.point.archive,"service":plan.point.manifest.instance,"retained_instance":plan.retained_name,"volumes":retained_volumes,"image":plan.target_image,"previous_image":plan.current.as_ref().map(|i|&i["config"]["volatile.base_image"]),"pre_restore_recovery_point":std::env::var("INCUS_BACKUP_RECOVERY_POINT").ok()}),
     )?;
     file.sync_all()?;
     File::open(evidence.parent().unwrap())?.sync_all()?;
@@ -1703,6 +1785,8 @@ mod tests {
             )]),
             nesting: false,
             intel_render: false,
+            scratch: None,
+            media: None,
             cpu: "1".into(),
             memory: "256MiB".into(),
             health: vec![vec!["/bin/true".into()]],

@@ -13,6 +13,7 @@ case "$kind" in
   t3code) nesting=true ;;
   kafka) probe=broker ;;
   home-assistant) ;;
+  qbittorrent) roles+=(scratch) ;;
   *) echo "Unsupported release guest" >&2; exit 1 ;;
 esac
 cd "$release"
@@ -74,6 +75,7 @@ if [[ $kind == kafka ]]; then
   [[ $state == running || $state == degraded ]]
 fi
 guest guest-state prepare --initialize
+if [[ $kind == qbittorrent ]]; then guest guest-scratch initialize; fi
 localTest restart "$name" --timeout 120
 deadline=$((SECONDS + 300))
 while (( SECONDS < deadline )); do
@@ -87,6 +89,27 @@ while (( SECONDS < deadline )); do
         test "$(/run/current-system/sw/bin/systemctl show "$unit.service" -p ActiveState --value)" = inactive
       done
     '
+    if [[ $kind == qbittorrent ]]; then
+      guest guest-scratch status
+      guest systemctl stop qb-media.timer qb-media.path qbittorrent
+      guest mv /scratch/.incus-service-volume /scratch/.saved
+      if guest guest-scratch initialize || guest systemctl start qbittorrent; then
+        echo "Unguarded scratch accepted" >&2
+        exit 1
+      fi
+      guest mv /scratch/.saved /scratch/.incus-service-volume
+      # Simulate a restored profile meeting fresh scratch. Preserve the
+      # old queue for review without scheduling any downloads.
+      guest mkdir -p /persist/qbittorrent/qBittorrent/data/BT_backup
+      guest touch /persist/qbittorrent/qBittorrent/data/BT_backup/restore-proof
+      guest rm /scratch/downloads/.qb-ready
+      guest systemctl restart qbittorrent
+      guest bash -ec 'test -f /persist/qbittorrent/recovered-*/BT_backup/restore-proof'
+      for _ in {1..30}; do
+        if guest guest-health --json >/dev/null; then break; fi
+        sleep 1
+      done
+    fi
     if [[ $kind == kafka ]]; then
       # The offline release must start a real broker and authenticate a
       # fresh, synthetic SCRAM credential without a tailnet or TLS secrets.

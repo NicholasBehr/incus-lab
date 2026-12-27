@@ -22,6 +22,9 @@ impl Demand {
 
     fn fresh(spec: &Spec) -> Result<Self> {
         let mut demand = Self::retained(spec.volumes.values())?;
+        if let Some(size) = &spec.scratch {
+            demand.disk("fast", bytes(size)?)?;
+        }
         demand.add("instances", 1)?;
         demand.add(
             if spec.instance_type == "container" {
