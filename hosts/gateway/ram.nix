@@ -43,6 +43,10 @@ in
   };
   boot.initrd.systemd.storePaths = [ gatewayTools ];
   services.getty.autologinUser = lib.mkForce null;
+  services.getty.helpLine = lib.mkForce ''
+    Automatic gateway installation. No login needed.
+    Wait for the installed gateway to reboot. See the serial console for progress.
+  '';
   systemd.services.gateway-install = {
     wantedBy = [ "multi-user.target" ];
     requires = [ "register-nix-paths.service" ];

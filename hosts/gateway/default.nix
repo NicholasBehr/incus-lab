@@ -52,5 +52,13 @@
       }
     '';
   };
-  environment.systemPackages = [ pkgs.ethtool ];
+  # Match the installer's MAC even before networkd assigns link group 42.
+  # Keep offload tuning independent of link setup on unsupported drivers.
+  services.udev.extraRules = ''
+    ACTION=="add", SUBSYSTEM=="net", ATTR{type}=="1", PROGRAM=="${pkgs.gnugrep}/bin/grep -Fxiq MACAddress=$attr{address} /etc/systemd/network/10-gateway.network", RUN+="${pkgs.ethtool}/bin/ethtool -K $name rx-udp-gro-forwarding on rx-gro-list off"
+  '';
+  environment.systemPackages = [
+    pkgs.ethtool
+    pkgs.iperf3
+  ];
 }
