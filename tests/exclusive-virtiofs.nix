@@ -18,7 +18,7 @@ in
 pkgs.runCommand "exclusive-virtiofs" { } ''
   wrapper=${wrapper}/bin/virtiofsd
   base=/var/lib/incus/devices/prod_hostlab-restore-virtual-machine
-  for device in persist persist--data; do
+  for device in persist data persist--data; do
     output=$("$wrapper" --cache=never --shared-dir="$base/disk.$device.$device")
     test "$(printf '%s\n' "$output" | head -1)" = --allow-mmap
   done

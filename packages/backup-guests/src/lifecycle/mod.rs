@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod data;
 mod isolation;
-mod media;
 mod quota;
 mod render;
 pub mod restore;
@@ -54,8 +54,10 @@ impl Capabilities {
             &format!("host lacks profile {}", spec.profile),
         )?;
         require(
-            !spec.media_library || self.pools.contains("bulk"),
-            "host lacks bulk library pool",
+            spec.unbacked_data
+                .as_ref()
+                .is_none_or(|v| self.pools.contains(&v.pool)),
+            "host lacks requested data pool",
         )?;
         for volume in spec.volumes.values() {
             require(
@@ -83,8 +85,8 @@ pub struct Spec {
     pub nesting: bool,
     #[serde(default)]
     pub intel_render: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub media_library: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unbacked_data: Option<data::Unbacked>,
     pub cpu: String,
     pub memory: String,
     pub health: Vec<Vec<String>>,
@@ -524,6 +526,43 @@ pub fn as_user(config: &Config, program: &str) -> Result<Command> {
 pub fn spec(config: &Config, kind: &str, revision: &str) -> Result<Spec> {
     recovery_spec(config, kind, revision)
 }
+// The archived Spec keeps its existing representation. Only volumes in the
+// protected map are provisioned, archived and restored by the backup engine.
+fn parse_deployment(bytes: &[u8]) -> Result<Spec> {
+    let mut raw: Value = serde_json::from_slice(bytes)?;
+    require(
+        raw.get("unbacked_data").is_none(),
+        "use volumes.data.backup",
+    )?;
+    if let Some(data) = raw["volumes"].get("data").cloned() {
+        require(
+            raw["volumes"].get("persist-data").is_none(),
+            "ambiguous secondary volume",
+        )?;
+        match data["backup"]
+            .as_bool()
+            .ok_or("data requires an explicit backup boolean")?
+        {
+            true => {
+                raw["volumes"]["data"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("backup");
+            }
+            false => {
+                let mut volume = raw["volumes"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("data")
+                    .unwrap();
+                volume.as_object_mut().unwrap().remove("backup");
+                raw["unbacked_data"] = volume;
+            }
+        }
+    }
+    Ok(serde_json::from_value(raw)?)
+}
+
 pub fn recovery_spec(config: &Config, kind: &str, revision: &str) -> Result<Spec> {
     require(
         name(kind) && hex(revision, &[40, 64]),
@@ -541,7 +580,7 @@ pub fn recovery_spec(config: &Config, kind: &str, revision: &str) -> Result<Spec
             .args(["--eval", "--strict", "--json", "--restrict-eval", "--expr"])
             .arg(source),
     )?;
-    let spec: Spec = serde_json::from_slice(&value)?;
+    let spec = parse_deployment(&value)?;
     require(
         matches!((spec.schema, &spec.backup), (1, None) | (2, Some(_)))
             && matches!(spec.instance_type.as_str(), "container" | "virtual-machine")
@@ -557,7 +596,7 @@ pub fn recovery_spec(config: &Config, kind: &str, revision: &str) -> Result<Spec
         "automatic upgrades require scheduled backups",
     )?;
     spec.validate_render_request(kind)?;
-    spec.validate_library_request(kind)?;
+    spec.validate_data_request(kind)?;
     storage::validate_layout(&spec.volumes)?;
     storage::bytes(&spec.root_size)?;
     if let Some(capabilities) = &config.capabilities {
@@ -683,13 +722,13 @@ pub fn validate_instance(
         .as_object()
         .ok_or("missing expanded devices")?;
     spec.validate_render_device(instance)?;
-    spec.validate_library_device(instance)?;
+    spec.validate_data_device(instance)?;
     require(
         devices.len()
             == spec.volumes.len()
                 + 2
                 + usize::from(spec.intel_render)
-                + usize::from(spec.media_library),
+                + usize::from(spec.unbacked_data.is_some()),
         "expected only root, one network device and declared service devices",
     )?;
     let mut nic = 0;
@@ -701,7 +740,7 @@ pub fn validate_instance(
             .map(String::as_str)
             .collect();
         match key.as_str() {
-            "data" if spec.media_library => continue,
+            "data" if spec.unbacked_data.is_some() => continue,
             "render" if spec.intel_render => continue,
             "root" => require(
                 d["type"] == "disk"
@@ -710,11 +749,12 @@ pub fn validate_instance(
                     && keys.is_subset(&BTreeSet::from(["type", "path", "pool", "size"])),
                 "invalid root device",
             )?,
-            "persist" | "persist-data" => require(
+            "persist" | "persist-data" | "data" => require(
                 d["type"] == "disk"
                     && spec.volumes.contains_key(key)
                     && d["path"] == format!("/{key}")
-                    && (d["pool"] == "fast" || key == "persist-data" && d["pool"] == "bulk")
+                    && (d["pool"] == "fast"
+                        || matches!(key.as_str(), "persist-data" | "data") && d["pool"] == "bulk")
                     && d["source"] == format!("{instance_name}-{key}")
                     && (if spec.instance_type == "virtual-machine" {
                         d["io.bus"] == "virtiofs"
@@ -861,16 +901,34 @@ fn operation(
         let (spec, kind, revision) = pinned_spec(config, target, &after)?;
         require(kind == old_kind, "upgrade must retain the service kind")?;
         upgrade::check(config, &kind, &before, &after, &spec)?;
-        let plan = StoragePlan::new(action, project, name, &old, target, &spec.volumes)?;
+        let mut target_layout = spec.volumes.clone();
+        if old_spec.volumes.contains_key("persist-data") && spec.volumes.contains_key("data") {
+            require(
+                project == "prod" && spec.instance_type == "container",
+                "data migration requires an isolated container upgrade",
+            )?;
+            let data = target_layout.remove("data").unwrap();
+            storage::absent(project, &data.pool, &format!("{name}-data"))?;
+            target_layout.insert("persist-data".into(), data);
+        }
+        let plan = StoragePlan::new(action, project, name, &old, target, &target_layout)?;
         (spec, revision, plan)
     };
     if let Some(capabilities) = &config.capabilities {
         capabilities.check(&spec)?;
     }
-    validate_instance(&old, project, name, &spec)?;
+    require(
+        spec.unbacked_data == old_spec.unbacked_data,
+        "changing unbacked data requires a separate migration",
+    )?;
+    let mut before_rename = spec.clone();
+    if plan.to.contains_key("persist-data") && spec.volumes.contains_key("data") {
+        before_rename.volumes.clone_from(&plan.to);
+    }
+    validate_instance(&old, project, name, &before_rename)?;
     spec.check_render_host(project)?;
-    spec.check_library(project)?;
-    spec.check_library_owner(project, Some(name))?;
+    spec.check_unbacked_data(project)?;
+    spec.check_unbacked_data_owner(project, Some(name))?;
     // Use one action name for the plan and its subsequently locked execution.
     plan.operation = action.into();
     if action == "upgrade" {
@@ -1075,14 +1133,14 @@ pub fn config() -> Result<Config> {
 }
 pub fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()> {
     spec.validate_render_device(instance)?;
-    spec.validate_library_device(instance)?;
+    spec.validate_data_device(instance)?;
     let devices = instance["expanded_devices"]
         .as_object()
         .ok_or("missing device layout")?;
     let mut nic = 0;
     for (key, d) in devices {
         match d["type"].as_str() {
-            Some("disk") if key == "data" && spec.media_library => continue,
+            Some("disk") if key == "data" && spec.unbacked_data.is_some() => continue,
             Some("unix-char") if key == "render" && spec.intel_render => continue,
             Some("nic") => {
                 require(
@@ -1095,12 +1153,18 @@ pub fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()>
             Some("disk") if d["path"] == "/" => {
                 require(key == "root" && d["pool"] == "fast", "invalid root device")?
             }
-            Some("disk") if d["path"] == "/persist" || d["path"] == "/persist-data" => {
+            Some("disk")
+                if d["path"] == "/persist"
+                    || d["path"] == "/persist-data"
+                    || d["path"] == "/data" =>
+            {
                 require(
                     spec.volumes().iter().any(|(role, _)| *role == key)
                         && d["path"] == format!("/{key}")
                         && d["source"] == format!("{name}-{key}")
-                        && (d["pool"] == "fast" || key == "persist-data" && d["pool"] == "bulk")
+                        && (d["pool"] == "fast"
+                            || matches!(key.as_str(), "persist-data" | "data")
+                                && d["pool"] == "bulk")
                         && d["dependent"].as_str().unwrap_or("false") == "false"
                         && d["io.cache"] != "unsafe"
                         && d["source.snapshot"].is_null()
@@ -1127,7 +1191,7 @@ pub fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()>
             && devices.len()
                 == 2 + spec.volumes.len()
                     + usize::from(spec.intel_render)
-                    + usize::from(spec.media_library)
+                    + usize::from(spec.unbacked_data.is_some())
             && devices.contains_key("root")
             && spec
                 .volumes()
@@ -1182,6 +1246,10 @@ pub fn review_root_change(
 ) -> Result<(String, String)> {
     let op = checked_operation(config, project, instance, "upgrade", target)?;
     if let Some(expected) = previous {
+        require(
+            !op.plan.to.contains_key("persist-data") || !op.spec.volumes.contains_key("data"),
+            "data migration requires a manual upgrade",
+        )?;
         require(
             expected == op.plan.source.image,
             "intermediate root changed",
@@ -1238,6 +1306,9 @@ pub fn review_root_change(
     }
     if op.previous.health != op.spec.health {
         summary.push_str("  Guest health checks change\n");
+    }
+    if op.plan.to.contains_key("persist-data") && op.spec.volumes.contains_key("data") {
+        summary.push_str("  Offline migration   rename -persist-data to -data, mount /data, retain backup coverage\n");
     }
     summary.push_str(&op.plan.confirmation_summary()?);
     summary.push_str(&quota::summary(&op.plan)?);

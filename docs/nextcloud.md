@@ -11,12 +11,12 @@ container limit is 4 GiB RAM and two vCPUs.
 | Volume on `fast` | Mount | Quota | Contents |
 | --- | --- | --- | --- |
 | `NAME-persist` | `/persist` | 32 GiB | Application configuration and secrets, PostgreSQL, Office state and queues, and Tailscale identity |
-| `NAME-persist-data` | `/persist-data` | 1 TB | Nextcloud data, including files, versions, trash and app data |
+| `NAME-data` | `/data` | 1 TB | Nextcloud data, including files, versions, trash and app data |
 
 Both filesystem volumes must be attached and guarded before the application
 starts. `guest-state prepare --initialize` writes `.incus-service-volume` at
 the root of each volume. Nextcloud's installer writes its own `.ncdata`
-marker in `/persist-data/nextcloud`. Caches and the application root can be
+marker in `/data/nextcloud`. Caches and the application root can be
 recreated. Both volumes belong to the same backup and restore point.
 
 ## Provision and enroll

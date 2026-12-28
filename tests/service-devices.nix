@@ -31,19 +31,19 @@ assert
     path = "/persist";
     source = "app-persist";
   };
-assert !(container ? persist-data);
+assert !(container ? data);
 assert samePool.persist.pool == "fast";
-assert samePool.persist-data.pool == "fast";
-assert samePool.persist.source != samePool.persist-data.source;
+assert samePool.data.pool == "fast";
+assert samePool.persist.source != samePool.data.source;
 assert vm.persist."io.bus" == "virtiofs";
 assert ephemeralTest.persist.dependent == "true";
-assert ephemeralTest.persist-data.dependent == "true";
+assert ephemeralTest.data.dependent == "true";
 assert
-  vm.persist-data == {
+  vm.data == {
     type = "disk";
     pool = "bulk";
-    path = "/persist-data";
-    source = "app-persist-data";
+    path = "/data";
+    source = "app-data";
     "io.bus" = "virtiofs";
   };
 assert rejects {

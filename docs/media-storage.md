@@ -1,10 +1,10 @@
 # Media Library storage
 
-Media Library keeps the service identity `media-sync`. One unprivileged
+Media Library uses the service identity `media-library`. One unprivileged
 container owns the **only** attachment of the Incus ZFS filesystem
 `bulk/library`. Its database, receipts, slot credentials, Tailscale state and
 SFTP identity live on the backed-up fast volume at `/persist`. Its second
-volume is an external disk at `/data`, excluded from Borg. Losing bulk
+volume is an exclusive unbacked filesystem at `/data`, excluded from Borg. Losing bulk
 loses the library. Restoring the private database never restores library bytes.
 
 ## Initial deployment
@@ -75,7 +75,7 @@ No player or user grant is deployed. A future player can import
 [the read-only client](../modules/nixos/library-reader.nix) with its numeric
 uid, gid and online unit name. Provision its private Ed25519 key as
 `/persist/library-reader/identity` and pin the owner's key in
-`known_hosts` for `[media-sync]:2222`. Pass only the base64 field of the
+`known_hosts` for `[media-library]:2222`. Pass only the base64 field of the
 reader public key to `library-pair reader` on the owner. Grant only the
 player tag TCP 2222 to the owner. The separate SFTP jail contains read-only
 binds of published movies and TV. rclone exposes these without a disk cache.
@@ -84,7 +84,7 @@ No playback key is installed by the Arr wizard.
 ## Acceptance
 
 Run `python3 tests/media-storage-live.py` against paired disposable
-`ml89-media-sync`, `ml89-radarr` and `ml89-sonarr` containers on `lab-test`.
+`ml89-media-library`, `ml89-radarr` and `ml89-sonarr` containers on `lab-test`.
 Use test-only Tailscale identities, individual fast persistence volumes and
 the test-only `mc-library` attachment on the owner. The test checks both
 categories and removes only its random fixtures. Remove the test guests and

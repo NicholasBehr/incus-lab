@@ -17,7 +17,7 @@ esac
 nextcloud=http://127.0.0.1:8080
 office=http://127.0.0.1:8081
 curl -fsS "$nextcloud/status.php" | jq -e '.installed and .maintenance == false and .versionstring == "35.0.4"'
-test -s /persist-data/nextcloud/.ncdata
+test -s /data/nextcloud/.ncdata
 curl -fsS "$office/healthcheck" | jq -e '. == true'
 curl -fsS "$nextcloud/office/healthcheck" | jq -e '. == true'
 curl -fsS -o /dev/null "$office/web-apps/apps/api/documents/api.js"
@@ -71,7 +71,7 @@ if [ "$mode" = seed ]; then
     printf '%s' "$payload" | curl -fsS --netrc-file "$netrc" --upload-file - "$dav"
 fi
 test "$(curl -fsS --netrc-file "$netrc" "$dav")" = "$payload"
-test -f "/persist-data/nextcloud/$user/files/nextcloud-smoke.txt"
+test -f "/data/nextcloud/$user/files/nextcloud-smoke.txt"
 
 curl -fsS -X POST "$nextcloud/index.php/login/v2" -H "Host: $fqdn" |
     jq -e --arg prefix "https://$fqdn/" '(.login | startswith($prefix)) and (.poll.endpoint | startswith($prefix))'

@@ -4,7 +4,7 @@
   serviceRustPlatform ? rustPlatform,
 }:
 serviceRustPlatform.buildRustPackage {
-  pname = "media-sync";
+  pname = "media-library";
   version = "0.1.0";
   src = lib.fileset.toSource {
     root = ./.;

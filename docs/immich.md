@@ -72,7 +72,7 @@ be lost when recovering the previous root and data together.
 | Mount | Initial pool | Quota | Contents |
 | --- | --- | --- | --- |
 | `/persist` | `fast` | 32 GiB | PostgreSQL 19, Redis append-only queue, application state and Tailscale identity |
-| `/persist-data` | `fast` | 1 TB | Complete managed media tree including uploads, originals, profile pictures, previews, thumbnails and transcoded videos |
+| `/data` | `fast` | 1 TB | Complete managed media tree including uploads, originals, profile pictures, previews, thumbnails and transcoded videos |
 
 Validate both mounts and their service identity markers before starting any
 writer. If either mount is missing or incorrect, fail startup without creating

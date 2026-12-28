@@ -10,13 +10,13 @@ let
   ids = {
     radarr = 1901;
     sonarr = 1902;
-    sync = 1904;
+    library = 1904;
     reader = 1905;
   };
   id = ids.${role};
   account = "media-${role}";
   extra =
-    if role == "sync" then
+    if role == "library" then
       [
         "radarr"
         "sonarr"
@@ -31,7 +31,7 @@ assert
   || (project == "test" && source != "library" && builtins.match "[a-zA-Z0-9-]+" source != null);
 {
   devices =
-    if role != "sync" then
+    if role != "library" then
       { }
     else
       {
@@ -60,9 +60,9 @@ assert
     User = account;
     Group = account;
     SupplementaryGroups = map (name: "media-${name}") extra;
-    UMask = if role == "sync" then "0077" else "0027";
+    UMask = if role == "library" then "0077" else "0027";
     ExecStartPre =
-      if role == "sync" then
+      if role == "library" then
         [ "${mediaStoragePackage}/bin/media-storage check-writer ${project} ${source}" ]
       else
         [ ];

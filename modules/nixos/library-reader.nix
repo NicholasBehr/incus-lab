@@ -11,7 +11,7 @@ let
   config = pkgs.writeText "reader.conf" ''
     [library]
     type = sftp
-    host = media-sync
+    host = media-library
     port = 2222
     user = media-reader
     key_file = ${keys}/identity

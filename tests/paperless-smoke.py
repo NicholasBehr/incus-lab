@@ -41,8 +41,8 @@ def django(code):
 
 def manifest():
     return {
-        str(p.relative_to('/persist-data/media')): hashlib.sha256(p.read_bytes()).hexdigest()
-        for p in Path('/persist-data/media/documents/originals').rglob('*') if p.is_file()
+        str(p.relative_to('/data/media')): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in Path('/data/media/documents/originals').rglob('*') if p.is_file()
     }
 
 
@@ -96,7 +96,7 @@ if mode in ('seed', 'extend'):
     pdf += f'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode()
     response = session.post('http://127.0.0.1:8000/api/documents/post_document/', files={'document': ('digital.pdf', pdf, 'application/pdf')}, timeout=30)
     response.raise_for_status()
-    consume = Path('/persist-data/consume')
+    consume = Path('/data/consume')
     # Image-only scan: exercise the actual OCR stack and both language packs.
     image = Image.new('RGB', (1800, 1200), 'white')
     fontpath = next(Path('/run/current-system/sw/share/fonts').rglob('DejaVuSans.ttf'), None)

@@ -1,6 +1,7 @@
 { lib, guest }:
 let
   c = guest.config;
+  deployment = import ../guests/paperless/deployment.nix;
   serve = c.systemd.services.service-tailscale-serve;
   guard = "incus-guest-persistence.service";
   services = [
@@ -24,7 +25,7 @@ assert c.boot.isContainer;
 assert builtins.elem guest.pkgs.jq c.environment.systemPackages;
 assert c.services.incusGuestPersistence.identityFromIncus;
 assert c.services.incusGuestPersistence.secondary;
-assert import ./service-data.nix { inherit guest; };
+assert deployment.volumes.data.backup;
 assert c.services.incusGuestPersistence.project == null;
 assert builtins.all (name: builtins.elem guard c.systemd.services.${name}.requires) services;
 assert builtins.elem "paperless-state.service" c.systemd.services.paperless-secret-key.requires;

@@ -312,7 +312,7 @@ pub fn plan(config: &Config, project: &str, name: &str) -> Result<Plan> {
                 let role = v["mount"]
                     .as_str()
                     .and_then(|s| s.strip_prefix('/'))
-                    .filter(|s| matches!(*s, "persist" | "persist-data"))
+                    .filter(|s| matches!(*s, "persist" | "persist-data" | "data"))
                     .ok_or("invalid retained role")?;
                 let pool = v["pool"]
                     .as_str()

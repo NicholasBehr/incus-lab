@@ -366,8 +366,8 @@ fn preflight_create(
     storage::pools(project, &spec.volumes)?;
     storage::check_create(project, &spec)?;
     spec.check_render_host(project)?;
-    spec.check_library(project)?;
-    spec.check_library_owner(project, None)?;
+    spec.check_unbacked_data(project)?;
+    spec.check_unbacked_data_owner(project, None)?;
     // Listing positively establishes absence; a permission/network error cannot mean "new".
     let instances = query(project, "instances")?;
     require(
@@ -443,7 +443,7 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
         },
     )?;
     spec.attach_render_device(project, name)?;
-    spec.attach_library(project, name)?;
+    spec.attach_unbacked_data(project, name)?;
     for (role, volume) in &spec.volumes {
         let mut disk = incus(project);
         disk.args([

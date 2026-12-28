@@ -242,7 +242,7 @@ fn guest_data(t: Topic, g: &Value, report: &Value) -> Value {
                 .as_object()
                 .into_iter()
                 .flatten()
-                .filter(|(n, _)| matches!(n.as_str(), "root" | "persist" | "persist-data"))
+                .filter(|(n, _)| matches!(n.as_str(), "root" | "persist" | "persist-data" | "data"))
                 .map(|(n, d)| (n.clone(), pick(d, &["usage", "total"])))
                 .collect();
             json!({"cpu_ns":state["cpu"]["usage"],"memory_bytes":state["memory"]["usage"],"memory_limit_bytes":state["memory"]["total"],"network":network(&state["network"]),"disks":disks})

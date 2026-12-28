@@ -110,15 +110,15 @@ when retaining shutdown snapshots. For [recovery](restore.md) also allow memory
 quota for the stopped original and its replacement.
 
 Use `fast` for root disks and each production service's required `/persist`
-filesystem volume. An optional, service-owned `/persist-data` volume may live
+filesystem volume. An optional, service-owned `/data` volume may live
 on `fast` or `bulk`. Large shared libraries and other data owned outside the
 service belong on separate external storage, normally mounted at `/data`, and
 are excluded from service backup. For example, create a service-owned secondary
 volume on `bulk` with an explicit size:
 
 ```sh
-incus storage volume create bulk app-persist-data --project prod size=100GiB
-incus storage volume attach bulk app-persist-data app /persist-data --project prod
+incus storage volume create bulk app-data --project prod size=100GiB
+incus config device add app data disk pool=bulk source=app-data path=/data --project prod
 ```
 
 First create and attach the mandatory `app-persist` filesystem volume on

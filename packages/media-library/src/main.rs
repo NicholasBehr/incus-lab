@@ -248,7 +248,7 @@ fn config() -> Result<Option<Value>> {
     let m = fs::symlink_metadata("slot.json")?;
     check(
         m.is_file() && m.mode() & 0o077 == 0 && m.uid() == 1904,
-        "slot.json must be private to media-sync",
+        "slot.json must be private to media-library",
     )?;
     let v = serde_json::from_slice(&fs::read("slot.json")?)?;
     api::validate(&v)?;
@@ -287,9 +287,9 @@ fn main() -> Result<()> {
     if matches!(mode.as_str(), "receive" | "links") {
         return enroll::dispatch(&mode, &env::args().nth(2).ok_or("missing role")?);
     }
-    env::set_current_dir("/persist/media-sync")?;
+    env::set_current_dir("/persist/media-library")?;
     if mode == "health" {
-        let stamp = fs::read_to_string("/run/media-sync/ready")?.parse::<u64>()?;
+        let stamp = fs::read_to_string("/run/media-library/ready")?.parse::<u64>()?;
         check(
             now()?.saturating_sub(stamp) < 180,
             "worker heartbeat expired",
@@ -339,8 +339,8 @@ fn main() -> Result<()> {
             }
         }
         if healthy {
-            fs::write("/run/media-sync/next", now()?.to_string())?;
-            fs::rename("/run/media-sync/next", "/run/media-sync/ready")?;
+            fs::write("/run/media-library/next", now()?.to_string())?;
+            fs::rename("/run/media-library/next", "/run/media-library/ready")?;
         }
         std::thread::sleep(Duration::from_secs(60));
     }

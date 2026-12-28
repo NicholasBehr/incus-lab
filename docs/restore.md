@@ -116,7 +116,7 @@ Never recursively remove the staging directory while it contains mounts.
 
 The old service is gracefully stopped and retained with `boot.autostart=false`
 and every NIC masked by a `none` device. Its volumes are renamed `RETAINED_INSTANCE-persist` /
-`RETAINED_INSTANCE-persist-data` and reattached;
+`RETAINED_INSTANCE-data` and reattached;
 unattached volumes with the original canonical names are also retained. Fresh
 canonical volumes and an instance from the selected image receive the restored
 data. Container volume idmaps are passed to Incus for UID/GID and ACL translation
@@ -168,7 +168,7 @@ place real production credentials or identities in a test project.
    restore script; reconcile any pending capture before changing attachments.
 3. Provision a fresh instance from the matching pinned root and fresh,
    independent Incus ZFS filesystem volumes. `/persist` must be on `fast`;
-   `/persist-data` may be on `fast` or `bulk`, regardless of its original pool.
+   `/data` may be on `fast` or `bulk`, regardless of its original pool.
    Preserve canonical names and device paths. For VMs use explicit VirtioFS and
    the exclusive mmap opt-in in the service contract. Keep application startup
    fenced until restored volume markers and mounts pass validation.

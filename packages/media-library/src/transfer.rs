@@ -319,7 +319,7 @@ mod tests {
     use super::*;
     #[test]
     fn publication_never_replaces_an_existing_release() {
-        let dir = env::temp_dir().join(format!("media-sync-{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("media-library-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let from = dir.join("new");
         let to = dir.join("old");

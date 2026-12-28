@@ -7,10 +7,10 @@ name:
   ...
 }:
 let
-  sync = name == "media-sync";
+  sync = name == "media-library";
   library = name != "prowlarr";
   storage = pkgs.callPackage ../../packages/media-storage/package.nix { };
-  role = if sync then "sync" else name;
+  role = if sync then "library" else name;
   contract = import ../../lib/media-storage.nix storage {
     inherit role;
     project = "prod";
@@ -27,7 +27,7 @@ let
       .${name};
   localUrl = "http://127.0.0.1:${port}";
   dir = "/persist/${name}";
-  worker = pkgs.callPackage ../../packages/media-sync/package.nix { };
+  worker = pkgs.callPackage ../../packages/media-library/package.nix { };
   template = pkgs.writeText "initial-config.xml" ''
     <Config>
       <BindAddress>127.0.0.1</BindAddress>
@@ -71,13 +71,13 @@ let
           ) "${pkgs.coreutils}/bin/cp --no-clobber --no-preserve=mode ${template} ${dir}/config.xml";
         ExecStart =
           if sync then
-            "${worker}/bin/media-sync ${if offline then "offline" else "run"}"
+            "${worker}/bin/media-library ${if offline then "offline" else "run"}"
           else
             "${pkgs.${name}}/bin/${
               lib.toUpper (builtins.substring 0 1 name)
             }${builtins.substring 1 (-1) name} -nobrowser -data=${dir}";
       }
-      // lib.optionalAttrs sync { RuntimeDirectory = "media-sync"; }
+      // lib.optionalAttrs sync { RuntimeDirectory = "media-library"; }
       // lib.optionalAttrs (sync && !offline) {
         AmbientCapabilities = [ "CAP_CHOWN" ];
         CapabilityBoundingSet = [ "CAP_CHOWN" ];
@@ -184,7 +184,7 @@ in
     checks.application =
       if sync then
         [
-          "${worker}/bin/media-sync"
+          "${worker}/bin/media-library"
           "health"
         ]
       else

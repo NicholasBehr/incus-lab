@@ -24,7 +24,7 @@
     "tag:prowlarr": ["group:infra-admins"],
     "tag:radarr": ["group:infra-admins"],
     "tag:sonarr": ["group:infra-admins"],
-    "tag:media-sync": ["group:infra-admins"],
+    "tag:media-library": ["group:infra-admins"],
     "tag:recyclarr": ["group:infra-admins"],
     "tag:jellyfin": ["group:infra-admins"]
   },
@@ -70,7 +70,7 @@
     // SFTP only. No guest shell or Tailscale SSH.
     {
       "src": ["tag:radarr", "tag:sonarr"],
-      "dst": ["tag:media-sync"],
+      "dst": ["tag:media-library"],
       "ip": ["tcp:2222"]
     },
 
@@ -81,7 +81,7 @@
       "ip": ["tcp:443"]
     },
     {
-      "src": ["tag:prowlarr", "tag:media-sync", "tag:recyclarr"],
+      "src": ["tag:prowlarr", "tag:media-library", "tag:recyclarr"],
       "dst": ["tag:radarr", "tag:sonarr"],
       "ip": ["tcp:443"]
     },
@@ -115,16 +115,16 @@
       "src": "NicholasBehr@github",
       "proto": "tcp",
       "accept": ["tag:incus-host:22", "tag:incus-host:443", "tag:radarr:443", "tag:immich:443", "tag:nextcloud:443"],
-      "deny": ["tag:incus-host:8443", "tag:radarr:22", "tag:media-sync:22"]
+      "deny": ["tag:incus-host:8443", "tag:radarr:22", "tag:media-library:22"]
     },
     {
       "src": "tag:radarr",
       "proto": "tcp",
-      "accept": ["tag:media-sync:2222"],
-      "deny": ["tag:media-sync:22", "tag:sonarr:2222"]
+      "accept": ["tag:media-library:2222"],
+      "deny": ["tag:media-library:22", "tag:sonarr:2222"]
     },
     {
-      "src": "tag:media-sync",
+      "src": "tag:media-library",
       "proto": "tcp",
       "accept": ["tag:radarr:443", "tag:sonarr:443"],
       "deny": ["tag:incus-host:443", "tag:kafka:9092"]

@@ -12,7 +12,11 @@
     pool = "fast";
     size = "4GiB";
   };
-  media_library = true;
+  volumes.data = {
+    pool = "bulk";
+    source = "library";
+    backup = false;
+  };
   nesting = false;
   cpu = "1";
   memory = "1GiB";

@@ -6,7 +6,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const ROLES: [&str; 5] = ["radarr", "sonarr", "prowlarr", "media-sync", "recyclarr"];
+const ROLES: [&str; 5] = ["radarr", "sonarr", "prowlarr", "media-library", "recyclarr"];
 
 fn prompt(label: &str, default: &str, hidden: bool) -> Result<String> {
     eprint!("{label}");
@@ -70,20 +70,20 @@ fn target(status: &Value) -> Result<String> {
 // consume the next request. No operator input is interpolated into the command.
 fn wiring() -> String {
     let mut script = String::from("set -eo pipefail");
-    for role in ROLES.into_iter().chain(["media-sync"]) {
+    for role in ROLES.into_iter().chain(["media-library"]) {
         script.push_str(&format!("; printf {role}:; head -n 1 | /run/current-system/sw/bin/incus --force-local --project prod exec {role} -T -- /run/current-system/sw/bin/media-enrollment-receive"));
     }
     for (role, action) in [
         ("radarr", "public"),
         ("sonarr", "public"),
-        ("media-sync", "public"),
-        ("media-sync", "authorize"),
+        ("media-library", "public"),
+        ("media-library", "authorize"),
         ("radarr", "connect"),
         ("sonarr", "connect"),
     ] {
         script.push_str(&format!("; printf {role}:; head -n 1 | /run/current-system/sw/bin/incus --force-local --project prod exec {role} -T -- /run/current-system/sw/bin/library-pair {action}"));
     }
-    for role in ["media-sync", "radarr", "sonarr", "recyclarr", "prowlarr"] {
+    for role in ["media-library", "radarr", "sonarr", "recyclarr", "prowlarr"] {
         script.push_str(&format!("; printf {role}:; head -n 1 | /run/current-system/sw/bin/incus --force-local --project prod exec {role} -T -- /run/current-system/sw/bin/media-enrollment-receive"));
     }
     format!("/run/wrappers/bin/sudo -k -S -p authenticate: /run/current-system/sw/bin/bash -c '{script}' 2>&1")
@@ -226,7 +226,7 @@ fn main() -> Result<()> {
     slot["sftp_root"] = json!(sftp_root);
     slot["fingerprint"] = json!(pin);
 
-    relay.send("media-sync", "probe", &slot)?;
+    relay.send("media-library", "probe", &slot)?;
     if prompt(
         "Apply this configuration to the five guests? Type APPLY",
         "cancel",
@@ -237,12 +237,12 @@ fn main() -> Result<()> {
     }
     let movies = relay.pair("radarr", "public")?;
     let tv = relay.pair("sonarr", "public")?;
-    let library = relay.pair("media-sync", "public")?;
-    relay.pair("media-sync", &format!("{movies} {tv}"))?;
+    let library = relay.pair("media-library", "public")?;
+    relay.pair("media-library", &format!("{movies} {tv}"))?;
     for manager in ["radarr", "sonarr"] {
         relay.pair(manager, &library)?;
     }
-    relay.send("media-sync", "apply", &slot)?;
+    relay.send("media-library", "apply", &slot)?;
     for role in ["radarr", "sonarr"] {
         relay.send(role, "apply", &client)?;
     }

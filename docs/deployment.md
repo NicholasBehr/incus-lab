@@ -206,15 +206,16 @@ The image's exact source revision declares each owned volume independently:
 ```nix
 volumes = {
   persist = { pool = "fast"; size = "32GiB"; };
-  persist-data = { pool = "fast"; size = "2TB"; };
+  data = { pool = "fast"; size = "2TB"; backup = true; };
 };
 ```
 
-`persist` is mandatory and stays on `fast`; `persist-data` is optional and may
+`persist` is mandatory and stays on `fast`; `data` is optional and may
 use `fast` or `bulk`. Sizes are positive integers with decimal or binary units;
 `2TB` is 2,000,000,000,000 bytes, while `2TiB` is 2,199,023,255,552 bytes.
-The guest must guard both mounts when both are declared. Canonical active volume
-names are always `NAME-persist` and `NAME-persist-data`. Production volumes are
+The guest must guard both mounts when both are declared. Protected volume names
+are `NAME-persist` and `NAME-data`. For unbacked data, declare a fixed
+source instead of a size as described in the [storage contract](service-contract.md#upgrading-existing-data-volumes). Production volumes are
 independent filesystem volumes, never dependent on instance deletion.
 
 Build and import the revision containing the new quota, then rotate:
@@ -268,7 +269,7 @@ existing Incus snapshot descriptions and instance configuration; interrupted
 operations use the existing lifecycle journal. Off-host recovery when local
 snapshots are unavailable uses the same `backup-guests restore` command with Borg credentials; see [recovery](restore.md).
 
-The CLI supports guarded containers with `/persist` and optional `/persist-data`.
+The CLI supports guarded containers with `/persist` and optional `/data`.
 VM deployment, arbitrary devices, and adding/removing persistence roles require
 separate complete lifecycle support; they are refused. All volumes in a declared
 service are handled together; this does not expand backup discovery to external
@@ -281,8 +282,8 @@ and lock file. The build adds the source revision to the image metadata so even
 identical roots from different commits have distinct fingerprints.
 
 Inside the guest, `/persist` holds application configuration, databases, secrets,
-Tailscale identity and the existing volume identity marker. `/persist-data` holds
-service-owned files and its volume identity marker. Both volume trees are
+Tailscale identity and the existing volume identity marker. `/data` holds
+service-owned files and its volume identity marker. Only protected volume trees are
 archived together. Backup-generated metadata is added beside them in the Borg
 archive, not written into either guest volume: `manifest.json`,
 `config/instance.yaml`, `config/expanded.yaml` and `config/volumes.json`. These

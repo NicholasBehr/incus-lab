@@ -216,6 +216,45 @@ fn reverse_limits(resources: &ResourcePlan, guest: &Value) -> Result<ResourcePla
     })
 }
 
+// Keep the shutdown pair under its original names. Reverse the rename
+// before GUID-checked rollback. A partial rename cannot release the fence.
+fn rename_data(plan: &StoragePlan, from: &str, to: &str) -> Result<()> {
+    let (p, n) = (&plan.project, &plan.instance);
+    let row = query(p, &format!("instances/{n}"))?;
+    let pool = &plan.to["persist-data"].pool;
+    let old = format!("{n}-{from}");
+    let new = format!("{n}-{to}");
+    require(
+        row["status"] == "Stopped"
+            && row["config"]["boot.autostart"] == "false"
+            && row["devices"]["eth0"]["type"] == "none"
+            && row["config"]["volatile.uuid"] == plan.source.uuid
+            && row["devices"][from]["source"] == old
+            && row["devices"][from]["pool"] == *pool
+            && row["expanded_devices"][to].is_null(),
+        "data migration lost its fence or device",
+    )?;
+    storage::absent(p, pool, &new)?;
+    let guid = crate::local::zfs("guid", &storage::dataset(p, pool, &old)?)?;
+    execute(incus(p).args(["config", "device", "remove", n, from]))?;
+    execute(incus(p).args(["storage", "volume", "rename", pool, &old, &new]))?;
+    require(
+        crate::local::zfs("guid", &storage::dataset(p, pool, &new)?)? == guid,
+        "renamed data filesystem changed",
+    )?;
+    execute(incus(p).args([
+        "config",
+        "device",
+        "add",
+        n,
+        to,
+        "disk",
+        &format!("pool={pool}"),
+        &format!("source={new}"),
+        &format!("path=/{to}"),
+    ]))
+}
+
 pub(super) fn run(op: &Operation, mut record: Recovery) -> Result<()> {
     let plan = &op.plan;
     let (p, n) = (&plan.project, &plan.instance);
@@ -240,9 +279,15 @@ pub(super) fn run(op: &Operation, mut record: Recovery) -> Result<()> {
         storage::snapshot(p, n, &record.point, &record)
     })?;
     let checkpoint = trial::prepare(plan, record)?;
-    let library = media::LibrarySnapshot::capture(&op.spec, plan, &record.point)?;
+    let temporary = data::DataSnapshot::capture(&op.spec, plan, &record.point)?;
     let resources = plan.resources.as_ref().ok_or("missing approved limits")?;
-    let candidate = || -> Result<()> {
+    let mut renamed = plan.to.clone();
+    let migrate = renamed.contains_key("persist-data") && op.spec.volumes.contains_key("data");
+    if migrate {
+        let data = renamed.remove("persist-data").unwrap();
+        renamed.insert("data".into(), data);
+    }
+    let mut candidate = || -> Result<()> {
         fence.check(
             &op.previous,
             &plan.source.image,
@@ -251,6 +296,10 @@ pub(super) fn run(op: &Operation, mut record: Recovery) -> Result<()> {
         )?;
         if !resources.changes.is_empty() {
             apply_resources(p, n, resources)?;
+        }
+        if migrate {
+            rename_data(plan, "persist-data", "data")?;
+            fence.layout = &renamed;
         }
         phase(n, "Isolated rebuild", || {
             timed(&format!("rebuilding isolated root for {p}/{n}"), || {
@@ -271,6 +320,10 @@ pub(super) fn run(op: &Operation, mut record: Recovery) -> Result<()> {
             n,
             &[format!("user.service.failed-upgrade={}", plan.target_image)],
         )?;
+        if migrate && fence.layout.contains_key("data") {
+            rename_data(plan, "data", "persist-data")?;
+            fence.layout = &plan.to;
+        }
         trial::recover(p, n, record, &op.previous, &checkpoint)?;
         if !resources.changes.is_empty() {
             fence.check(
@@ -285,14 +338,14 @@ pub(super) fn run(op: &Operation, mut record: Recovery) -> Result<()> {
         let old = &plan.source;
         fence.boot(&op.previous, &old.image, &old.revision)?;
         fence.commit(&op.previous, &old.image, &old.revision)?;
-        if let Some(snapshot) = library {
+        if let Some(snapshot) = temporary {
             snapshot.release(plan, &op.previous)?;
         }
         emit(n, Event::RolledBack);
         return Err(format!("{n} isolated upgrade failed ({error}), paired rollback completed. Inspect and resolve the lifecycle marker before retrying").into());
     }
     fence.commit(&op.spec, &plan.target_image, &op.revision)?;
-    if let Some(snapshot) = library {
+    if let Some(snapshot) = temporary {
         snapshot.release(plan, &op.spec)?;
     }
     set(

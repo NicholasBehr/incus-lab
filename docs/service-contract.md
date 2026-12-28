@@ -33,7 +33,7 @@ T3 demonstrates impermanence mappings and packaged skills.
 | --- | --- |
 | Production instance | `prod/<name>`, non-ephemeral, replaceable root |
 | Primary custom volume | `fast/<name>-persist`, filesystem, mounted at `/persist` |
-| Optional secondary | `fast` or `bulk`, `<name>-persist-data`, mounted at `/persist-data` |
+| Optional secondary | `fast` or `bulk`, `<name>-data` for protected data, mounted at `/data` |
 | Marker in each volume | `.incus-service-volume`: `PROJECT:NAME:ROLE:NAME-ROLE` |
 | External data | Read-only by default, independently managed and excluded from service backups |
 
@@ -63,15 +63,40 @@ mount as a communication channel during an offline trial.
 ### Service-facing data path
 
 Applications use `/persist` for private state and `/data` for optional data.
-The source determines protection. Immich, Paperless and Nextcloud expose
-their existing verified `/persist-data` filesystem at `/data` with a guest
-bind mount. Their canonical Incus devices, archive roles, markers and
-recovery procedures stay unchanged. Startup verifies that both names
-resolve to the same directory. Nextcloud keeps its literal storage ID for
-database compatibility. A normal root upgrade activates this migration,
-with no file copy, manual volume rename or deletion of backups.
-Guests with only private state need no second volume. A library network
-mount or the external library disk does not participate in these backups.
+Declare exactly one protection policy when a second disk is required.
+
+- `volumes.data = { pool = "fast"; size = "100GiB"; backup = true; };`
+  provisions an exclusive filesystem named `<instance>-data` on fast or bulk.
+  The guest validates both markers. Both disks participate in Borg, the
+  shutdown snapshot and paired rollback. The internal Borg stream retains
+  its `volumes/persist-data` key so existing recovery points remain readable.
+- `volumes.data = { pool = "bulk"; source = "library"; backup = false; };`
+  attaches a separately provisioned exclusive filesystem to Media Library.
+  Other unprivileged, non-nested containers may use `<kind>-scratch` on
+  fast or bulk. Bind access to the exact source in that guest. Keep it
+  inaccessible during offline health. The upgrade takes a temporary snapshot
+  while stopped, removes it after successful health and never automatically
+  rolls it back. Neither Borg nor service removal owns those bytes.
+- Network views such as Radarr and Sonarr SSHFS are guest mounts. They
+  grant no Incus disk access and never enter the client backup.
+
+#### Upgrading existing data volumes
+
+Install the matching host tools first. Review `deploy upgrade NAME --plan`
+for Immich, Nextcloud and Paperless individually. The 4.0.0 change requires
+manual approval. The host accepts previous revisions and their archives.
+After a verified backup and shutdown snapshots it renames the secondary
+filesystem and changes the device while fenced. The guest rewrites only its
+own exact legacy marker. Nextcloud updates storage paths in PostgreSQL,
+preserving numeric IDs. A collision aborts the transaction.
+
+On isolated health failure the host reverses the rename before restoring
+the shutdown pair. A partial rename or a GUID mismatch leaves the guest
+fenced. Inspect both names, the lifecycle journal and snapshots before
+recovery. Never initialize a populated volume or clear the journal to retry.
+After network release, preserve new writes. Recover an older layout only
+with its matching root and backups on an empty destination. Verify the new
+post-upgrade point before allowing normal retention to expire older backups.
 
 ## Credential enrollment
 
@@ -133,9 +158,8 @@ For `deploy-guest`, add a standalone, data-only `guests/<kind>/deployment.nix`
 using T3's schema. The CLI reads it from the imported image's exact Git revision
 and evaluates it in restricted mode. Declare sizing, profile, nesting and health
 checks as argv arrays. Declare `volumes.persist = { pool = "fast"; size = "32GiB"; };`
-and optional `volumes.persist-data` with its own `pool` (`fast` or `bulk`) and
-`size`. Arbitrary mounts and changes to the set of roles fail closed. Keep
-lifecycle behavior in the shared Rust package. Every owned volume belongs
+and optional `volumes.data` with an explicit `backup` boolean as above. Arbitrary mounts and changes to the set of roles fail closed. Keep
+lifecycle behavior in the shared Rust package. Every protected volume belongs
 to the same pre-upgrade snapshot set and off-host backup.
 
 Schema 2 requires a `backup` declaration. Declare `mode = "scheduled"` with

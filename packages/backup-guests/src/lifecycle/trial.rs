@@ -7,7 +7,15 @@ pub fn budget(reviews: &[upgrade::Review]) -> Result<()> {
     for review in reviews {
         let name = &review.service;
         let target = review.route.steps.first().ok_or("empty upgrade route")?;
-        space.add(name, &target.spec.volumes, review.route.steps.len())?;
+        let mut layout = target.spec.volumes.clone();
+        if layout.contains_key("data")
+            && !query("prod", &format!("instances/{name}"))?["expanded_devices"]["persist-data"]
+                .is_null()
+        {
+            let data = layout.remove("data").unwrap();
+            layout.insert("persist-data".into(), data);
+        }
+        space.add(name, &layout, review.route.steps.len())?;
     }
     space.check()
 }

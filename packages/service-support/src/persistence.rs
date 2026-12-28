@@ -131,7 +131,7 @@ pub fn empty_directory_tree(root: &Path) -> Result<bool, String> {
 pub fn check_mount(m: &Persistence) -> Result<(), String> {
     check_volume(m, "persist")?;
     if m.secondary {
-        check_volume(m, "persist-data")?;
+        check_volume(m, "data")?;
     }
     Ok(())
 }
@@ -237,7 +237,7 @@ impl Persistence {
 
     pub fn roles(&self) -> Vec<&'static str> {
         if self.secondary {
-            vec!["persist", "persist-data"]
+            vec!["persist", "data"]
         } else {
             vec!["persist"]
         }

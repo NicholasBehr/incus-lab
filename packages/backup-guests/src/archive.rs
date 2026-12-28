@@ -102,6 +102,8 @@ impl Manifest {
                 .ok_or("manifest contains a volume outside recovery point")?;
             let (mount, path) = if volume.source == format!("{}-persist", journal.instance) {
                 ("/persist", "volumes/persist")
+            } else if volume.source == format!("{}-data", journal.instance) {
+                ("/data", "volumes/persist-data")
             } else {
                 ("/persist-data", "volumes/persist-data")
             };

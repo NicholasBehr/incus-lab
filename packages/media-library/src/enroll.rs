@@ -89,7 +89,7 @@ pub fn dispatch(mode: &str, role: &str) -> Result<()> {
     check(
         matches!(
             role,
-            "radarr" | "sonarr" | "prowlarr" | "media-sync" | "recyclarr"
+            "radarr" | "sonarr" | "prowlarr" | "media-library" | "recyclarr"
         ),
         "unknown service",
     )?;
@@ -138,7 +138,7 @@ pub fn dispatch(mode: &str, role: &str) -> Result<()> {
     }
     let c = &req["config"];
     check(
-        action == "apply" || (role == "media-sync" && action == "probe"),
+        action == "apply" || (role == "media-library" && action == "probe"),
         "invalid operation",
     )?;
     if role != "radarr" && role != "sonarr" {
@@ -147,7 +147,7 @@ pub fn dispatch(mode: &str, role: &str) -> Result<()> {
         }
     }
     match role {
-        "media-sync" => seedbox(c.clone(), action == "apply")?,
+        "media-library" => seedbox(c.clone(), action == "apply")?,
         "recyclarr" => {
             let (radarr, rk) = manager(c, "radarr")?;
             let (sonarr, sk) = manager(c, "sonarr")?;

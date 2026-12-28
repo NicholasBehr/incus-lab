@@ -114,6 +114,9 @@ fn role(
 ) -> Result<(&'static str, &'static str), String> {
     if intent.volume == format!("{}-persist", journal.instance) {
         Ok(("persist", "/persist"))
+    } else if intent.volume == format!("{}-data", journal.instance) {
+        // Keep the Borg stream format stable across the Incus role rename.
+        Ok(("persist-data", "/data"))
     } else if intent.volume == format!("{}-persist-data", journal.instance) {
         Ok(("persist-data", "/persist-data"))
     } else {
@@ -376,7 +379,7 @@ impl Stage {
                 continue;
             }
             match device.get("path").map(String::as_str) {
-                Some("/persist" | "/persist-data") => {
+                Some(path) if volumes.iter().any(|v| v.mount == path) => {
                     persistence_devices.insert(name, device);
                 }
                 Some("/") => {}
