@@ -8,7 +8,7 @@
 let
   nextcloudHome = "/run/nextcloud";
   persistentConfig = "/persist/nextcloud/config/config.php";
-  nextcloudData = "/persist-data/nextcloud";
+  nextcloudData = "/data/nextcloud";
   hostFile = "/run/nextcloud-identity/fqdn";
   nextcloudPort = 8080;
   officePort = 8081;
@@ -61,6 +61,7 @@ let
 in
 {
   imports = [
+    ../../modules/nixos/service-data.nix
     (modulesPath + "/virtualisation/lxc-container.nix")
     (modulesPath + "/virtualisation/lxc-image-metadata.nix")
     ../../modules/nixos/guest-persistence.nix
@@ -158,7 +159,8 @@ in
       "pm.max_requests" = 500;
     };
     settings = {
-      datadirectory = nextcloudData;
+      # Nextcloud indexes local storage by this literal path. Keep its existing ID.
+      datadirectory = "/persist-data/nextcloud";
       log_type = "errorlog";
       maintenance_window_start = 2; # UTC, after the scheduled backup start in Zurich.
       trusted_proxies = [ "127.0.0.1" ];

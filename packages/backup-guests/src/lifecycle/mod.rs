@@ -870,6 +870,7 @@ fn operation(
     validate_instance(&old, project, name, &spec)?;
     spec.check_render_host(project)?;
     spec.check_library(project)?;
+    spec.check_library_owner(project, Some(name))?;
     // Use one action name for the plan and its subsequently locked execution.
     plan.operation = action.into();
     if action == "upgrade" {

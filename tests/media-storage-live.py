@@ -1,84 +1,68 @@
-"""Exercise four pre-provisioned disposable containers. See docs/media-storage.md."""
+"""Acceptance on three paired, disposable test images. See docs/media-storage.md."""
 import json
 import secrets
 import subprocess
 
+PREFIX = "ml89-"
 INCUS = ["incus", "--project", "test"]
-PREFIX = "lab-test:mc-"
-VOLUME = "mc-library"
 
 
 def run(role, script):
     subprocess.run(
-        [*INCUS, "exec", PREFIX + role, "-T", "--", "/run/current-system/sw/bin/bash", "-eu"],
-        input="export PATH=/run/current-system/sw/bin\n" + script, text=True, check=True,
+        [*INCUS, "exec", "lab-test:" + PREFIX + role, "-T", "--", "bash", "-eu"],
+        input=script, text=True, check=True, timeout=45,
     )
 
 
-for role in ("reader", "movies", "tv", "sync"):
-    config = json.loads(subprocess.check_output(
-        [*INCUS, "list", "lab-test:", "mc-" + role, "--format=json"]
+def check_instances():
+    rows = json.loads(subprocess.check_output(
+        [*INCUS, "list", "lab-test:", PREFIX, "--format=json"]
     ))
-    if len(config) != 1 or config[0]["name"] != "mc-" + role:
-        raise RuntimeError("unexpected test instance")
-    device = config[0]["expanded_devices"]["data"]
-    expected = dict(type="disk", source=VOLUME, pool="bulk", path="/data")
-    if not expected.items() <= device.items() or device.get("dependent") == "true":
-        raise RuntimeError(f"unexpected disk on {role}")
-    mode = "reader" if role == "reader" else "writer"
-    run(role, f"/root/media-storage check-{mode} test {VOLUME}")
-    wrong = "writer" if role == "reader" else "reader"
-    run(role, f"""
-        if /root/media-storage check-{wrong} test {VOLUME}; then exit 1; fi
-        if /root/media-storage check-{mode} test wrong-volume; then exit 1; fi
-    """)
+    for role in ("media-sync", "radarr", "sonarr"):
+        guest, = [g for g in rows if g["name"] == PREFIX + role]
+        assert guest["config"]["user.service.project"] == "test"
+        assert guest["config"]["user.service.kind"] == role
+        assert guest["expanded_config"]["security.privileged"] == "false"
+        disks = {d["path"]: d for d in guest["expanded_devices"].values() if d["type"] == "disk"}
+        assert disks["/persist"]["source"] == PREFIX + role + "-persist"
+        if role == "media-sync":
+            assert disks["/data"]["source"] == "mc-library"
+            assert disks["/data"]["pool"] == "bulk"
+        else:
+            assert "/data" not in disks
 
-# Use unique fixture names and never remove data recursively.
-name = "fixture-" + secrets.token_hex(12)
-for category, other, uid in [("movies", "tv", 1901), ("tv", "movies", 1902)]:
-    stage = f"/data/.incoming/{name}"
-    release = f"/data/torrents/{category}/{name}"
-    library = f"/data/media/{category}/{name}"
-    sync = "setpriv --reuid=1904 --regid=1904 --groups=1901,1902"
-    run("sync", f"""
-        {sync} bash -eu -c '
-            mkdir -m 770 {stage}
-            echo {name} > {stage}/file
-            chgrp {uid} {stage} {stage}/file
-            chmod 664 {stage}/file
-            test ! -e {release}
-            mv -Tn {stage} {release}
-            test ! -e {stage}
-            test ! -x /data/media/{category}
-        '
+
+def exercise(role, cat, other):
+    token = secrets.token_hex(12)
+    source = f"/data/{cat}/torrents/{cat}/{token}"
+    target = f"/data/{cat}/media/{cat}/{token}"
+    run("media-sync", f"""
+        media-storage check-service
+        install -o media-{role} -g media-{role} -m 0444 /etc/os-release {source}
     """)
-    manager = f"setpriv --reuid={uid} --regid={uid} --clear-groups"
-    run(category, f"""
-        {manager} bash -eu -c '
-            test ! -x /data/.incoming
-            test ! -x /data/media/{other}
-            test ! -x /data/torrents/{other}
-            ln {release}/file {library}
-            test {library} -ef {release}/file
-        '
+    run(role, f"""
+        media-storage check-client {role}
+        runuser -u media-{role} -- bash -eu <<'INNER'
+        test ! -e /data/.incoming
+        test ! -e /data/media/{other}
+        test ! -e /data/torrents/{other}
+        cd /data
+        ln torrents/{cat}/{token} media/{cat}/{token}.part
+        mv media/{cat}/{token}.part media/{cat}/{token}
+        if chmod 644 media/{cat}/{token}; then exit 1; fi
+        if rm torrents/{cat}/{token}; then exit 1; fi
+        if ln -s / media/{cat}/{token}.escape; then exit 1; fi
+INNER
     """)
-    run("reader", f"""
-        setpriv --reuid=1905 --regid=1905 --clear-groups bash -eu -c '
-            test ! -x /data/.incoming
-            test ! -x /data/torrents/{category}
-            test "$(cat {library})" = {name}
-            test ! -w {library}
-            test ! -w /data/media/{category}
-        '
-        if touch {library}; then exit 1; fi
+    run("media-sync", f"""
+        test {source} -ef {target}
+        test "$(stat -c %h {source})" = 2
+        runuser -u media-sync -- rm {source}
+        cmp /etc/os-release {target}
     """)
-    run("sync", f"""
-        {sync} unlink {release}/file
-        {sync} rmdir {release}
-    """)
-    run(category, f"""
-        test "$(stat -c %h {library})" = 1
-        test "$(cat {library})" = {name}
-        {manager} unlink {library}
-    """)
-    print(f"{category} passed")
+    run(role, f"runuser -u media-{role} -- rm /data/media/{cat}/{token}")
+
+
+check_instances()
+exercise("radarr", "movies", "tv")
+exercise("sonarr", "tv", "movies")

@@ -7,10 +7,10 @@ or exit node. Playback is outside this stack.
 
 ## Deployment
 
-1. Update host tools first. Initialize [bulk/library](media-storage.md) once.
+1. Update host tools first. Provision an empty [bulk/library](media-storage.md) once.
    Each service has an independent fast volume for /persist, including its
    Tailscale identity, application secrets and state. Recyclarr uses 2 GiB
-   and the other guests use 4 GiB each. The three writers share /data.
+   and the other guests use 4 GiB each. Only Media Library (media-sync) attaches bulk/library.
    Prowlarr and Recyclarr have no library access. Backups and service
    rollback exclude the entire library. Review pending work against the live
    library after any database restore.
@@ -34,9 +34,10 @@ Grant TCP 443 to administrators for the three web apps. Grant Prowlarr TCP
 and Recyclarr TCP 443 to both managers. All application URLs use full
 MagicDNS names and HTTPS.
 
-Keep SSH limited to the Incus host. Infrastructure administrators need
+Keep interactive SSH limited to the Incus host. Infrastructure administrators need
 TCP 22 and Tailscale SSH check access to `admin` on `tag:incus-host`.
-No media guest needs SSH access. Both workers can have zero inbound grants.
+Grant Radarr and Sonarr only TCP 2222 to Media Library for restricted SFTP.
+Neither manager needs a host disk attachment. Recyclarr needs no inbound grant.
 
 ## Interactive enrollment
 
@@ -46,6 +47,11 @@ On an administrator workstation with Nix, Tailscale CLI, OpenSSH and
 ```console
 nix run path:.#media-enroll
 ```
+
+After APPLY, the wizard pairs both managers with the library and checks
+their SSHFS views before applying the native download client settings.
+The public keys are pinned under `/persist/library-keys`. On a mismatch,
+stop and follow the [rotation procedure](media-storage.md#recovery-and-maintenance).
 
 The wizard verifies the online `incus-lab` host and `tag:incus-host` in
 Tailscale status. Enter the host sudo password once at the hidden prompt

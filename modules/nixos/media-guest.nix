@@ -64,7 +64,8 @@ let
         NoNewPrivileges = true;
         WorkingDirectory = dir;
         ExecStartPre =
-          lib.optional (library && !offline) "+${storage}/bin/media-storage check-service"
+          lib.optional (sync && !offline) "+${storage}/bin/media-storage check-service"
+          ++ lib.optional (library && !sync && !offline) "+${storage}/bin/media-storage check-client ${name}"
           ++ lib.optional (
             !sync
           ) "${pkgs.coreutils}/bin/cp --no-clobber --no-preserve=mode ${template} ${dir}/config.xml";
@@ -77,6 +78,15 @@ let
             }${builtins.substring 1 (-1) name} -nobrowser -data=${dir}";
       }
       // lib.optionalAttrs sync { RuntimeDirectory = "media-sync"; }
+      // lib.optionalAttrs (sync && !offline) {
+        AmbientCapabilities = [ "CAP_CHOWN" ];
+        CapabilityBoundingSet = [ "CAP_CHOWN" ];
+        ProtectSystem = "strict";
+        ReadWritePaths = [
+          dir
+          "/data"
+        ];
+      }
       // lib.optionalAttrs offline {
         InaccessiblePaths = [ "-/data" ];
       };
@@ -93,7 +103,13 @@ in
       inherit account;
       role = name;
     })
-  ];
+  ]
+  ++ lib.optional library (
+    import ./library.nix {
+      role = name;
+      inherit storage;
+    }
+  );
   boot.isContainer = true;
   system.installer.channel.enable = false;
   system.build.tarball = lib.mkForce (
@@ -158,7 +174,7 @@ in
     media-state.serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
-      ExecStart = "${pkgs.coreutils}/bin/install -d -m 0700 -o ${account} -g ${account} ${dir}";
+      ExecStart = [ "${pkgs.coreutils}/bin/install -d -m 0700 -o ${account} -g ${account} ${dir}" ];
     };
     ${name} = app false;
     "${name}-offline" = app true;

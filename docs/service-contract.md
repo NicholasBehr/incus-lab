@@ -50,14 +50,28 @@ Preserve numeric service UIDs/GIDs. Map only authoritative state; keep caches,
 packaged skills and release configuration on the replaceable root. Do not persist
 an entire home to preserve a few application directories.
 
-Mount external filesystems read-only by default. The [shared media contract](media-storage.md)
-limits the writable exception to its three writer roles. Keep other
+Mount external filesystems read-only by default. The [media contract](media-storage.md)
+limits the writable bulk library disk to its single owner. Managers see
+category-specific network mounts inside their own guests. Keep other
 application writes on the two owned volumes or disposable storage. Document
 the external data source, its independent backup and how to restore access.
 The guest backup excludes external mounts even when the application needs
 them at startup. The managed deployment path rejects unrecognized devices.
 Do not add a writable external disk to work around quotas or use an external
 mount as a communication channel during an offline trial.
+
+### Service-facing data path
+
+Applications use `/persist` for private state and `/data` for optional data.
+The source determines protection. Immich, Paperless and Nextcloud expose
+their existing verified `/persist-data` filesystem at `/data` with a guest
+bind mount. Their canonical Incus devices, archive roles, markers and
+recovery procedures stay unchanged. Startup verifies that both names
+resolve to the same directory. Nextcloud keeps its literal storage ID for
+database compatibility. A normal root upgrade activates this migration,
+with no file copy, manual volume rename or deletion of backups.
+Guests with only private state need no second volume. A library network
+mount or the external library disk does not participate in these backups.
 
 ## Credential enrollment
 

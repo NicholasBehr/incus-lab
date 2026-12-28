@@ -1,126 +1,91 @@
-# Shared media storage
+# Media Library storage
 
-The library has its own lifecycle. One independent Incus ZFS filesystem
-custom volume on `bulk` supplies a single mount at `/data` to each participating
-container. This keeps staging, publication and library imports on one filesystem.
-Separate mounts of sibling directories can break hardlinks and rename.
+Media Library keeps the service identity `media-sync`. One unprivileged
+container owns the **only** attachment of the Incus ZFS filesystem
+`bulk/library`. Its database, receipts, slot credentials, Tailscale state and
+SFTP identity live on the backed-up fast volume at `/persist`. Its second
+volume is an external disk at `/data`, excluded from Borg. Losing bulk
+loses the library. Restoring the private database never restores library bytes.
 
-The production volume is `bulk/library`. Use a distinct test volume in `test`.
-Never make this disk dependent on an instance, attach it under persistence,
-or replace it during a root rotation. The first version supports containers
-with matching UID maps. It rejects VMs and unknown projects and roles.
+## Initial deployment
 
-## Ownership and permissions
+Use an empty independent filesystem with a quota that fits the actual pool
+and project budget. For example, after checking free space and current use,
+an operator can provision a 1 TiB initial quota on the host.
 
-| Role | UID and primary GID | Additional GIDs | Allowed paths |
-| --- | --- | --- | --- |
-| sync | 1904 | 1901, 1902 | Write `.incoming` and both torrent categories |
-| radarr | 1901 | none | Write `torrents/movies` and `media/movies` |
-| sonarr | 1902 | none | Write `torrents/tv` and `media/tv` |
-| reader | 1905 | none | Read both library categories on a read-only disk |
-
-The [initializer](../packages/media-storage/src/main.rs) defines the exact
-directory modes. Root owns the common parents. Category directories use
-setgid so new library subdirectories inherit the reader group. The managers
-run with umask 0027. Keep their library directories group readable and
-traversable. Avoid recursive permission changes after import.
-
-These permissions isolate unprivileged applications. A root process in
-a writable container can bypass them. Use trusted guests, reserve these IDs,
-drop application capabilities and keep other workloads off this mount.
-The reader's read-only mount also blocks writes from guest root.
-
-## Provisioning and startup
-
-The [Nix helper](../lib/media-storage.nix) produces an external device,
-NixOS accounts and systemd settings. For example, a Radarr guest
-can use the following declarations, with the flake library supplied as
-`lab` and the actual project selected by the deployment.
-
-```nix
-let
-  storage = lab.mkMediaStorage {
-    project = "test";
-    source = "mc-library";
-    type = "container";
-    role = "radarr";
-  };
-in
-{
-  users = storage.accounts;
-  systemd.services.radarr.serviceConfig = storage.serviceConfig;
-}
+```console
+sudo backup-guests with-lock -- incus --force-local --project prod storage volume create bulk library size=1TiB zfs.block_mode=false
 ```
 
-Use `storage.devices.data` alongside the service's private disks. Keep
-`/persist` exclusive for each application's configuration, credentials,
-database and identity. In production omit `source` and use `project = "prod"`.
-Ensure all service processes use the declared identity. Run the guard before
-any application initialization that touches the library.
+The host checks the disk type, pool, privileges and exclusive attachment.
+The owner checks the exact ZFS source and initializes only an empty filesystem.
+It rejects a missing device, nested mounts, foreign marker, unexpected ownership,
+permissions or ACLs. No migration from the experimental shared library is provided.
+Use [guest enrollment](media-services.md#interactive-enrollment) after all
+five guests have started and their Tailscale identities are approved.
 
-1. Under the host lifecycle lock, verify the project, pool, custom filesystem
-   type, volume name, expanded devices, UID maps and authorized attachments.
-   Create a new empty volume once. Never initialize an existing library.
-2. Attach it writable to a single trusted setup container with the
-   `media-storage` package. Run `media-storage init test mc-library` in the
-   lab or `media-storage init prod library` for a new production volume.
-   Initialization requires exclusive setup access. It creates the marker
-   last. Repeating it validates the marked layout. If interrupted, inspect
-   the unmarked contents before recovery. No automatic repair or adoption.
-3. Attach the same volume to consumers. The startup check verifies the
-   ZFS dataset under `bulk/incus/custom`, mount mode, marker, fixed directory
-   ownership and permissions. It rejects nested mounts, symlinks in place
-   of contract directories and extended ACLs there. It never walks the
-   media collection or repairs permissions. The marker detects mistakes
-   and cannot authenticate a compromised writer.
-4. Keep the shared disk outside owned volume snapshots and rollback.
-   The deployment and restore tools pin the external disk to the three
-   designated writers. Offline workers run with the library inaccessible.
-   See [media services](media-services.md) for enrollment and retention.
+## Filesystem and permissions
 
-Service backups exclude all of `/data`. There is no offsite copy of the
-media through this contract. After a service restore, reattach the original
-volume and reconcile the database against current files before resuming
-writes. Loss of the volume requires separate recovery or reacquisition.
+| Owner path | Client path | Authority |
+| --- | --- | --- |
+| `/data/.incoming` | None | Worker only |
+| `/data/movies/torrents/movies` | Radarr `/data/torrents/movies` | Worker publishes and retires, Radarr reads and links |
+| `/data/movies/media/movies` | Radarr `/data/media/movies` | Radarr manages library names |
+| `/data/tv/torrents/tv` | Sonarr `/data/torrents/tv` | Worker publishes and retires, Sonarr reads and links |
+| `/data/tv/media/tv` | Sonarr `/data/media/tv` | Sonarr manages library names |
 
-## Publication and cleanup
+One SSHFS mount per manager preserves link and rename operations within a
+single category. The server listens on loopback behind Tailscale Serve TCP
+2222. OpenSSH enforces separate chroots and keys, internal SFTP, no shell,
+no forwarding and no symlink or attribute mutation. No client gets the
+other category or private staging. Do not enable Arr permission changes.
+An imported file can be renamed, replaced or unlinked by its manager.
+It cannot be edited in place through a protected staging link.
 
-Media Sync owns only its configured qBittorrent categories, paths
-and status tags. At enrollment create missing entries, accept equivalent
-existing paths (including a category relative to the default save path),
-and report conflicts without moving torrents. Check the effective save
-path on every transfer. Leave global preferences, credentials, unrelated
-categories and tracker policies under operator control. Use a receipt in
-private persistence keyed by torrent identity. Tags are visible status
-and cannot independently authorize deletion.
+After checking lengths and v1 pieces, the worker records the inodes, changes
+file ownership with CAP_CHOWN and publishes by no-replace rename. The client
+owns the mode 0444 file so Linux protected hardlinks work. Only the worker
+can remove staging names. It checks the manager's reported download ID and
+virtual source path for each file, verifies the original inode and link count
+locally, then retires the release privately and rechecks before unlinking.
+SSHFS client inode numbers cannot prove import. Missing evidence retains the
+staged release. Remote removal remains manual.
 
-1. Pull a completed release into `/data/.incoming/<infohash>` as the sync
-   user. Verify the manifest and reject traversal, symlinks, special files
-   and unrecognized categories. Map remote category roots to
-   `/data/torrents/movies` or `/data/torrents/tv`.
-2. Inside private staging, explicitly assign the category group and set
-   release directories to 0770 and media files to 0664. The group needs
-   read and write access for protected hardlinks. The other-read bit lets
-   the reader open imported files through the library. Category directory
-   permissions prevent other roles from reaching unpublished files.
-3. Rename the verified directory atomically into its category without
-   overwriting a destination. Let the manager retry completed download
-   handling and hardlink into its own library. Never expose partial files.
-4. Confirm every expected import before removing staging names. The
-   two names refer to the same bytes. Sync can still modify those bytes
-   until its links and open descriptors are gone. Keep remote seeding
-   independent. Only the operator removes remote torrents and files.
+## Recovery and maintenance
+
+The wizard exchanges public Ed25519 keys only. The private keys never leave
+their guest except in encrypted backups. Reruns reject different pins.
+To rotate, stop affected transfers, compare the public fingerprints on both
+guests, revoke the obsolete server authorization and replace the matching pin
+under `/persist/library-keys` under operator control. Restart SFTP to terminate
+existing sessions and repeat enrollment. Never accept an unverified replacement.
+
+A disconnected mount can require reopening a file. The underlying mountpoint
+is inaccessible to the application. A paired manager checks the source
+and category directories before starting. Network-fenced trials run with
+`/data` masked. An owner upgrade takes a separate no-expiry `trial-*`
+snapshot of bulk while stopped. It is removed after normal boot and health
+verification, including a successful paired rollback. On interruption, inspect
+the lifecycle journal and retained snapshot before resolving the operation.
+Never automatically rewind bulk, which may have received newer writes.
+
+## Optional playback
+
+No player or user grant is deployed. A future player can import
+[the read-only client](../modules/nixos/library-reader.nix) with its numeric
+uid, gid and online unit name. Provision its private Ed25519 key as
+`/persist/library-reader/identity` and pin the owner's key in
+`known_hosts` for `[media-sync]:2222`. Pass only the base64 field of the
+reader public key to `library-pair reader` on the owner. Grant only the
+player tag TCP 2222 to the owner. The separate SFTP jail contains read-only
+binds of published movies and TV. rclone exposes these without a disk cache.
+No playback key is installed by the Arr wizard.
 
 ## Acceptance
 
-Build `checks.x86_64-linux.media-storage` and `media-storage-clippy`.
-The [live test](../tests/media-storage-live.py) uses four pre-provisioned
-disposable NixOS containers on the restricted `lab-test` remote in project
-`test`. Name them `mc-sync`, `mc-movies`, `mc-tv` and `mc-reader`.
-Use one initialized `mc-library` volume and the devices above. Provide
-Bash, coreutils, util-linux and the built package closure in each guest,
-with `/root/media-storage` pointing to the executable. Run
-`python3 tests/media-storage-live.py`. The test uses synthetic files,
-requires no seedbox credentials and leaves the fixtures running for
-inspection. Remove only these test instances and their independent
-volume after verification.
+Run `python3 tests/media-storage-live.py` against paired disposable
+`ml89-media-sync`, `ml89-radarr` and `ml89-sonarr` containers on `lab-test`.
+Use test-only Tailscale identities, individual fast persistence volumes and
+the test-only `mc-library` attachment on the owner. The test checks both
+categories and removes only its random fixtures. Remove the test guests and
+volumes after the rehearsal.

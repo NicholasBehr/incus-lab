@@ -45,7 +45,8 @@ fn inspect(
     let path = base.join(rel);
     let m = fs::symlink_metadata(&path)?;
     check(
-        m.uid() == 1904 && (m.is_dir() || m.is_file()),
+        (m.uid() == 1904 && (m.is_dir() || m.is_file()))
+            || (group.is_none() && m.is_file() && matches!(m.uid(), 1901 | 1902)),
         "unexpected release entry",
     )?;
     if m.is_dir() {
@@ -67,7 +68,7 @@ fn inspect(
         chown(&path, None, Some(gid))?;
         fs::set_permissions(
             path,
-            fs::Permissions::from_mode(if m.is_dir() { 0o770 } else { 0o664 }),
+            fs::Permissions::from_mode(if m.is_dir() { 0o750 } else { 0o600 }),
         )?;
     }
     Ok(())
@@ -187,7 +188,7 @@ pub fn sync(c: &Value, k: &str, t: &Value, h: &str) -> Result<()> {
         "unexpected content path",
     )?;
     let stage = Path::new("/data/.incoming").join(h);
-    let dest = Path::new("/data/torrents").join(k);
+    let dest = Path::new("/data").join(k).join("torrents").join(k);
     let published = dest.join(top);
     let private = stage.join(top);
     let mut recorded = db;
@@ -234,6 +235,24 @@ pub fn sync(c: &Value, k: &str, t: &Value, h: &str) -> Result<()> {
     let retired = stage.join(".retired");
     if recorded["retiring"] != true {
         if private.try_exists()? {
+            // Only change owners after verification and the durable receipt.
+            // An interrupted handoff is idempotent. The private parent is 0700.
+            let uid = if k == "movies" { 1901 } else { 1902 };
+            for (name, _) in &files {
+                let path = stage.join(name);
+                let m = fs::symlink_metadata(&path)?;
+                check(
+                    m.is_file()
+                        && m.nlink() == 1
+                        && recorded["files"][name] == m.ino()
+                        && (m.uid() == 1904 || (m.uid() == uid && m.mode() & 0o777 == 0o444)),
+                    "unsafe handoff",
+                )?;
+                if m.uid() != uid {
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+                    chown(&path, Some(uid), None)?;
+                }
+            }
             publish(&private, &published)?;
         }
         if !has(t, "sync-complete") || has(t, "sync-error") {
@@ -247,7 +266,11 @@ pub fn sync(c: &Value, k: &str, t: &Value, h: &str) -> Result<()> {
                 meta.is_file() && recorded["files"][name] == meta.ino(),
                 "published file replaced",
             )?;
-            if meta.nlink() < 2 || !history.iter().any(|x| Path::new(x) == path) {
+            if meta.nlink() < 2
+                || !history
+                    .iter()
+                    .any(|x| Path::new(x) == Path::new("/data/torrents").join(k).join(name))
+            {
                 return Ok(());
             }
         }

@@ -13,8 +13,6 @@ let
     sync = 1904;
     reader = 1905;
   };
-  reader = role == "reader";
-  check = if reader then "check-reader" else "check-writer";
   id = ids.${role};
   account = "media-${role}";
   extra =
@@ -32,13 +30,19 @@ assert
   (project == "prod" && source == "library")
   || (project == "test" && source != "library" && builtins.match "[a-zA-Z0-9-]+" source != null);
 {
-  devices.data = {
-    type = "disk";
-    pool = "bulk";
-    path = "/data";
-    inherit source;
-    readonly = if reader then "true" else "false";
-  };
+  devices =
+    if role != "sync" then
+      { }
+    else
+      {
+        data = {
+          type = "disk";
+          pool = "bulk";
+          path = "/data";
+          inherit source;
+          readonly = "false";
+        };
+      };
   accounts = {
     users.${account} = {
       isSystemUser = true;
@@ -57,6 +61,10 @@ assert
     Group = account;
     SupplementaryGroups = map (name: "media-${name}") extra;
     UMask = if role == "sync" then "0077" else "0027";
-    ExecStartPre = [ "${mediaStoragePackage}/bin/media-storage ${check} ${project} ${source}" ];
+    ExecStartPre =
+      if role == "sync" then
+        [ "${mediaStoragePackage}/bin/media-storage check-writer ${project} ${source}" ]
+      else
+        [ ];
   };
 }
