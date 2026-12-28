@@ -189,8 +189,9 @@ the newest release, even when the automatic candidate is an older version.
 Review the route, contract, volume and resource changes. CPU and memory
 projections show configured project usage for each guest independently.
 Check physical headroom separately. Confirm the reviewed plan to apply
-explicit limits during the isolated upgrade. Storage changes need a
-separate migration. The fleet preview
+explicit limits during the isolated upgrade. Root growth and same-pool quota changes
+remain in effect after paired rollback. Root shrinkage and pool changes
+require separate migrations. The fleet preview
 reports blocked services alongside eligible ones. Any blocker prevents
 the entire batch from starting. Use a named plan to review one service
 independently. A missing installed version requires operator inspection.

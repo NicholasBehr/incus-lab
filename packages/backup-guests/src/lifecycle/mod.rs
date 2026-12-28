@@ -991,18 +991,12 @@ pub fn apply_with_point(
         "guest did not stop cleanly",
     )?;
     if project == "prod" && action == "upgrade" {
-        crate::progress::emit(
-            name,
-            crate::progress::Event::Phase("Shutdown snapshots".into()),
-        );
+        return isolation::run(&op, recovery);
     }
     let recovery = timed(
         &format!("snapshotting persistence for {project}/{name}"),
         || storage::snapshot(project, name, &point, &recovery),
     )?;
-    if project == "prod" && action == "upgrade" {
-        return isolation::run(&op, &recovery);
-    }
     if action == "rollback" {
         // Re-read every immutable member after quiescing, before changing any
         // device. An incomplete or altered set must never be restored.

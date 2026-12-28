@@ -346,6 +346,89 @@ def reviewed_limits():
         run("backup-guests", "doctor", service)
 
 
+def failed_limits():
+    service = "hostlab-restore-container"
+    spec = root / "checkout/guests/container/deployment.nix"
+    original = spec.read_text()
+    image = fixture["build_image"]("container", "three")
+    assert incus("config", "get", service, "volatile.base_image") == image
+    spec.write_text(original.replace('memory = "1GiB"', 'memory = "64GiB"'))
+    fixture["build_image"]("container", "over-quota")
+    blocked = subprocess.run(["deploy", "upgrade", service, "--plan"], text=True, capture_output=True)
+    assert blocked.returncode and "insufficient project quota for memory" in blocked.stdout, blocked
+    assert "planning upgrade for" not in blocked.stdout
+    print("PASS quota diagnostic", flush=True)
+
+    spec.write_text(original.replace('cpu = "2"; memory = "1GiB";', 'cpu = "1"; memory = "768MiB";')
+                    .replace("health = [", 'health = [ [ "/bin/sh" "-ec" "echo dirty >/persist/marker; exit 1" ]'))
+    bad = fixture["build_image"]("container", "bad-health")
+    review = json.loads(run("deploy-guest", "upgrade-path", "prod", service, bad))["review"]
+    failed = subprocess.run(["deploy-guest", "--apply-upgrade"], input=json.dumps(review),
+                            text=True, capture_output=True, timeout=400)
+    assert failed.returncode and "paired rollback completed" in failed.stderr, failed
+    marker = json.loads(Path("/var/lib/incus-backup/journals/.lifecycle").read_text())
+    applied = [e["change"]["after"] for e in marker["resource_changes"] if e["phase"] == "applied"]
+    assert applied == ["1", "768MiB", "2", "1GiB"], applied
+    for key, value in (("volatile.base_image", image), ("limits.cpu", "2"), ("limits.memory", "1GiB"),
+                       ("user.service.failed-upgrade", bad)):
+        assert incus("config", "get", service, key) == value
+    assert incus("exec", service, "--", "cat", "/persist/marker") == "primary"
+    run("deploy", "health", service)
+    run("backup-guests", "resolve-lifecycle", marker["id"])
+
+
+def storage_growth():
+    for kind in ("container", "virtual-machine"):
+        service = "hostlab-restore-" + kind
+        previous = fixture["build_image"](kind, "three")
+        assert incus("config", "get", service, "volatile.base_image") == previous
+        revision = incus("config", "get", service, "user.service.revision")
+        checkout = root / "checkout"
+        path = f"guests/{kind}/deployment.nix"
+        original = run("runuser", "-u", "nobody", "--", "git", "-C", checkout, "show", f"{revision}:{path}")
+        (checkout / path).write_text(original.replace("4GiB", "5GiB").replace("256MiB", "384MiB")
+                                     .replace('cpu = "2"; memory = "1GiB";', 'cpu = "1"; memory = "896MiB";'))
+        image = fixture["build_image"](kind, "growth")
+        guids = {ds: zfs(ds, "guid") for ds, *_ in datasets(service)}
+        plan = json.loads(run("deploy-guest", "upgrade-path", "prod", service, image))
+        for message in ("root: 4GiB -> 5GiB", "/persist:", "/persist-data:", "Project disk.fast",
+                        "Project disk.bulk", "limits.cpu: 2 -> 1", "limits.memory: 1GiB -> 896MiB"):
+            assert message in plan["summary"], plan
+        run("deploy-guest", "--apply-upgrade", data=json.dumps(plan["review"]))
+        assert incus("config", "get", service, "volatile.base_image") == image
+        assert incus("config", "device", "get", service, "root", "size") == "5GiB"
+        assert incus("config", "get", service, "limits.cpu") == "1"
+        assert incus("config", "get", service, "limits.memory") == "896MiB"
+        for ds, _, role, label in datasets(service):
+            assert zfs(ds, "guid") == guids[ds]
+            assert int(run("zfs", "get", "-Hp", "-o", "value", "quota", ds)) == 384 << 20
+            assert incus("exec", service, "--", "cat", f"/{role}/marker") == label
+        run("deploy", "health", service)
+        run("backup-guests", "doctor", service)
+        print("PASS storage growth", kind, flush=True)
+
+
+def smaller_quotas():
+    service = "hostlab-restore-container"
+    spec = root / "checkout/guests/container/deployment.nix"
+    original = spec.read_text()
+    assert incus("config", "get", service, "volatile.base_image") == fixture["build_image"]("container", "growth")
+    spec.write_text(original.replace("384MiB", "32MiB"))
+    tiny = fixture["build_image"]("container", "too-small")
+    cmd = ["deploy-guest", "upgrade-path", "prod", service]
+    blocked = subprocess.run([*cmd, tiny], text=True, capture_output=True)
+    assert blocked.returncode and "snapshot headroom" in blocked.stderr, blocked
+    spec.write_text(original.replace("384MiB", "256MiB"))
+    smaller = fixture["build_image"]("container", "smaller")
+    plan = json.loads(run(*cmd, smaller))
+    run("deploy-guest", "--apply-upgrade", data=json.dumps(plan["review"]))
+    for ds, _, role, label in datasets(service):
+        assert int(run("zfs", "get", "-Hp", "-o", "value", "quota", ds)) == 256 << 20
+        assert incus("exec", service, "--", "cat", f"/{role}/marker") == label
+    run("deploy", "health", service)
+    run("backup-guests", "doctor", service)
+
+
 def automatic():
     services = json.loads(run("deploy", "status", "--json"))
     assert len(services) == 2
@@ -764,6 +847,12 @@ if __name__ == "__main__":
         prepare(automatic=True, limits=True)
     elif action == "reviewed-limits":
         reviewed_limits()
+    elif action == "failed-limits":
+        failed_limits()
+    elif action == "storage-growth":
+        storage_growth()
+    elif action == "smaller-quotas":
+        smaller_quotas()
     elif action == "automatic":
         automatic()
     elif action == "automatic-interrupt":

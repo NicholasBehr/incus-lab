@@ -16,6 +16,7 @@ fn phase<T>(service: &str, label: &str, run: impl FnOnce() -> Result<T>) -> Resu
 
 struct Fence<'a> {
     plan: &'a StoragePlan,
+    layout: &'a BTreeMap<String, Volume>,
     nic: Value,
     local: bool,
     autostart: Option<String>,
@@ -40,8 +41,8 @@ pub(super) fn preflight(plan: &StoragePlan) -> Result<()> {
                 "isolated resource changes require explicit instance limits, review inherited or missing limits first")?;
         }
     }
-    plan.check()?;
-    trial::preflight(plan)
+    trial::preflight(plan)?;
+    plan.check()
 }
 
 impl<'a> Fence<'a> {
@@ -56,6 +57,7 @@ impl<'a> Fence<'a> {
         validate_nic(&guest)?;
         let fence = Self {
             plan,
+            layout: &plan.from,
             nic: guest["expanded_devices"]["eth0"].clone(),
             local: !guest["devices"]["eth0"].is_null(),
             autostart: guest["config"]["boot.autostart"]
@@ -98,7 +100,7 @@ impl<'a> Fence<'a> {
                 && guest["expanded_devices"]
                     .as_object()
                     .is_some_and(|ds| ds.values().all(|d| d["type"] != "nic"))
-                && storage::read(&plan.project, &plan.instance, &guest)? == plan.from,
+                && &storage::read(&plan.project, &plan.instance, &guest)? == self.layout,
             "offline trial identity, network fence or volume layout changed",
         )?;
         // Reuse full production validation for all other devices and settings.
@@ -184,6 +186,9 @@ impl<'a> Fence<'a> {
 fn reverse_limits(resources: &ResourcePlan, guest: &Value) -> Result<ResourcePlan> {
     let mut changes = Vec::new();
     for c in &resources.changes {
+        if c.resource == "root" {
+            continue; // Never shrink an expanded root during rollback.
+        }
         let value = guest["config"][&c.resource]
             .as_str()
             .ok_or("missing local limit")?;
@@ -211,11 +216,29 @@ fn reverse_limits(resources: &ResourcePlan, guest: &Value) -> Result<ResourcePla
     })
 }
 
-pub(super) fn run(op: &Operation, record: &Recovery) -> Result<()> {
+pub(super) fn run(op: &Operation, mut record: Recovery) -> Result<()> {
     let plan = &op.plan;
     let (p, n) = (&plan.project, &plan.instance);
     emit(n, Event::Phase("Fencing network".into()));
-    let fence = Fence::install(op)?;
+    let mut fence = Fence::install(op)?;
+    if plan.changed() {
+        // Record the actual quotas in the shutdown pair. Restoring a snapshot
+        // must never silently undo an approved expansion.
+        quota::replacement(plan)?;
+        plan.resize_quotas()?;
+        fence.layout = &plan.to;
+        fence.check(
+            &op.previous,
+            &plan.source.image,
+            &plan.source.revision,
+            "Stopped",
+        )?;
+        record.volumes.clone_from(&plan.to);
+    }
+    emit(n, Event::Phase("Shutdown snapshots".into()));
+    let record = &timed(&format!("snapshotting persistence for {p}/{n}"), || {
+        storage::snapshot(p, n, &record.point, &record)
+    })?;
     let checkpoint = trial::prepare(plan, record)?;
     let resources = plan.resources.as_ref().ok_or("missing approved limits")?;
     let candidate = || -> Result<()> {
@@ -226,7 +249,6 @@ pub(super) fn run(op: &Operation, record: &Recovery) -> Result<()> {
             "Stopped",
         )?;
         if !resources.changes.is_empty() {
-            quota::replacement(plan)?;
             apply_resources(p, n, resources)?;
         }
         phase(n, "Isolated rebuild", || {

@@ -123,32 +123,58 @@ pub(super) fn summary(plan: &StoragePlan) -> Result<String> {
     let Some(resources) = &plan.resources else {
         return Ok(String::new());
     };
-    if resources.changes.is_empty() {
+    if resources.changes.is_empty() && !plan.changed() {
         return Ok(String::new());
     }
     let state = query(&plan.project, &format!("projects/{}/state", plan.project))?;
     let mut summary = String::new();
     for c in &resources.changes {
         if let Some(key) = c.resource.strip_prefix("limits.") {
-            summary.push_str(&projection(key, c, &state["resources"][key])?);
+            let parse = |v: &str| -> Result<u64> {
+                if key == "cpu" {
+                    Ok(v.parse()?)
+                } else {
+                    bytes(v)
+                }
+            };
+            summary.push_str(&projection(
+                key,
+                parse(&c.before)?,
+                parse(&c.after)?,
+                &state["resources"][key],
+            )?);
+        }
+    }
+    for (key, growth) in Demand::replacement(plan)?.0 {
+        if let Some(pool) = key.strip_prefix("disk.") {
+            let mut released = 0_u64;
+            for (role, to) in &plan.to {
+                if to.pool == pool {
+                    let delta = bytes(&plan.from[role].size)?.saturating_sub(bytes(&to.size)?);
+                    released = released
+                        .checked_add(delta)
+                        .ok_or("quota projection overflow")?;
+                }
+            }
+            if growth > 0 || released > 0 {
+                summary.push_str(&projection(
+                    &key,
+                    released,
+                    growth,
+                    &state["resources"][&key],
+                )?);
+            }
         }
     }
     Ok(summary)
 }
 
-fn projection(key: &str, change: &ResourceChange, row: &Value) -> Result<String> {
+fn projection(key: &str, before: u64, target: u64, row: &Value) -> Result<String> {
     let format_value = |v: u64| {
-        if key == "memory" {
+        if key != "cpu" {
             format!("{:.2} GiB", v as f64 / 1073741824.)
         } else {
             v.to_string()
-        }
-    };
-    let parse = |v: &str| -> Result<u64> {
-        if key == "memory" {
-            bytes(v)
-        } else {
-            Ok(v.parse()?)
         }
     };
     let limit = match row["limit"].as_i64() {
@@ -161,9 +187,8 @@ fn projection(key: &str, change: &ResourceChange, row: &Value) -> Result<String>
             "  Project {key}   usage unavailable, limit {limit}\n"
         ));
     };
-    let target = parse(&change.after)?;
     let after = used
-        .checked_sub(parse(&change.before)?)
+        .checked_sub(before)
         .and_then(|base| base.checked_add(target))
         .ok_or("invalid project usage")?;
     Ok(format!(
@@ -179,13 +204,8 @@ mod tests {
 
     #[test]
     fn projects_configured_memory_not_physical_free_space() {
-        let change = ResourceChange {
-            resource: "limits.memory".into(),
-            before: "4GiB".into(),
-            after: "8GiB".into(),
-        };
         let row = json!({"usage":22u64<<30,"limit":32u64<<30});
-        assert!(projection("memory", &change, &row)
+        assert!(projection("memory", 4 << 30, 8 << 30, &row)
             .unwrap()
             .contains("22.00 GiB → 26.00 GiB of 32.00 GiB"));
     }

@@ -171,7 +171,7 @@ pub struct Step {
     pub version: String,
     pub image: String,
     revision: String,
-    spec: Spec,
+    pub(super) spec: Spec,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]

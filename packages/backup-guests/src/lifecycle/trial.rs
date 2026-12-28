@@ -6,23 +6,30 @@ pub fn budget(reviews: &[upgrade::Review]) -> Result<()> {
     let mut space = storage::TrialSpace::default();
     for review in reviews {
         let name = &review.service;
-        let instance = query("prod", &format!("instances/{name}"))?;
-        let current = storage::read("prod", name, &instance)?;
-        space.add(name, &current, review.route.steps.len())?;
+        let target = review.route.steps.first().ok_or("empty upgrade route")?;
+        space.add(name, &target.spec.volumes, review.route.steps.len())?;
     }
     space.check()
 }
 
 pub(super) fn check_layout(plan: &StoragePlan) -> Result<()> {
-    let limits_only = plan.resources.as_ref().is_some_and(|r| {
+    let supported = plan.resources.as_ref().is_some_and(|r| {
         r.changes
             .iter()
-            .all(|c| matches!(c.resource.as_str(), "limits.cpu" | "limits.memory"))
+            .all(|c| matches!(c.resource.as_str(), "limits.cpu" | "limits.memory" | "root"))
     });
     require(
-        plan.operation == "upgrade" && !plan.changed() && limits_only,
-        "isolated trial requires unchanged root and persistent storage. Plan a separate storage migration",
-    )
+        plan.operation == "upgrade" && supported && plan.from.keys().eq(plan.to.keys()),
+        "isolated upgrade requires the same persistence roles",
+    )?;
+    for (role, to) in &plan.to {
+        let from = &plan.from[role];
+        require(
+            from.pool == to.pool,
+            "pool changes require a separate storage migration",
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn preflight(plan: &StoragePlan) -> Result<()> {
@@ -139,7 +146,7 @@ pub(super) fn prepare(plan: &StoragePlan, record: &Recovery) -> Result<Checkpoin
         record.source == plan.source
             && BackupSource::read(&guest)? == plan.source
             && storage::read("prod", name, &guest)? == record.volumes
-            && record.volumes == plan.from,
+            && record.volumes == plan.to,
         "unexpected shutdown volume set",
     )?;
     let checkpoint = capture(record, true)?;

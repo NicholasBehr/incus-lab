@@ -241,7 +241,8 @@ def build_image(typ, version):
                 props.get("fixture")==version and props.get("user.service.kind")==typ
                 and props.get("user.service.repository")=="lab/fixture"):
             return image["fingerprint"]
-    n = {"one":1,"two":2,"three":3}[version]
+    n = {"one": 1, "two": 2, "three": 3, "over-quota": 4, "bad-health": 5,
+         "growth": 6, "too-small": 7, "smaller": 8}[version]
     checkout = root/"checkout"
     folder = checkout/"guests"/typ
     (folder/"VERSION").write_text(f"1.0.{n}\n")
