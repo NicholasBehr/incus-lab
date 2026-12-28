@@ -12,7 +12,6 @@
     pool = "fast";
     size = "4GiB";
   };
-  media_library = true;
   nesting = false;
   cpu = "1";
   memory = "1GiB";

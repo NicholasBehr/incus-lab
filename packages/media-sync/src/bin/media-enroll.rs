@@ -70,14 +70,20 @@ fn target(status: &Value) -> Result<String> {
 // consume the next request. No operator input is interpolated into the command.
 fn wiring() -> String {
     let mut script = String::from("set -eo pipefail");
-    for role in ROLES.into_iter().chain([
-        "media-sync",
-        "media-sync",
-        "radarr",
-        "sonarr",
-        "recyclarr",
-        "prowlarr",
-    ]) {
+    for role in ROLES.into_iter().chain(["media-sync"]) {
+        script.push_str(&format!("; printf {role}:; head -n 1 | /run/current-system/sw/bin/incus --force-local --project prod exec {role} -T -- /run/current-system/sw/bin/media-enrollment-receive"));
+    }
+    for (role, action) in [
+        ("radarr", "public"),
+        ("sonarr", "public"),
+        ("media-sync", "public"),
+        ("media-sync", "authorize"),
+        ("radarr", "connect"),
+        ("sonarr", "connect"),
+    ] {
+        script.push_str(&format!("; printf {role}:; head -n 1 | /run/current-system/sw/bin/incus --force-local --project prod exec {role} -T -- /run/current-system/sw/bin/library-pair {action}"));
+    }
+    for role in ["media-sync", "radarr", "sonarr", "recyclarr", "prowlarr"] {
         script.push_str(&format!("; printf {role}:; head -n 1 | /run/current-system/sw/bin/incus --force-local --project prod exec {role} -T -- /run/current-system/sw/bin/media-enrollment-receive"));
     }
     format!("/run/wrappers/bin/sudo -k -S -p authenticate: /run/current-system/sw/bin/bash -c '{script}' 2>&1")
@@ -150,6 +156,27 @@ impl Relay {
         (&mut self.output).take(32769).read_line(&mut line)?;
         serde_json::from_str(&line).map_err(|_| format!("{role} {action} failed. Check guest identity, service readiness and credentials, then rerun.").into())
     }
+    fn pair(&mut self, role: &str, value: &str) -> Result<String> {
+        if self.marker()? != format!("{role}:").as_bytes() {
+            return Err("unexpected library peer".into());
+        }
+        writeln!(self.input, "{value}")?;
+        let mut line = String::new();
+        (&mut self.output).take(512).read_line(&mut line)?;
+        let key = line.trim();
+        if value == "public" {
+            if key.len() != 68
+                || !key
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"+/".contains(&c))
+            {
+                return Err("invalid library public key".into());
+            }
+        } else if key != "ok" {
+            return Err(format!("library pairing failed for {role}").into());
+        }
+        Ok(key.to_owned())
+    }
     fn finish(mut self) -> Result<()> {
         drop(self.input);
         if !self.child.wait()?.success() {
@@ -208,6 +235,13 @@ fn main() -> Result<()> {
     {
         return Err("cancelled".into());
     }
+    let movies = relay.pair("radarr", "public")?;
+    let tv = relay.pair("sonarr", "public")?;
+    let library = relay.pair("media-sync", "public")?;
+    relay.pair("media-sync", &format!("{movies} {tv}"))?;
+    for manager in ["radarr", "sonarr"] {
+        relay.pair(manager, &library)?;
+    }
     relay.send("media-sync", "apply", &slot)?;
     for role in ["radarr", "sonarr"] {
         relay.send(role, "apply", &client)?;
@@ -245,7 +279,7 @@ mod tests {
         let script = wiring();
         assert_eq!(
             script.matches("--force-local --project prod exec ").count(),
-            11
+            17
         );
         assert_eq!(
             script

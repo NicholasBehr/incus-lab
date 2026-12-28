@@ -87,6 +87,16 @@ while (( SECONDS < deadline )); do
         test "$(/run/current-system/sw/bin/systemctl show "$unit.service" -p ActiveState --value)" = inactive
       done
     '
+    case "$kind" in
+      immich|nextcloud|paperless)
+        guest test /data -ef /persist-data
+        guest mountpoint -q /data
+        ;;
+      radarr|sonarr|media-sync)
+        guest test -s /persist/library-keys/identity
+        guest bash -ec '! systemctl is-active --quiet library-mount library-sftp'
+        ;;
+    esac
     if [[ $kind == recyclarr ]]; then
       guest systemctl is-active --quiet recyclarr-check
       [[ $(guest systemctl show recyclarr.timer -p ActiveState --value) == inactive ]]

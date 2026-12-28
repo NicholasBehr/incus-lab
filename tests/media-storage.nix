@@ -9,15 +9,9 @@ let
   sync = make (prod // { role = "sync"; });
   invalid = args: !(builtins.tryEval (make (prod // args))).success;
 in
-assert
-  reader.devices.data == {
-    type = "disk";
-    path = "/data";
-    source = "library";
-    pool = "bulk";
-    readonly = "true";
-  };
-assert reader.serviceConfig.ExecStartPre == [ "/test/bin/media-storage check-reader prod library" ];
+assert reader.devices == { };
+assert (make (prod // { role = "radarr"; })).devices == { };
+assert (make (prod // { role = "sonarr"; })).devices == { };
 assert reader.accounts.users.media-reader.uid == 1905;
 assert sync.serviceConfig.ExecStartPre == [ "/test/bin/media-storage check-writer prod library" ];
 assert sync.serviceConfig.UMask == "0077";
@@ -37,6 +31,7 @@ assert
     prod
     // {
       project = "test";
+      role = "sync";
       source = "mc-library";
     }
   )).devices.data.source == "mc-library";
@@ -48,6 +43,7 @@ assert invalid { source = "other"; };
 assert invalid { source = "media"; };
 assert invalid {
   project = "test";
+  role = "sync";
   source = "../library";
 };
 true

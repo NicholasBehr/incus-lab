@@ -20,6 +20,8 @@ assert
   };
 assert c.services.incusGuestPersistence.identityFromIncus;
 assert c.services.incusGuestPersistence.secondary;
+assert import ./service-data.nix { inherit guest; };
+assert c.services.nextcloud.settings.datadirectory == "/persist-data/nextcloud";
 assert builtins.all
   (name: builtins.elem "incus-guest-persistence.service" c.systemd.services.${name}.requires)
   [

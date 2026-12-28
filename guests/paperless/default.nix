@@ -23,6 +23,7 @@ let
 in
 {
   imports = [
+    ../../modules/nixos/service-data.nix
     (modulesPath + "/virtualisation/lxc-container.nix")
     (modulesPath + "/virtualisation/lxc-image-metadata.nix")
     ../../modules/nixos/guest-persistence.nix
@@ -128,8 +129,8 @@ in
     address = "127.0.0.1";
     port = 8000;
     dataDir = "/persist/paperless";
-    mediaDir = "/persist-data/media";
-    consumptionDir = "/persist-data/consume";
+    mediaDir = "/data/media";
+    consumptionDir = "/data/consume";
     consumptionDirIsPublic = false;
     environmentFile = "/persist/secrets/paperless.env";
     database.createLocally = true;
@@ -238,7 +239,7 @@ in
           pkgs.openssl
         ];
         script = ''
-          install -d -m 0700 -o paperless -g paperless /persist/paperless /persist/paperless/index /persist-data/media /persist-data/consume
+          install -d -m 0700 -o paperless -g paperless /persist/paperless /persist/paperless/index /data/media /data/consume
           install -d -m 0700 -o postgres -g postgres /persist/postgresql /persist/postgresql/19
           install -d -m 0700 -o redis-paperless -g redis-paperless /persist/redis
           install -d -m 0750 -o root -g paperless /persist/secrets

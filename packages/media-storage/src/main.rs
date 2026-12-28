@@ -7,22 +7,26 @@ use std::{
     process::Command,
 };
 
-const MARKER: &str = ".incus-media-v1";
+const MARKER: &str = ".incus-media-v2";
 const SYNC: u32 = 1904;
 const READER: u32 = 1905;
 
-// Parents stay root-owned. Only the category owner can manage the library.
-// Group write on incoming releases permits Linux protected hardlinks.
+// Each SFTP jail is a single filesystem for protected hardlinks.
 const LAYOUT: &[(&str, u32, u32, u32)] = &[
     ("", 0, 0, 0o711),
     (".incoming", SYNC, SYNC, 0o700),
-    ("torrents", 0, 0, 0o711),
-    ("torrents/movies", SYNC, 1901, 0o2770),
-    ("torrents/tv", SYNC, 1902, 0o2770),
-    ("media", 0, 0, 0o755),
-    ("media/movies", 1901, READER, 0o2750),
-    ("media/tv", 1902, READER, 0o2750),
+    ("movies", 0, 0, 0o755),
+    ("movies/torrents", 0, 0, 0o755),
+    ("movies/media", 0, 0, 0o755),
+    ("movies/torrents/movies", SYNC, 1901, 0o2750),
+    ("movies/media/movies", 1901, READER, 0o2750),
+    ("tv", 0, 0, 0o755),
+    ("tv/torrents", 0, 0, 0o755),
+    ("tv/media", 0, 0, 0o755),
+    ("tv/torrents/tv", SYNC, 1902, 0o2750),
+    ("tv/media/tv", 1902, READER, 0o2750),
 ];
+mod pair;
 
 fn ensure(ok: bool, msg: impl Into<String>) -> io::Result<()> {
     if ok {
@@ -131,8 +135,60 @@ fn layout(base: &Path, identity: &str, init: bool) -> io::Result<()> {
     )
 }
 
+fn check_client(role: &str) -> io::Result<()> {
+    let cat = match role {
+        "radarr" => "movies",
+        "sonarr" => "tv",
+        _ => return Err(io::Error::other("invalid client")),
+    };
+    if !Path::new("/persist/library-keys/known_hosts").try_exists()? {
+        return ensure(
+            !Path::new(&format!("/persist/{role}/connections.json")).try_exists()?,
+            "missing library credentials",
+        );
+    }
+    let mounts = fs::read_to_string("/proc/self/mountinfo")?;
+    ensure(
+        mounts.lines().any(|l| {
+            l.split_whitespace().nth(4) == Some("/data")
+                && l.contains(&format!(" - fuse.sshfs media-{role}@media-sync:/ "))
+        }),
+        "missing or wrong SSHFS library",
+    )?;
+    for tree in ["media", "torrents"] {
+        ensure(
+            fs::symlink_metadata(format!("/data/{tree}/{cat}"))?.is_dir(),
+            "wrong category",
+        )?;
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
+    if args.get(1).is_some_and(|a| a == "pair") {
+        return pair::run(&args[2..]);
+    }
+    if args.len() == 3 && args[1] == "check-client" {
+        return check_client(&args[2]);
+    }
+    if args.len() == 3 && args[1] == "health" {
+        if !fs::read_dir("/sys/class/net")?
+            .any(|p| p.is_ok_and(|v| v.file_name().as_encoded_bytes().starts_with(b"e")))
+        {
+            return Ok(());
+        }
+        if args[2] == "media-sync" {
+            return ensure(
+                Command::new("/run/current-system/sw/bin/systemctl")
+                    .args(["is-active", "--quiet", "library-sftp"])
+                    .status()?
+                    .success(),
+                "SFTP inactive",
+            );
+        }
+        return check_client(&args[2]);
+    }
     // The persistence guard has already checked this marker against Incus.
     if args.len() == 2 && args[1] == "check-service" {
         let marker = fs::read_to_string("/persist/.incus-service-volume")?;
@@ -151,7 +207,7 @@ fn main() -> io::Result<()> {
         return layout(
             Path::new("/data"),
             &format!("{project}:bulk:{source}\n"),
-            false,
+            true,
         );
     }
     let [_, action, project, source] = args.as_slice() else {

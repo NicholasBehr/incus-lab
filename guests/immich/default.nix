@@ -22,6 +22,7 @@ let
 in
 {
   imports = [
+    ../../modules/nixos/service-data.nix
     (modulesPath + "/virtualisation/lxc-container.nix")
     (modulesPath + "/virtualisation/lxc-image-metadata.nix")
     ../../modules/nixos/guest-persistence.nix
@@ -41,7 +42,7 @@ in
   time.timeZone = "Europe/Zurich";
   environment.systemPackages = [
     (pkgs.writeShellScriptBin "immich-health" ''
-      /run/current-system/sw/bin/guest-health && ${pkgs.coreutils}/bin/df -h /persist /persist-data
+      /run/current-system/sw/bin/guest-health && ${pkgs.coreutils}/bin/df -h /persist /data
     '')
     pkgs.curl
     pkgs.jq
@@ -122,7 +123,7 @@ in
     enable = true;
     inherit package;
     host = "127.0.0.1";
-    mediaLocation = "/persist-data/immich";
+    mediaLocation = "/data/immich";
     environment = {
       LIBVA_DRIVER_NAME = "iHD";
       LIBVA_DRIVERS_PATH = "${pkgs.intel-media-driver}/lib/dri";
@@ -185,7 +186,7 @@ in
         script = ''
           install -d -m 0700 -o postgres -g postgres /persist/postgresql /persist/postgresql/19
           install -d -m 0700 -o redis-immich -g redis-immich /persist/redis
-          install -d -m 0700 -o immich -g immich /persist-data/immich
+          install -d -m 0700 -o immich -g immich /data/immich
           # Allow the same image to run in a disposable lab without hardware.
           : > /run/immich-video.env
           if ! test -c ${renderNode} && /run/current-system/sw/bin/guest-state identity | ${pkgs.jq}/bin/jq -e '.project == "test"' >/dev/null; then

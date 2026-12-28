@@ -367,6 +367,7 @@ fn preflight_create(
     storage::check_create(project, &spec)?;
     spec.check_render_host(project)?;
     spec.check_library(project)?;
+    spec.check_library_owner(project, None)?;
     // Listing positively establishes absence; a permission/network error cannot mean "new".
     let instances = query(project, "instances")?;
     require(

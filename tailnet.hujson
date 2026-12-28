@@ -67,6 +67,13 @@
       "ip": ["tcp:*", "udp:5353"]
     },
 
+    // SFTP only. No guest shell or Tailscale SSH.
+    {
+      "src": ["tag:radarr", "tag:sonarr"],
+      "dst": ["tag:media-sync"],
+      "ip": ["tcp:2222"]
+    },
+
     // Managers query Prowlarr. Prowlarr and both workers call manager APIs.
     {
       "src": ["tag:radarr", "tag:sonarr"],
@@ -109,6 +116,12 @@
       "proto": "tcp",
       "accept": ["tag:incus-host:22", "tag:incus-host:443", "tag:radarr:443", "tag:immich:443", "tag:nextcloud:443"],
       "deny": ["tag:incus-host:8443", "tag:radarr:22", "tag:media-sync:22"]
+    },
+    {
+      "src": "tag:radarr",
+      "proto": "tcp",
+      "accept": ["tag:media-sync:2222"],
+      "deny": ["tag:media-sync:22", "tag:sonarr:2222"]
     },
     {
       "src": "tag:media-sync",
