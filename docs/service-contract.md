@@ -35,7 +35,7 @@ T3 demonstrates impermanence mappings and packaged skills.
 | Primary custom volume | `fast/<name>-persist`, filesystem, mounted at `/persist` |
 | Optional secondary | `fast` or `bulk`, `<name>-persist-data`, mounted at `/persist-data` |
 | Marker in each volume | `.incus-service-volume`: `PROJECT:NAME:ROLE:NAME-ROLE` |
-| External data | Read-only, independently protected and excluded from service backups |
+| External data | Read-only by default, independently managed and excluded from service backups |
 
 Volumes are exclusive and independent of production instance deletion. No block
 or ZFS block-mode persistence. `lib.mkServiceDevices` generates canonical devices;
@@ -50,8 +50,9 @@ Preserve numeric service UIDs/GIDs. Map only authoritative state; keep caches,
 packaged skills and release configuration on the replaceable root. Do not persist
 an entire home to preserve a few application directories.
 
-Mount `/data` and every other external filesystem read-only. Keep every
-application write on the two owned volumes or disposable storage. Document
+Mount external filesystems read-only by default. The [shared media contract](media-storage.md)
+limits the writable exception to its three writer roles. Keep other
+application writes on the two owned volumes or disposable storage. Document
 the external data source, its independent backup and how to restore access.
 The guest backup excludes external mounts even when the application needs
 them at startup. The managed deployment path rejects unrecognized devices.
