@@ -171,7 +171,10 @@ entire route before rebuilding. Each step needs verified import evidence,
 a GitHub attestation matching its pinned revision and an unchanged service
 contract. Only the list of required intermediate releases may differ.
 Resource drift, new volumes, changed health checks, permissions, backup or
-upgrade policies all require operator review. Each successful rebuild gets
+upgrade policies all require operator review. A verified release with a
+changed contract logs an approval request and skips the upgrade without
+failing the backup window. Verification and execution errors still fail
+the window. Each successful rebuild gets
 a verified recovery point before another step can use it.
 
 `deploy status` shows the installed scope under `UPGRADE_POLICY`. In
@@ -183,7 +186,11 @@ the newest release, even when the automatic candidate is an older version.
 
 ### Manual upgrade review
 
-Review the route, contract, volume and resource changes. The fleet preview
+Review the route, contract, volume and resource changes. CPU and memory
+projections show configured project usage for each guest independently.
+Check physical headroom separately. Confirm the reviewed plan to apply
+explicit limits during the isolated upgrade. Storage changes need a
+separate migration. The fleet preview
 reports blocked services alongside eligible ones. Any blocker prevents
 the entire batch from starting. Use a named plan to review one service
 independently. A missing installed version requires operator inspection.

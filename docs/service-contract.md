@@ -153,8 +153,11 @@ Require manual approval by omitting `upgrade`. To opt in, declare scheduled
 backups and `upgrade = { mode = "automatic"; allow = "minor"; };` or use
 `"patch"` to stay on one minor version. Major releases require review.
 Every intermediate step must have a verified release and a compatible
-contract. Plan resource and storage migrations separately. An isolated
-upgrade needs unchanged resources and volume layout. Both manual and
+contract for automatic upgrades. A changed contract defers the upgrade
+for operator approval. Isolated upgrades require unchanged root and volume
+sizes and layout. A manual review may approve explicit CPU counts and
+memory limits on the first step. Split later limit changes into separate
+reviews. Both manual and
 scheduled production upgrades use the same in-place procedure. Explicit
 operator restores still use fresh volumes to preserve newer user writes.
 
@@ -165,7 +168,11 @@ operator restores still use fresh volumes to preserve newer user writes.
    and snapshot GUIDs with the shutdown point. Each snapshot must be the
    newest on its filesystem. Keep automatic removal of newer snapshots
    disabled at both pool and volume level.
-3. Rebuild the pinned root and boot it on the same volumes while fenced.
+3. While stopped and fenced, recheck project quota, journal each approved
+   limit change and verify the effective value. Rebuild the pinned root and
+   boot it on the same volumes while fenced. Paired rollback restores the
+   original limits before boot. Unexpected limits or failed restoration
+   leave the guest fenced for operator review.
    The offline health contract is mandatory. Success keeps the migrated
    data. Stop, recheck and record network release before restoring the NIC.
 4. On a failed isolated trial, stop the candidate. Validate the entire set

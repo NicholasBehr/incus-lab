@@ -1309,6 +1309,14 @@ done
 python3 tests/hostlab-deploy.py check
 ```
 
+For the resource approval drill, start a fresh lab and use the same setup
+and create commands with `prepare-limits` in place of `prepare`. Then run
+`python3 tests/hostlab-deploy.py reviewed-limits` in place of the upgrade
+and restore sequence. The scheduled window must back up both guests and
+defer the changed contracts. The manual plan must show both limit changes
+and project memory usage. Confirm both guests reach the final release
+with the new limits and verified backups.
+
 The setup fixture supplies a synthetic declared credential and marks three
 local fixture versions per kind as imported. The workstation uses real sudo,
 OpenSSH and an ephemeral SSH agent with simulated Tailscale and 1Password.

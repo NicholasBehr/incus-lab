@@ -29,7 +29,7 @@ def execute(*args):
     return t.buffer.decode()
 
 
-def prepare(automatic=False):
+def prepare(automatic=False, limits=False):
     result = subprocess.run(["backup", "inventory"], text=True, capture_output=True)
     assert result.returncode and "trusted workstation" in result.stderr
     assert len(result.stderr.splitlines()) < 4
@@ -113,6 +113,10 @@ fi"""
     )
     for kind in ("container", "virtual-machine"):
         for label in ("one", "two", "three"):
+            if limits and label == "two":
+                spec = checkout / "guests" / kind / "deployment.nix"
+                spec.write_text(spec.read_text().replace('cpu = "1"; memory = "768MiB";',
+                                                         'cpu = "2"; memory = "1GiB";'))
             fixture["build_image"](kind, label)
     assert len(json.loads(run("deploy", "images", "--json"))) == 6
     if automatic:
@@ -312,6 +316,34 @@ exec {shutil.which("incus")} "$@"
         incus("exec", service, "--", "rm", "/persist/after-capture", "/persist-data/after-capture",
               "/persist/rollback-checked")
     attest(False)
+
+
+def reviewed_limits():
+    services = json.loads(run("deploy", "status", "--json"))
+    assert len(services) == 2
+    assert all(row["current"] == "1.0.1" for row in services)
+    attest(True)
+    result = dispatch()
+    result.check_returncode()
+    for row in services:
+        service = row["name"]
+        assert f"{service}: deployment contract changed, approval required" in result.stdout
+        assert incus("config", "get", service, "volatile.base_image") == row["root"]
+        run("backup-guests", "doctor", service)
+    plan = execute("upgrade", "--all", "--plan")
+    for message in ("limits.cpu: 1 -> 2", "limits.memory: 768MiB -> 1GiB", "Project memory"):
+        assert plan.count(message) == 2, plan
+    t = client("upgrade", "--all")
+    sudo(t)
+    yes(t, b"upgrade 2 service(s)")
+    t.finish(1200)
+    for row in services:
+        service = row["name"]
+        assert incus("config", "get", service, "volatile.base_image") == fixture["build_image"](row["kind"], "three")
+        assert incus("config", "get", service, "limits.cpu") == "2"
+        assert incus("config", "get", service, "limits.memory") == "1GiB"
+        run("deploy", "health", service)
+        run("backup-guests", "doctor", service)
 
 
 def automatic():
@@ -728,6 +760,10 @@ if __name__ == "__main__":
     action, *tail = sys.argv[1:]
     if action in ("prepare", "prepare-automatic"):
         prepare(action == "prepare-automatic")
+    elif action == "prepare-limits":
+        prepare(automatic=True, limits=True)
+    elif action == "reviewed-limits":
+        reviewed_limits()
     elif action == "automatic":
         automatic()
     elif action == "automatic-interrupt":

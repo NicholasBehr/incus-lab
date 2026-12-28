@@ -13,16 +13,20 @@ pub fn budget(reviews: &[upgrade::Review]) -> Result<()> {
     space.check()
 }
 
-pub(super) fn preflight(plan: &StoragePlan) -> Result<()> {
+pub(super) fn check_layout(plan: &StoragePlan) -> Result<()> {
+    let limits_only = plan.resources.as_ref().is_some_and(|r| {
+        r.changes
+            .iter()
+            .all(|c| matches!(c.resource.as_str(), "limits.cpu" | "limits.memory"))
+    });
     require(
-        plan.operation == "upgrade"
-            && !plan.changed()
-            && plan
-                .resources
-                .as_ref()
-                .is_some_and(|r| r.changes.is_empty()),
-        "isolated trial requires unchanged storage and resources",
-    )?;
+        plan.operation == "upgrade" && !plan.changed() && limits_only,
+        "isolated trial requires unchanged root and persistent storage. Plan a separate storage migration",
+    )
+}
+
+pub(super) fn preflight(plan: &StoragePlan) -> Result<()> {
+    check_layout(plan)?;
     for (role, v) in &plan.from {
         safe_restore(&v.pool, &format!("{}-{role}", plan.instance))?;
     }

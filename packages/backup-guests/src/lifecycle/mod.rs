@@ -1245,6 +1245,7 @@ pub fn review_root_change(
         summary.push_str("  Guest health checks change\n");
     }
     summary.push_str(&op.plan.confirmation_summary()?);
+    summary.push_str(&quota::summary(&op.plan)?);
     Ok((op.plan.token()?, summary))
 }
 

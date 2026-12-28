@@ -119,9 +119,76 @@ pub(super) fn replacement(plan: &StoragePlan) -> Result<()> {
     Demand::replacement(plan)?.live(&plan.project)
 }
 
+pub(super) fn summary(plan: &StoragePlan) -> Result<String> {
+    let Some(resources) = &plan.resources else {
+        return Ok(String::new());
+    };
+    if resources.changes.is_empty() {
+        return Ok(String::new());
+    }
+    let state = query(&plan.project, &format!("projects/{}/state", plan.project))?;
+    let mut summary = String::new();
+    for c in &resources.changes {
+        if let Some(key) = c.resource.strip_prefix("limits.") {
+            summary.push_str(&projection(key, c, &state["resources"][key])?);
+        }
+    }
+    Ok(summary)
+}
+
+fn projection(key: &str, change: &ResourceChange, row: &Value) -> Result<String> {
+    let format_value = |v: u64| {
+        if key == "memory" {
+            format!("{:.2} GiB", v as f64 / 1073741824.)
+        } else {
+            v.to_string()
+        }
+    };
+    let parse = |v: &str| -> Result<u64> {
+        if key == "memory" {
+            bytes(v)
+        } else {
+            Ok(v.parse()?)
+        }
+    };
+    let limit = match row["limit"].as_i64() {
+        Some(-1) => "unlimited".to_owned(),
+        Some(n) if n >= 0 => format_value(n as u64),
+        _ => return Err("missing project limit".into()),
+    };
+    let Some(used) = row["usage"].as_u64() else {
+        return Ok(format!(
+            "  Project {key}   usage unavailable, limit {limit}\n"
+        ));
+    };
+    let target = parse(&change.after)?;
+    let after = used
+        .checked_sub(parse(&change.before)?)
+        .and_then(|base| base.checked_add(target))
+        .ok_or("invalid project usage")?;
+    Ok(format!(
+        "  Project {key}   {} → {} of {limit} (this guest only)\n",
+        format_value(used),
+        format_value(after)
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projects_configured_memory_not_physical_free_space() {
+        let change = ResourceChange {
+            resource: "limits.memory".into(),
+            before: "4GiB".into(),
+            after: "8GiB".into(),
+        };
+        let row = json!({"usage":22u64<<30,"limit":32u64<<30});
+        assert!(projection("memory", &change, &row)
+            .unwrap()
+            .contains("22.00 GiB → 26.00 GiB of 32.00 GiB"));
+    }
 
     #[test]
     fn explicit_copies_charge_the_sum_of_the_configured_quotas() {

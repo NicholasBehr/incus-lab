@@ -936,6 +936,30 @@ mod tests {
     }
 
     #[test]
+    fn isolated_review_allows_only_compute_changes() {
+        let mut candidate = plan();
+        let mut resources = ResourcePlan {
+            source: candidate.source.clone(),
+            target: candidate.target_image.clone(),
+            changes: Vec::new(),
+        };
+        for key in ["limits.cpu", "limits.memory", "root"] {
+            resources.changes.push(ResourceChange {
+                resource: key.into(),
+                before: "1".into(),
+                after: "2".into(),
+            });
+            candidate.resources = Some(resources);
+            assert_eq!(trial::check_layout(&candidate).is_ok(), key != "root");
+            resources = candidate.resources.take().unwrap();
+        }
+        resources.changes.pop();
+        candidate.resources = Some(resources);
+        candidate.to.clear();
+        assert!(trial::check_layout(&candidate).is_err());
+    }
+
+    #[test]
     fn approval_is_bound_to_instance_root_operation_layout_and_recovery_point() {
         let original = plan();
         let token = original.token().unwrap();
