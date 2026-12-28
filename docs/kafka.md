@@ -360,7 +360,7 @@ Keep the tag owners limited to trusted administrators.
     {"src": "tag:kafka-publisher", "proto": "tcp", "accept": ["tag:kafka:9092", "tag:kafka:9094"]},
     {"src": "tag:github-release", "proto": "tcp", "accept": ["tag:kafka:9092", "tag:kafka:9094"],
      "deny": ["tag:kafka:22", "tag:kafka:19092", "tag:incus-host:22"]},
-    {"src": "tag:app", "proto": "tcp", "deny": ["tag:kafka:9092", "tag:kafka:9094"]}
+    {"src": "tag:paperless", "proto": "tcp", "deny": ["tag:kafka:9092", "tag:kafka:9094"]}
   ]
 }
 ```

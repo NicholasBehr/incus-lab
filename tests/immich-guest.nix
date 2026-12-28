@@ -13,6 +13,7 @@ let
     "tailscaled"
   ];
 in
+assert c.services.serviceEnrollment.credentials.tailscale.tag == "tag:immich";
 assert import ./guest-health.nix {
   inherit guest;
   kind = "immich";

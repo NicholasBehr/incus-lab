@@ -111,7 +111,7 @@ in
   };
   services.serviceTailscale = {
     enable = true;
-    tag = "tag:app";
+    tag = "tag:paperless";
     stateDirectory = "/persist/tailscale";
     serve."/" = "http://127.0.0.1:8000";
   };

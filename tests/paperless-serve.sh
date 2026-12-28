@@ -16,7 +16,7 @@ cat >/run/paperless-fixture/tailscale <<'PROVIDER'
 set -eu
 case "$1" in
   status)
-    printf '{"HaveNodeKey":true,"BackendState":"Running","Self":{"Online":true,"DNSName":"%s.fixture.ts.net.","Tags":["tag:app"]}}\n' "$(< /proc/sys/kernel/hostname)"
+    printf '{"HaveNodeKey":true,"BackendState":"Running","Self":{"Online":true,"DNSName":"%s.fixture.ts.net.","Tags":["tag:paperless"]}}\n' "$(< /proc/sys/kernel/hostname)"
     ;;
   up) ;;
   serve)

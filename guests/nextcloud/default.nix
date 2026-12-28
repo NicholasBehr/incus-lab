@@ -120,7 +120,7 @@ in
   };
   services.serviceTailscale = {
     enable = true;
-    tag = "tag:app";
+    tag = "tag:nextcloud";
     stateDirectory = "/persist/tailscale";
     serve."/" = localNextcloud;
     upstreamServices = [

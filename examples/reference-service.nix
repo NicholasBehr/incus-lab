@@ -21,7 +21,7 @@
 
   services.serviceTailscale = {
     enable = true;
-    tag = "tag:app";
+    tag = "tag:reference";
     stateDirectory = "/persist/tailscale";
     serve."/" = "http://127.0.0.1:8080";
     upstreamServices = [ "reference-http.service" ];

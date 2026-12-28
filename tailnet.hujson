@@ -9,9 +9,7 @@
     "tag:incus-host": ["group:infra-admins"],
     "tag:t3": ["group:infra-admins"],
 
-    // Existing guest releases still check tag:app during startup.
-    // Keep it alongside the service tag. It grants no network access.
-    "tag:app": ["group:infra-admins"],
+    // One identity per service. Audience membership lives in grants below.
     "tag:home-assistant": ["group:infra-admins"],
     "tag:apple-tv": ["group:infra-admins"],
     "tag:immich": ["group:infra-admins"],
@@ -49,16 +47,16 @@
     {
       "src": ["group:infra-admins"],
       "dst": [
-        "tag:t3", "tag:home-assistant", "tag:immich", "tag:nextcloud", "tag:paperless",
+        "tag:t3", "tag:home-assistant", "tag:paperless",
         "tag:prowlarr", "tag:radarr", "tag:sonarr"
       ],
       "ip": ["tcp:443"]
     },
 
-    // Reserved for playback. Add individual services here to share them.
+    // Shared applications. Change this list without retagging any guest.
     {
-      "src": ["group:users"],
-      "dst": ["tag:jellyfin"],
+      "src": ["group:users", "group:infra-admins"],
+      "dst": ["tag:immich", "tag:nextcloud", "tag:jellyfin"],
       "ip": ["tcp:443"]
     },
 
@@ -109,7 +107,7 @@
     {
       "src": "NicholasBehr@github",
       "proto": "tcp",
-      "accept": ["tag:incus-host:22", "tag:incus-host:443", "tag:radarr:443"],
+      "accept": ["tag:incus-host:22", "tag:incus-host:443", "tag:radarr:443", "tag:immich:443", "tag:nextcloud:443"],
       "deny": ["tag:incus-host:8443", "tag:radarr:22", "tag:media-sync:22"]
     },
     {
