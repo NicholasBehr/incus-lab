@@ -1309,6 +1309,21 @@ done
 python3 tests/hostlab-deploy.py check
 ```
 
+For the resource approval drill, start a fresh lab and use the same setup
+and create commands with `prepare-limits` in place of `prepare`. Then run
+`python3 tests/hostlab-deploy.py reviewed-limits` in place of the upgrade
+and restore sequence. The scheduled window must back up both guests and
+defer the changed contracts. The manual plan must show both limit changes
+and project memory usage. Confirm both guests reach the final release
+with the new limits and verified backups. Run
+`python3 tests/hostlab-deploy.py failed-limits` to check the over-quota
+diagnostic and force an offline health failure after changing both limits.
+The container must regain its original limits, root and data. Then run
+`python3 tests/hostlab-deploy.py storage-growth` followed by
+`python3 tests/hostlab-deploy.py smaller-quotas`. These check both root
+types, same-pool quota growth on fast and bulk, ZFS dataset identity,
+safe quota reduction and refusal below migration headroom.
+
 The setup fixture supplies a synthetic declared credential and marks three
 local fixture versions per kind as imported. The workstation uses real sudo,
 OpenSSH and an ephemeral SSH agent with simulated Tailscale and 1Password.

@@ -16,6 +16,7 @@ fn phase<T>(service: &str, label: &str, run: impl FnOnce() -> Result<T>) -> Resu
 
 struct Fence<'a> {
     plan: &'a StoragePlan,
+    layout: &'a BTreeMap<String, Volume>,
     nic: Value,
     local: bool,
     autostart: Option<String>,
@@ -34,8 +35,14 @@ fn validate_nic(row: &Value) -> Result<()> {
 pub(super) fn preflight(plan: &StoragePlan) -> Result<()> {
     let row = query(&plan.project, &format!("instances/{}", plan.instance))?;
     validate_nic(&row)?;
-    plan.check()?;
-    trial::preflight(plan)
+    for change in plan.resources.iter().flat_map(|r| &r.changes) {
+        if change.resource.starts_with("limits.") {
+            require(!change.before.is_empty() && row["config"][&change.resource] == change.before,
+                "isolated resource changes require explicit instance limits, review inherited or missing limits first")?;
+        }
+    }
+    trial::preflight(plan)?;
+    plan.check()
 }
 
 impl<'a> Fence<'a> {
@@ -50,6 +57,7 @@ impl<'a> Fence<'a> {
         validate_nic(&guest)?;
         let fence = Self {
             plan,
+            layout: &plan.from,
             nic: guest["expanded_devices"]["eth0"].clone(),
             local: !guest["devices"]["eth0"].is_null(),
             autostart: guest["config"]["boot.autostart"]
@@ -92,7 +100,7 @@ impl<'a> Fence<'a> {
                 && guest["expanded_devices"]
                     .as_object()
                     .is_some_and(|ds| ds.values().all(|d| d["type"] != "nic"))
-                && storage::read(&plan.project, &plan.instance, &guest)? == plan.from,
+                && &storage::read(&plan.project, &plan.instance, &guest)? == self.layout,
             "offline trial identity, network fence or volume layout changed",
         )?;
         // Reuse full production validation for all other devices and settings.
@@ -173,12 +181,66 @@ impl<'a> Fence<'a> {
     }
 }
 
-pub(super) fn run(op: &Operation, record: &Recovery) -> Result<()> {
+// A failed Incus call can leave a subset of the approved changes applied.
+// Never overwrite a third value during recovery.
+fn reverse_limits(resources: &ResourcePlan, guest: &Value) -> Result<ResourcePlan> {
+    let mut changes = Vec::new();
+    for c in &resources.changes {
+        if c.resource == "root" {
+            continue; // Never shrink an expanded root during rollback.
+        }
+        let value = guest["config"][&c.resource]
+            .as_str()
+            .ok_or("missing local limit")?;
+        require(
+            guest["expanded_config"][&c.resource] == value,
+            "effective limit changed",
+        )?;
+        if value == c.before {
+            continue;
+        }
+        require(
+            resource_change(&c.resource, value, &c.after)?.is_none(),
+            "unexpected limit during rollback",
+        )?;
+        changes.push(ResourceChange {
+            resource: c.resource.clone(),
+            before: value.into(),
+            after: c.before.clone(),
+        });
+    }
+    Ok(ResourcePlan {
+        source: resources.source.clone(),
+        target: resources.source.image.clone(),
+        changes,
+    })
+}
+
+pub(super) fn run(op: &Operation, mut record: Recovery) -> Result<()> {
     let plan = &op.plan;
     let (p, n) = (&plan.project, &plan.instance);
     emit(n, Event::Phase("Fencing network".into()));
-    let fence = Fence::install(op)?;
+    let mut fence = Fence::install(op)?;
+    if plan.changed() {
+        // Record the actual quotas in the shutdown pair. Restoring a snapshot
+        // must never silently undo an approved expansion.
+        quota::replacement(plan)?;
+        plan.resize_quotas()?;
+        fence.layout = &plan.to;
+        fence.check(
+            &op.previous,
+            &plan.source.image,
+            &plan.source.revision,
+            "Stopped",
+        )?;
+        record.volumes.clone_from(&plan.to);
+    }
+    emit(n, Event::Phase("Shutdown snapshots".into()));
+    let record = &timed(&format!("snapshotting persistence for {p}/{n}"), || {
+        storage::snapshot(p, n, &record.point, &record)
+    })?;
     let checkpoint = trial::prepare(plan, record)?;
+    let resources = plan.resources.as_ref().ok_or("missing approved limits")?;
     let candidate = || -> Result<()> {
         fence.check(
             &op.previous,
@@ -186,6 +248,9 @@ pub(super) fn run(op: &Operation, record: &Recovery) -> Result<()> {
             &plan.source.revision,
             "Stopped",
         )?;
+        if !resources.changes.is_empty() {
+            apply_resources(p, n, resources)?;
+        }
         phase(n, "Isolated rebuild", || {
             timed(&format!("rebuilding isolated root for {p}/{n}"), || {
                 execute(incus(p).args(["rebuild", &plan.target_image, n]))
@@ -206,6 +271,16 @@ pub(super) fn run(op: &Operation, record: &Recovery) -> Result<()> {
             &[format!("user.service.failed-upgrade={}", plan.target_image)],
         )?;
         trial::recover(p, n, record, &op.previous, &checkpoint)?;
+        if !resources.changes.is_empty() {
+            fence.check(
+                &op.previous,
+                &plan.source.image,
+                &plan.source.revision,
+                "Stopped",
+            )?;
+            let restore = reverse_limits(resources, &query(p, &format!("instances/{n}"))?)?;
+            apply_resources(p, n, &restore)?;
+        }
         let old = &plan.source;
         fence.boot(&op.previous, &old.image, &old.revision)?;
         fence.commit(&op.previous, &old.image, &old.revision)?;
@@ -223,4 +298,26 @@ pub(super) fn run(op: &Operation, record: &Recovery) -> Result<()> {
     )?;
     println!("Completed isolated upgrade for {p}/{n}. Shutdown snapshot and previous root retained at {}.",record.point);
     Ok(())
+}
+
+#[test]
+fn restores_only_applied_limits_and_refuses_unexpected_drift() {
+    let plan: ResourcePlan = serde_json::from_value(json!({
+        "source":{"uuid":"test","generation":"test","image":"old","revision":"test"},
+        "target":"new","changes":[
+            {"resource":"limits.cpu","before":"1","after":"2"},
+            {"resource":"limits.memory","before":"1GiB","after":"2GiB"}
+        ]
+    }))
+    .unwrap();
+    let reverse = |cpu: &str, memory: &str| {
+        let config = json!({"limits.cpu":cpu,"limits.memory":memory});
+        reverse_limits(&plan, &json!({"config":config,"expanded_config":config}))
+    };
+    assert!(reverse("1", "1GiB").unwrap().changes.is_empty());
+    let partial = reverse("2", "1GiB").unwrap();
+    assert_eq!(partial.changes.len(), 1);
+    assert_eq!(partial.changes[0].after, "1");
+    assert_eq!(reverse("2", "2147483648").unwrap().changes[1].after, "1GiB");
+    assert!(reverse("2", "3GiB").is_err());
 }

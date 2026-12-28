@@ -218,7 +218,15 @@ impl TrialSpace {
                 .max(MIN_HEADROOM)
                 .checked_mul(steps.try_into()?)
                 .ok_or("trial space overflow")?;
-            let available = crate::local::zfs("available", &ds)?.parse::<u64>()?;
+            let current = crate::local::zfs("quota", &ds)?.parse::<u64>()?;
+            let target = bytes(&vol.size)?;
+            let available = if current == target {
+                crate::local::zfs("available", &ds)?.parse::<u64>()?
+            } else {
+                // Project the quota including snapshots. The separate pool
+                // check still reserves headroom across the whole batch.
+                target.saturating_sub(crate::local::zfs("used", &ds)?.parse::<u64>()?)
+            };
             require(
                 available >= delta,
                 &format!(
@@ -352,9 +360,21 @@ impl StoragePlan {
     }
 
     fn capacity(&self) -> Result<BTreeMap<String, Capacity>> {
-        if self.project == "prod" && self.operation == "upgrade" && !self.changed() {
+        if self.project == "prod" && self.operation == "upgrade" {
             let mut space = TrialSpace::default();
-            space.add(&self.instance, &self.from, 1)?;
+            space.add(&self.instance, &self.to, 1)?;
+            for change in self.resources.iter().flat_map(|r| &r.changes) {
+                if change.resource == "root" {
+                    let fast = space.0.entry("fast".into()).or_default();
+                    *fast = fast
+                        .checked_add(
+                            bytes(&change.after)?
+                                .checked_sub(bytes(&change.before)?)
+                                .ok_or("root shrink refused")?,
+                        )
+                        .ok_or("root growth overflow")?;
+                }
+            }
             return space.estimate();
         }
         capacity(&self.project, self.required_space()?)
@@ -451,6 +471,17 @@ impl StoragePlan {
                 }
             }
         }
+        if self.project == "prod"
+            && self.operation == "upgrade"
+            && (self.changed()
+                || self
+                    .resources
+                    .iter()
+                    .flat_map(|r| &r.changes)
+                    .any(|c| c.resource == "root"))
+        {
+            summary.push_str("  Storage resizes persist after a failed trial. CPU and memory revert on paired rollback.\n");
+        }
         if self.operation == "upgrade"
             && !self.changed()
             && self.resources.as_ref().is_none_or(|r| r.changes.is_empty())
@@ -540,6 +571,45 @@ impl StoragePlan {
                     &format!("{}-{role}", self.instance),
                 )?;
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn resize_quotas(&self) -> Result<()> {
+        trial::check_layout(self)?;
+        self.check()?;
+        for (role, to) in &self.to {
+            let from = &self.from[role];
+            if from == to {
+                continue;
+            }
+            let change = ResourceChange {
+                resource: role.clone(),
+                before: from.size.clone(),
+                after: to.size.clone(),
+            };
+            record_resource(&change, "applying")?;
+            let name = format!("{}-{role}", self.instance);
+            execute(incus(&self.project).args([
+                "storage",
+                "volume",
+                "set",
+                &to.pool,
+                &name,
+                &format!("size={}", to.size),
+            ]))?;
+            let volume = query(
+                &self.project,
+                &format!("storage-pools/{}/volumes/custom/{name}", to.pool),
+            )?;
+            let actual = volume["config"]["size"]
+                .as_str()
+                .ok_or("missing volume quota")?;
+            require(
+                bytes(actual)? == bytes(&to.size)?,
+                "volume quota read-back failed",
+            )?;
+            record_resource(&change, "applied")?;
         }
         Ok(())
     }
@@ -933,6 +1003,36 @@ mod tests {
             recovery: None,
             resources: None,
         }
+    }
+
+    #[test]
+    fn isolated_review_allows_compute_and_in_place_growth() {
+        let mut candidate = plan();
+        let mut resources = ResourcePlan {
+            source: candidate.source.clone(),
+            target: candidate.target_image.clone(),
+            changes: Vec::new(),
+        };
+        for key in ["limits.cpu", "limits.memory", "root"] {
+            resources.changes.push(ResourceChange {
+                resource: key.into(),
+                before: "1".into(),
+                after: "2".into(),
+            });
+            candidate.resources = Some(resources);
+            assert!(trial::check_layout(&candidate).is_ok());
+            resources = candidate.resources.take().unwrap();
+        }
+        resources.changes.pop();
+        candidate.resources = Some(resources);
+        candidate.to.get_mut("persist-data").unwrap().size = "3TB".into();
+        assert!(trial::check_layout(&candidate).is_ok());
+        candidate.to.get_mut("persist-data").unwrap().size = "1TB".into();
+        assert!(trial::check_layout(&candidate).is_ok());
+        candidate.to.get_mut("persist-data").unwrap().pool = "bulk".into();
+        assert!(trial::check_layout(&candidate).is_err());
+        candidate.to.clear();
+        assert!(trial::check_layout(&candidate).is_err());
     }
 
     #[test]

@@ -67,7 +67,12 @@ impl Policy {
     }
 }
 
-fn validate_step(installed: &Spec, candidate: &Spec, props: &Value, revision: &str) -> Result<()> {
+fn validate_step(
+    installed: &Spec,
+    candidate: &Spec,
+    props: &Value,
+    revision: &str,
+) -> Result<bool> {
     require(
         verified(props)
             && props["user.service.attested"] == revision
@@ -78,10 +83,7 @@ fn validate_step(installed: &Spec, candidate: &Spec, props: &Value, revision: &s
     // Only route metadata may differ. Future contract fields default to manual review.
     let mut expected = installed.clone();
     expected.upgrade_via.clone_from(&candidate.upgrade_via);
-    require(
-        expected == *candidate,
-        "deployment contract changed. Review manually with deploy upgrade --plan",
-    )
+    Ok(expected == *candidate)
 }
 
 pub fn version(s: &str) -> Result<Version> {
@@ -169,7 +171,7 @@ pub struct Step {
     pub version: String,
     pub image: String,
     revision: String,
-    spec: Spec,
+    pub(super) spec: Spec,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -207,6 +209,15 @@ impl Review {
         let first = route.steps.first().ok_or("empty upgrade route")?;
         let (token, mut summary) = review_root_change(config, "prod", service, &first.image, None)?;
         for pair in route.steps.windows(2) {
+            let (a, b) = (&pair[0].spec, &pair[1].spec);
+            let unchanged = a.cpu == b.cpu
+                && a.memory == b.memory
+                && a.root_size == b.root_size
+                && a.volumes == b.volumes;
+            require(unchanged, &format!(
+                "resource or storage changes at {} require a separate review. Upgrade through {} first",
+                pair[1].version, pair[0].version
+            ))?;
             if pair[0].spec.upgrade != pair[1].spec.upgrade {
                 summary.push_str(&format!(
                     "  Upgrade policy at {}   {}\n",
@@ -374,6 +385,7 @@ fn path(config: &Config, service: &str, target: Option<&str>) -> Result<Option<(
     let mut pending =
         BTreeSet::from([goal.ok_or("target is not a verified release of this service")?]);
     let mut steps = BTreeMap::new();
+    let mut needs_approval = false;
     while let Some(v) = pending.pop_last() {
         let (fp, image) = *images.get(&v).ok_or_else(|| {
             format!(
@@ -397,7 +409,7 @@ fn path(config: &Config, service: &str, target: Option<&str>) -> Result<Option<(
                 eprintln!("{service}: deferring previously failed release {fp}. Review before a manual retry.");
                 return Ok(None);
             }
-            validate_step(&contract, &spec, &image["properties"], &revision)?;
+            needs_approval |= !validate_step(&contract, &spec, &image["properties"], &revision)?;
         }
         pending.extend(stops(current, v, &spec.upgrade_via)?);
         steps.insert(
@@ -409,6 +421,10 @@ fn path(config: &Config, service: &str, target: Option<&str>) -> Result<Option<(
                 spec,
             },
         );
+    }
+    if needs_approval {
+        eprintln!("{service}: deployment contract changed, approval required. Run deploy upgrade {service} --plan");
+        return Ok(None);
     }
     Ok(Some((
         Route {
@@ -481,8 +497,12 @@ mod tests {
         props["user.service.attested"] = json!("b".repeat(40));
         assert!(validate_step(&installed, &candidate, &props, &revision).is_err());
         props["user.service.attested"] = json!(revision);
-        validate_step(&installed, &candidate, &props, &revision).unwrap();
+        assert!(validate_step(&installed, &candidate, &props, &revision).unwrap());
         for mutation in [
+            Spec {
+                memory: "12GiB".into(),
+                ..candidate.clone()
+            },
             Spec {
                 cpu: "4".into(),
                 ..candidate.clone()
@@ -506,7 +526,7 @@ mod tests {
                 ..candidate.clone()
             },
         ] {
-            assert!(validate_step(&installed, &mutation, &props, &revision).is_err());
+            assert!(!validate_step(&installed, &mutation, &props, &revision).unwrap());
         }
     }
 

@@ -176,8 +176,9 @@ this is a point-in-time capacity check, not a reservation of future usage. Keep
 headroom for snapshots, rebuilds and other services.
 
 The approved plan and root identity are checked again under the lifecycle lock.
-After verified backup, graceful shutdown and paired recovery snapshots, resource
-changes are applied and read back before rebuilding. The lifecycle marker records
+After verified backup, graceful shutdown and network isolation, the host
+applies and verifies same-pool quotas before taking paired shutdown snapshots.
+It then applies and verifies CPU, memory and root changes before rebuilding. The lifecycle marker records
 the approved plan and each update's intent/completion. Partial failure retains
 that marker; inspect the actual limits before resolving it. Increased quotas are
 never automatically shrunk during recovery. Successful operations clear the marker
@@ -187,7 +188,9 @@ The backup contract resumes the service before upload. The off-host recovery poi
 is therefore its recorded capture time; writes between that capture and the final
 shutdown are preserved by the local pre-upgrade snapshot. Off-host restoration can
 lose those writes. Restoring any recovery pair remains explicit because it also
-discards subsequent writes; a failed upgrade never triggers automatic restoration.
+discards subsequent writes. An isolated failure can roll back private writes
+before network release. This restores CPU and memory limits and retains
+approved storage resizes.
 
 After a failure, inspect the guest, volumes, snapshots and marker before resolving
 its exact ID. Repair the interrupted operation before starting another deployment:
@@ -214,37 +217,24 @@ The guest must guard both mounts when both are declared. Canonical active volume
 names are always `NAME-persist` and `NAME-persist-data`. Production volumes are
 independent filesystem volumes, never dependent on instance deletion.
 
-Build and import the revision containing the new placement/quota, then rotate:
+Build and import the revision containing the new quota, then rotate:
 
 ```sh
 sudo deploy upgrade NAME VERSION
 ```
 
 Before asking one yes/no question, `upgrade` prints current/desired pools and
-quotas, CPU/RAM/root changes, per-pool total/used/available bytes, and estimated
-transfer space plus 64 MiB free headroom per pool. No separate planning command
+quotas, CPU/RAM/root changes and per-pool capacity. Keep 20% of the pool
+free plus snapshot headroom per step of at least 64 MiB per volume or
+5% of its logical referenced data, whichever is greater. No separate planning command
 or copied approval token is required. Declining exits before backup or mutation.
 Approval is bound internally to the reviewed instance/root, resources and volume
 layout; drift requires rerunning the command and approving the updated changes.
 Capacity is rechecked under the shared lifecycle lock.
-Cross-pool estimates use uncompressed logical allocation including snapshots;
-they are estimates, not reservations against concurrent unrelated writes.
-Creating empty filesystem volumes, in-place quota changes, and same-pool ZFS
-clones do not require free space equal to their quotas. Shrinking below current
-allocation including snapshots is refused. Incus/ZFS must also accept the quota.
-
-Growth happens in place and creates no retained duplicate volume. Cross-pool
-relocation copies the stopped volume and its snapshot history, checks the
-replicated snapshot GUID and uses native `zfs diff` to verify the destination
-head matches the quiesced source snapshot, then switches its device.
-The temporary read-only verification mount must unmount successfully before
-cutover. Failed copies remain unattached for inspection; after resolving the
-failure, explicitly remove the reviewed failed destination before retrying.
-The old source is renamed `NAME-ROLE-retained-OPERATION_ID`; it is unattached and
-excluded from backup discovery. Keep it through verification/recovery, then
-explicitly remove only the reviewed retained resources under the lifecycle lock.
-The CLI never deletes retained volumes automatically. Temporary restore volumes
-use `NAME-ROLE-restore-OPERATION_ID`; failures preserve them for inspection.
+Quota changes happen in place. The proposed quota must cover current
+allocation including snapshots and migration headroom. Incus and ZFS must
+also accept it. Production upgrades refuse pool or role changes. Plan those
+as separate migrations. External volumes remain outside the upgrade.
 
 ## Paired recovery
 

@@ -29,7 +29,7 @@ def execute(*args):
     return t.buffer.decode()
 
 
-def prepare(automatic=False):
+def prepare(automatic=False, limits=False):
     result = subprocess.run(["backup", "inventory"], text=True, capture_output=True)
     assert result.returncode and "trusted workstation" in result.stderr
     assert len(result.stderr.splitlines()) < 4
@@ -113,6 +113,10 @@ fi"""
     )
     for kind in ("container", "virtual-machine"):
         for label in ("one", "two", "three"):
+            if limits and label == "two":
+                spec = checkout / "guests" / kind / "deployment.nix"
+                spec.write_text(spec.read_text().replace('cpu = "1"; memory = "768MiB";',
+                                                         'cpu = "2"; memory = "1GiB";'))
             fixture["build_image"](kind, label)
     assert len(json.loads(run("deploy", "images", "--json"))) == 6
     if automatic:
@@ -312,6 +316,117 @@ exec {shutil.which("incus")} "$@"
         incus("exec", service, "--", "rm", "/persist/after-capture", "/persist-data/after-capture",
               "/persist/rollback-checked")
     attest(False)
+
+
+def reviewed_limits():
+    services = json.loads(run("deploy", "status", "--json"))
+    assert len(services) == 2
+    assert all(row["current"] == "1.0.1" for row in services)
+    attest(True)
+    result = dispatch()
+    result.check_returncode()
+    for row in services:
+        service = row["name"]
+        assert f"{service}: deployment contract changed, approval required" in result.stdout
+        assert incus("config", "get", service, "volatile.base_image") == row["root"]
+        run("backup-guests", "doctor", service)
+    plan = execute("upgrade", "--all", "--plan")
+    for message in ("limits.cpu: 1 -> 2", "limits.memory: 768MiB -> 1GiB", "Project memory"):
+        assert plan.count(message) == 2, plan
+    t = client("upgrade", "--all")
+    sudo(t)
+    yes(t, b"upgrade 2 service(s)")
+    t.finish(1200)
+    for row in services:
+        service = row["name"]
+        assert incus("config", "get", service, "volatile.base_image") == fixture["build_image"](row["kind"], "three")
+        assert incus("config", "get", service, "limits.cpu") == "2"
+        assert incus("config", "get", service, "limits.memory") == "1GiB"
+        run("deploy", "health", service)
+        run("backup-guests", "doctor", service)
+
+
+def failed_limits():
+    service = "hostlab-restore-container"
+    spec = root / "checkout/guests/container/deployment.nix"
+    original = spec.read_text()
+    image = fixture["build_image"]("container", "three")
+    assert incus("config", "get", service, "volatile.base_image") == image
+    spec.write_text(original.replace('memory = "1GiB"', 'memory = "64GiB"'))
+    fixture["build_image"]("container", "over-quota")
+    blocked = subprocess.run(["deploy", "upgrade", service, "--plan"], text=True, capture_output=True)
+    assert blocked.returncode and "insufficient project quota for memory" in blocked.stdout, blocked
+    assert "planning upgrade for" not in blocked.stdout
+    print("PASS quota diagnostic", flush=True)
+
+    spec.write_text(original.replace('cpu = "2"; memory = "1GiB";', 'cpu = "1"; memory = "768MiB";')
+                    .replace("health = [", 'health = [ [ "/bin/sh" "-ec" "echo dirty >/persist/marker; exit 1" ]'))
+    bad = fixture["build_image"]("container", "bad-health")
+    review = json.loads(run("deploy-guest", "upgrade-path", "prod", service, bad))["review"]
+    failed = subprocess.run(["deploy-guest", "--apply-upgrade"], input=json.dumps(review),
+                            text=True, capture_output=True, timeout=400)
+    assert failed.returncode and "paired rollback completed" in failed.stderr, failed
+    marker = json.loads(Path("/var/lib/incus-backup/journals/.lifecycle").read_text())
+    applied = [e["change"]["after"] for e in marker["resource_changes"] if e["phase"] == "applied"]
+    assert applied == ["1", "768MiB", "2", "1GiB"], applied
+    for key, value in (("volatile.base_image", image), ("limits.cpu", "2"), ("limits.memory", "1GiB"),
+                       ("user.service.failed-upgrade", bad)):
+        assert incus("config", "get", service, key) == value
+    assert incus("exec", service, "--", "cat", "/persist/marker") == "primary"
+    run("deploy", "health", service)
+    run("backup-guests", "resolve-lifecycle", marker["id"])
+
+
+def storage_growth():
+    for kind in ("container", "virtual-machine"):
+        service = "hostlab-restore-" + kind
+        previous = fixture["build_image"](kind, "three")
+        assert incus("config", "get", service, "volatile.base_image") == previous
+        revision = incus("config", "get", service, "user.service.revision")
+        checkout = root / "checkout"
+        path = f"guests/{kind}/deployment.nix"
+        original = run("runuser", "-u", "nobody", "--", "git", "-C", checkout, "show", f"{revision}:{path}")
+        (checkout / path).write_text(original.replace("4GiB", "5GiB").replace("256MiB", "384MiB")
+                                     .replace('cpu = "2"; memory = "1GiB";', 'cpu = "1"; memory = "896MiB";'))
+        image = fixture["build_image"](kind, "growth")
+        guids = {ds: zfs(ds, "guid") for ds, *_ in datasets(service)}
+        plan = json.loads(run("deploy-guest", "upgrade-path", "prod", service, image))
+        for message in ("root: 4GiB -> 5GiB", "/persist:", "/persist-data:", "Project disk.fast",
+                        "Project disk.bulk", "limits.cpu: 2 -> 1", "limits.memory: 1GiB -> 896MiB"):
+            assert message in plan["summary"], plan
+        run("deploy-guest", "--apply-upgrade", data=json.dumps(plan["review"]))
+        assert incus("config", "get", service, "volatile.base_image") == image
+        assert incus("config", "device", "get", service, "root", "size") == "5GiB"
+        assert incus("config", "get", service, "limits.cpu") == "1"
+        assert incus("config", "get", service, "limits.memory") == "896MiB"
+        for ds, _, role, label in datasets(service):
+            assert zfs(ds, "guid") == guids[ds]
+            assert int(run("zfs", "get", "-Hp", "-o", "value", "quota", ds)) == 384 << 20
+            assert incus("exec", service, "--", "cat", f"/{role}/marker") == label
+        run("deploy", "health", service)
+        run("backup-guests", "doctor", service)
+        print("PASS storage growth", kind, flush=True)
+
+
+def smaller_quotas():
+    service = "hostlab-restore-container"
+    spec = root / "checkout/guests/container/deployment.nix"
+    original = spec.read_text()
+    assert incus("config", "get", service, "volatile.base_image") == fixture["build_image"]("container", "growth")
+    spec.write_text(original.replace("384MiB", "32MiB"))
+    tiny = fixture["build_image"]("container", "too-small")
+    cmd = ["deploy-guest", "upgrade-path", "prod", service]
+    blocked = subprocess.run([*cmd, tiny], text=True, capture_output=True)
+    assert blocked.returncode and "snapshot headroom" in blocked.stderr, blocked
+    spec.write_text(original.replace("384MiB", "256MiB"))
+    smaller = fixture["build_image"]("container", "smaller")
+    plan = json.loads(run(*cmd, smaller))
+    run("deploy-guest", "--apply-upgrade", data=json.dumps(plan["review"]))
+    for ds, _, role, label in datasets(service):
+        assert int(run("zfs", "get", "-Hp", "-o", "value", "quota", ds)) == 256 << 20
+        assert incus("exec", service, "--", "cat", f"/{role}/marker") == label
+    run("deploy", "health", service)
+    run("backup-guests", "doctor", service)
 
 
 def automatic():
@@ -728,6 +843,16 @@ if __name__ == "__main__":
     action, *tail = sys.argv[1:]
     if action in ("prepare", "prepare-automatic"):
         prepare(action == "prepare-automatic")
+    elif action == "prepare-limits":
+        prepare(automatic=True, limits=True)
+    elif action == "reviewed-limits":
+        reviewed_limits()
+    elif action == "failed-limits":
+        failed_limits()
+    elif action == "storage-growth":
+        storage_growth()
+    elif action == "smaller-quotas":
+        smaller_quotas()
     elif action == "automatic":
         automatic()
     elif action == "automatic-interrupt":

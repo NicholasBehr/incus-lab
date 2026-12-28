@@ -307,17 +307,7 @@ fn review_service(row: &Value, images: &[Value], requested: Option<&str>) -> Res
         120,
     )?;
     if code != 0 {
-        let message = String::from_utf8_lossy(&err);
-        let reason = message
-            .lines()
-            .find_map(|line| line.strip_prefix("deploy-guest: "))
-            .unwrap_or("Upgrade preflight failed. Inspect deploy status --details.");
-        return Err(reason
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(400)
-            .collect::<String>()
-            .into());
+        return Err(preflight_error(&err).into());
     }
     let response = decode(out)?;
     let reviewed = &response["review"];
@@ -769,6 +759,20 @@ pub fn receive_admin(n: &str) -> Result<()> {
     println!("Administrator confirmed. Continue with deploy setup {n}.");
     Ok(())
 }
+fn preflight_error(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .rev()
+        .filter_map(|line| line.strip_prefix("deploy-guest: "))
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("Upgrade preflight failed. Inspect deploy status --details.")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(400)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -874,5 +878,14 @@ mod tests {
         })
         .unwrap();
         assert_eq!((count, code), (2, 3));
+    }
+    #[test]
+    fn blocked_plan_shows_final_diagnostic() {
+        assert_eq!(preflight_error(b"deploy-guest: planning upgrade for prod/demo\ndeploy-guest: planning upgrade failed after 0.3s\ndeploy-guest: insufficient\t quota\nnoise"), "insufficient quota");
+        assert!(preflight_error(b"noise").starts_with("Upgrade preflight failed"));
+        assert_eq!(
+            preflight_error(format!("deploy-guest: {}", "x".repeat(500)).as_bytes()).len(),
+            400
+        );
     }
 }
