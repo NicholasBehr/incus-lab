@@ -75,35 +75,22 @@ For a registered user, fully downloaded torrents require 10 days of credited
 seeding or a tracker ratio of 1:1. Partial downloads need 1:1. Time does not
 clear them. The tracker is authoritative.
 
-Media Sync treats every managed torrent as potentially owing seed time.
-It polls about once a minute independently of transfers, applies
-`hnr-protected`, sets all three per-torrent limits to unlimited and restarts
-stopped completed seeds unless tagged `maintenance`. Check `seed-attention`
-for stops, missing working tracker or unexpected states. Investigate partial
-downloads manually. A local counter cannot verify announces or tracker credit.
-A tag cannot prevent deletion from another client or the provider.
+Media Sync polls the two managed categories about once a minute, independently
+of transfers. It sets unlimited share limits and never stops or deletes remote
+torrents. The operator decides when to reclaim space in qBittorrent.
 
-Below 100 GB of reported free space, `seed-review` suggests fully selected,
-imported downloads with at least 11 local seed days and no apparent tracker
-problem. Use `keep` to suppress the suggestion. Space pressure alone cannot authorize a stop or
-deletion. Pause new grabs before exhausting the slot.
+| Tag | Meaning |
+| --- | --- |
+| `hnr-fulfilled` | All files selected and complete, at least 11 days of local seeding and a qBittorrent ratio strictly above 1.0 |
+| `sync-imported` | The local import and staging cleanup completed |
+| `seed-attention` | Check the tracker or client state |
 
-1. After checking tracker progress, add `seed-check` in qBittorrent to request
-   a review. Media Sync asks qBittorrent to stop only an imported, fully selected
-   release with at least 11 local seed days and a working tracker indication.
-   Keep `hnr-protected` in place.
-2. Wait for `awaiting-clearance`. This takes at least 60 minutes after the
-   worker observes the stopped seed. Check the TorrentLeech HnR list after the
-   tracker has updated. Remove `seed-check` to cancel and resume if still listed
-   or uncertain. An unconfirmed review expires after two hours and seeding
-   resumes unless under maintenance.
-3. Only if clear and the library is intact, add `tracker-cleared`. **This
-   authorizes permanent deletion of the remote torrent and files.** The worker
-   rechecks the stopped torrent, category, path, addition time, selected files,
-   import receipt and overlapping torrent paths. Early confirmation is ignored.
-   Never automate these tags in other applications. Restrict write access to
-   qBittorrent to trusted operators. Keep unrelated files and cross-seeds
-   outside the managed release paths.
+The first two tags are independent. Look for **both** before manually removing
+a torrent and its files. The first tag is a local estimate of tracker credit.
+Media Sync removes it if the counters no longer qualify. Check tracker credit
+if announces failed or statistics disagree. Space pressure never triggers
+cleanup. Before the seeding goal is met, the worker restarts stopped completed
+seeds unless tagged `maintenance`. Afterwards it respects a manual stop.
 
 ## Transfer recovery
 

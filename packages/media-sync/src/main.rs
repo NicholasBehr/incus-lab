@@ -1,5 +1,4 @@
 mod api;
-mod retention;
 mod transfer;
 use api::qb;
 use serde_json::{json, Value};
@@ -47,7 +46,7 @@ const STATES: [&str; 4] = [
     "sync-imported",
     "sync-error",
 ];
-const PROTECTED: &str = "hnr-protected";
+const FULFILLED: &str = "hnr-fulfilled";
 fn tags(c: &Value, h: &str, add: bool, value: &str) -> Result<()> {
     qb(
         c,
@@ -74,17 +73,14 @@ fn status(c: &Value, h: &str, value: &str) -> Result<()> {
             .join(","),
     )
 }
-fn review(t: &Value, free: u64) -> bool {
-    // Only a review prompt. Local counters never clear tracker protection.
-    free < 100_000_000_000
-        && t["progress"].as_f64() == Some(1.0)
-        && t["seeding_time"].as_u64().is_some_and(|s| s >= 11 * 86400)
-        && has(t, "sync-imported")
+// Local qBittorrent counters only. Import status has its own independent tags.
+fn fulfilled(t: &Value) -> bool {
+    t["progress"].as_f64() == Some(1.0)
         && t["size"]
             .as_u64()
             .is_some_and(|n| n > 0 && t["total_size"] == n)
-        && !has(t, "keep")
-        && !attention(t, t["state"].as_str().unwrap_or_default())
+        && t["seeding_time"].as_u64().is_some_and(|s| s >= 11 * 86400)
+        && t["ratio"].as_f64().is_some_and(|ratio| ratio > 1.0)
 }
 fn has(t: &Value, tag: &str) -> bool {
     t["tags"]
@@ -101,9 +97,10 @@ fn attention(t: &Value, state: &str) -> bool {
         )
 }
 
-fn protect(c: &Value, k: &str, t: &Value, h: &str, free: u64) -> Result<()> {
-    if !has(t, PROTECTED) {
-        tags(c, h, true, PROTECTED)?;
+fn reconcile_seed(c: &Value, t: &Value, h: &str) -> Result<()> {
+    let met = fulfilled(t);
+    if has(t, FULFILLED) != met {
+        tags(c, h, met, FULFILLED)?;
     }
     if t["ratio_limit"].as_f64() != Some(-1.)
         || t["seeding_time_limit"].as_i64() != Some(-1)
@@ -121,19 +118,11 @@ fn protect(c: &Value, k: &str, t: &Value, h: &str, free: u64) -> Result<()> {
         )?;
     }
     let state = string(t, "state")?;
-    if retention::check_review(c, k, h, t)? {
-        return Ok(());
-    }
     let attention = attention(t, state);
-    for (tag, needed) in [
-        ("seed-attention", attention),
-        ("seed-review", review(t, free)),
-    ] {
-        if has(t, tag) != needed {
-            tags(c, h, needed, tag)?;
-        }
+    if has(t, "seed-attention") != attention {
+        tags(c, h, attention, "seed-attention")?;
     }
-    if matches!(state, "stoppedUP" | "pausedUP" | "queuedUP") && !has(t, "maintenance") {
+    if !met && matches!(state, "stoppedUP" | "pausedUP" | "queuedUP") && !has(t, "maintenance") {
         qb(c, "torrents/start", &[("hashes", h)])?;
     }
     Ok(())
@@ -155,9 +144,6 @@ fn reconcile(c: &Value) -> Result<Batch> {
     let prefs = qb(c, "app/preferences", &[])?;
     let cats = qb(c, "torrents/categories", &[])?;
     let root = string(c, "save_root")?;
-    let free = qb(c, "sync/maindata?rid=0", &[])?["server_state"]["free_space_on_disk"]
-        .as_u64()
-        .unwrap_or(0);
     let mut work = vec![];
     let mut failed = false;
     check(
@@ -209,7 +195,7 @@ fn reconcile(c: &Value) -> Result<Batch> {
                 continue;
             }
             let h = string_hash(&item["hash"])?;
-            if let Err(e) = protect(c, k, item, h, free) {
+            if let Err(e) = reconcile_seed(c, item, h) {
                 failed = true;
                 eprintln!("protection {h}: {e}");
                 continue;
@@ -293,7 +279,6 @@ fn main() -> Result<()> {
     }
     check(matches!(mode.as_str(), "run" | "offline"), "unknown mode")?;
     fs::create_dir_all("receipts")?;
-    fs::create_dir_all("reviews")?;
     for entry in fs::read_dir("receipts")? {
         let p = entry?.path();
         if p.extension().is_none() {
@@ -373,21 +358,45 @@ mod tests {
         assert!(attention(&json!({"tracker":""}), "stalledUP"));
     }
     #[test]
-    fn pressure_only_prompts_review_after_buffer() {
-        let mut t = json!({"progress":1,"state":"stalledUP","tracker":"ok","seeding_time":864000,"ratio":5,"size":10,"total_size":10,"tags":"sync-imported"});
-        assert!(!review(&t, 0));
-        t["seeding_time"] = json!(950400);
-        assert!(review(&t, 0));
-        assert!(!review(&t, 100_000_000_000));
-        t["total_size"] = json!(20);
-        assert!(!review(&t, 0));
-        t["total_size"] = json!(10);
-        t["tags"] = json!("");
-        assert!(!review(&t, 0));
-        t["tags"] = json!("sync-imported, keep");
-        assert!(!review(&t, 0));
-        t["tags"] = json!("sync-imported");
-        t["progress"] = json!(0.99);
-        assert!(!review(&t, 0));
+    fn requires_both_thresholds_independently_of_import() {
+        let mut t =
+            json!({"progress":1,"size":10,"total_size":10,"seeding_time":950400,"ratio":1.001});
+        assert!(fulfilled(&t));
+        for tags in [
+            "",
+            "sync-active",
+            "sync-error",
+            "sync-imported",
+            "hnr-fulfilled, sync-imported",
+        ] {
+            t["tags"] = json!(tags);
+            for (seconds, ratio, want) in [
+                (950399, 5., false),
+                (950400, 1., false),
+                (950401, 0.99, false),
+                (950400, 1.001, true),
+            ] {
+                t["seeding_time"] = json!(seconds);
+                t["ratio"] = json!(ratio);
+                assert_eq!(fulfilled(&t), want);
+            }
+        }
+    }
+
+    #[test]
+    fn partial_or_unknown_data_revokes_eligibility() {
+        let t = json!({"progress":1,"size":10,"total_size":10,"seeding_time":950400,"ratio":2,"tags":"hnr-fulfilled"});
+        for (key, value) in [
+            ("progress", json!(0.99)),
+            ("size", json!(9)),
+            ("ratio", json!(-1)),
+            ("ratio", Value::Null),
+            ("seeding_time", Value::Null),
+            ("total_size", Value::Null),
+        ] {
+            let mut changed = t.clone();
+            changed[key] = value;
+            assert!(!fulfilled(&changed));
+        }
     }
 }

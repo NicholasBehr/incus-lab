@@ -15,7 +15,7 @@ pub(super) fn safe(name: &str) -> bool {
             .all(|p| !matches!(p, "" | "." | "..") && !p.starts_with('.'))
 }
 
-pub(super) fn manifest(files: &Value) -> Result<Vec<(String, u64)>> {
+fn manifest(files: &Value) -> Result<Vec<(String, u64)>> {
     let mut result = Vec::new();
     for (i, f) in files.as_array().ok_or("missing files")?.iter().enumerate() {
         let n = string(f, "name")?;

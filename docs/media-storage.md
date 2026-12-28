@@ -109,7 +109,7 @@ and cannot independently authorize deletion.
 4. Confirm every expected import before removing staging names. The
    two names refer to the same bytes. Sync can still modify those bytes
    until its links and open descriptors are gone. Keep remote seeding
-   independent. Remote deletion requires explicit tracker confirmation.
+   independent. Only the operator removes remote torrents and files.
 
 ## Acceptance
 
