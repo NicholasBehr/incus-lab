@@ -15,6 +15,7 @@ let
     project: lib.findFirst (p: p.project == project && p.name == "home-assistant") null profiles;
   findProject = project: lib.findFirst (p: p.name == project) null projects;
 in
+assert c.services.serviceEnrollment.credentials.tailscale.tag == "tag:home-assistant";
 assert import ./guest-health.nix {
   inherit guest;
   kind = "home-assistant";

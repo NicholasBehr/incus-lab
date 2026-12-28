@@ -120,7 +120,7 @@ in
   };
   services.serviceTailscale = {
     enable = true;
-    tag = "tag:app";
+    tag = "tag:home-assistant";
     stateDirectory = "/persist/tailscale";
     tlsTerminatedUpstream = "tcp://127.0.0.1:8081";
     upstreamServices = [ "nginx.service" ];

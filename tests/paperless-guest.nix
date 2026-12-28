@@ -15,6 +15,7 @@ let
     "tailscaled"
   ];
 in
+assert c.services.serviceEnrollment.credentials.tailscale.tag == "tag:paperless";
 assert import ./guest-health.nix {
   inherit guest;
   kind = "paperless";

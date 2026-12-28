@@ -71,8 +71,8 @@ paperless-manage createsuperuser
 tailscale serve status
 ```
 
-Tailscale uses `tag:app`, persists its identity in `/persist/tailscale`, and resumes
-it after root replacement. Enable tailnet HTTPS and add `tag:paperless`
+Tailscale uses `tag:paperless`, persists its identity in `/persist/tailscale`, and resumes
+it after root replacement. Enable tailnet HTTPS and configure access
 as described in [tailnet policy](tailscale.md). Serve obtains the enrolled
 FQDN, supplies Django's canonical URL/allowed hosts/CSRF origin through a runtime
 file, and restarts the web unit to load them. The app requires its own login in

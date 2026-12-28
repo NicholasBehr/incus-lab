@@ -3,6 +3,7 @@ let
   c = guest.config;
   deployment = import ../guests/nextcloud/deployment.nix;
 in
+assert c.services.serviceEnrollment.credentials.tailscale.tag == "tag:nextcloud";
 assert import ./guest-health.nix {
   inherit guest;
   kind = "nextcloud";

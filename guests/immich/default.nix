@@ -93,7 +93,7 @@ in
   };
   services.serviceTailscale = {
     enable = true;
-    tag = "tag:app";
+    tag = "tag:immich";
     stateDirectory = "/persist/tailscale";
     serve."/" = localUrl;
   };
