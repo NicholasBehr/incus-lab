@@ -31,14 +31,15 @@ pub fn bytes(value: &str) -> Result<u64> {
 
 pub fn validate_layout(volumes: &BTreeMap<String, Volume>) -> Result<()> {
     require(
-        volumes.contains_key("persist"),
+        volumes.contains_key("persist") && volumes.len() <= 2,
         "volumes must declare persist",
     )?;
     for (role, volume) in volumes {
         require(
             (role == "persist" && volume.pool == "fast")
-                || (role == "persist-data" && matches!(volume.pool.as_str(), "fast" | "bulk")),
-            "only persist on fast and optional persist-data on fast/bulk are supported",
+                || (matches!(role.as_str(), "data" | "persist-data")
+                    && matches!(volume.pool.as_str(), "fast" | "bulk")),
+            "only persist on fast and optional data on fast/bulk are supported",
         )?;
         bytes(&volume.size)?;
     }
@@ -72,9 +73,9 @@ pub fn absent(project: &str, pool: &str, name: &str) -> Result<()> {
 
 pub fn read(project: &str, name: &str, instance: &Value) -> Result<BTreeMap<String, Volume>> {
     let mut result = BTreeMap::new();
-    for role in ["persist", "persist-data"] {
+    for role in ["persist", "persist-data", "data"] {
         let device = &instance["expanded_devices"][role];
-        if device.is_null() {
+        if device.is_null() || (role == "data" && device["source"] != format!("{name}-data")) {
             continue;
         }
         let pool = device["pool"].as_str().ok_or("volume has no pool")?;

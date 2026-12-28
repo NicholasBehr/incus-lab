@@ -42,7 +42,7 @@ in
     secondary = mkOption {
       type = types.bool;
       default = false;
-      description = "Require /persist-data.";
+      description = "Require /data.";
     };
     declaration = mkOption {
       type = types.attrs;

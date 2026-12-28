@@ -16,7 +16,7 @@ backend or credentials are configured.
 | Independent filesystem volume on `fast` | Guest path | Contents |
 | --- | --- | --- |
 | `NAME-persist` (16 GiB initially) | `/persist` | PostgreSQL cluster, Paperless application state/index/classifier, signing secret, broker queue, Tailscale identity |
-| `NAME-persist-data` (100 GiB initially) | `/persist-data` | `media/` originals and archive PDFs; `consume/` pending imports |
+| `NAME-data` (100 GiB initially) | `/data` | `media/` originals and archive PDFs; `consume/` pending imports |
 
 The initial root is 16 GiB, with two CPUs and 4 GiB RAM. OCR uses one task worker
 and two page-processing threads; adjust after measuring the actual workload.
@@ -155,7 +155,7 @@ restricted `lab-test` remote for agent deployments. For application and dependen
 upgrades, rehearse directly in the Incus host's `test` project through `lab-test:`;
 no nested host is needed. Use a task-specific non-ephemeral container with bounded
 CPU, memory and root storage, `user.service.project=test`, and two independent
-test-owned volumes on `fast`. Attach them at `/persist` and `/persist-data`, then
+test-owned volumes on `fast`. Attach them at `/persist` and `/data`, then
 run `guest-state prepare --initialize` in the guest to initialize the volume markers.
 Restart the guest and check the units and HTTP endpoints in
 [`deployment.nix`](../guests/paperless/deployment.nix) without manually starting

@@ -44,7 +44,7 @@ locked image import "$work/fixture.tar.xz" "$rootfs" --alias "$name"
 locked image set-property "$image" user.service.kind=immich "user.service.revision=$revision" user.service.repository=synthetic/immich
 locked init "$image" "$name" -c user.service.project=prod -c user.service.kind=immich -c "user.service.revision=$revision" \
   -c security.guestapi=true -c security.privileged=false -c limits.cpu=4 -c limits.memory=4GiB -d root,size=16GiB
-for role in persist persist-data; do
+for role in persist data; do
   locked storage volume create fast "$name-$role" --type filesystem zfs.block_mode=false size=4GiB
   locked config device add "$name" "$role" disk pool=fast source="$name-$role" path="/$role"
 done
@@ -65,7 +65,7 @@ waitReady
 smoke seed
 smoke verify
 guest touch /root/excluded-root
-guest sh -c 'find /persist-data -type f -print0 | sort -z | xargs -0 sha256sum' >media.sha256
+guest sh -c 'find /data -type f -print0 | sort -z | xargs -0 sha256sum' >media.sha256
 grep -q '/encoded-video/' media.sha256
 grep -q '/thumbs/' media.sha256
 systemctl start "backup-guests-service@$name.service"
@@ -74,7 +74,7 @@ waitReady
   map(select(.manifest.instance==$name)) | select(length==1) | .[0] |
   select(.image_retained and .manifest.root_included==false and .manifest.consistency=="clean-shutdown"
     and .manifest.original_status=="Running" and .manifest.recovery_metadata.root_image==$image
-    and (.manifest.recovery_metadata.persistence_devices | keys)==["persist","persist-data"])' >point.json
+    and (.manifest.recovery_metadata.persistence_devices | keys)==["persist","data"])' >point.json
 archive=$(jq -er .archive point.json)
 export BORG_REPO=ssh://borg@10.78.0.3/./repo
 export BORG_PASSCOMMAND='cat /root/borg-passphrase'
@@ -87,17 +87,17 @@ restore=("$runner" restore prod "$name" "$archive")
 mkdir check
 (
   cd check
-  borg extract --sparse "$BORG_REPO::$archive" volumes/persist-data
+  borg extract --sparse "$BORG_REPO::$archive" volumes/data
   cd volumes
-  sed 's|  /persist-data/|  persist-data/|' "$work/media.sha256" | sha256sum -c -
+  sed 's|  /data/|  data/|' "$work/media.sha256" | sha256sum -c -
 )
 # Prove we can recover from loss of the service AND the local image.
 locked stop "$name" --timeout 120
 incus --force-local query "/1.0/instances/$name?project=prod" | jq -e --arg n "$name" --arg image "$image" '
   .name==$n and .status=="Stopped" and .config["volatile.base_image"]==$image and
-  .devices.persist.source==($n+"-persist") and .devices["persist-data"].source==($n+"-persist-data")'
+  .devices.persist.source==($n+"-persist") and .devices["data"].source==($n+"-data")'
 locked delete "$name"
-for role in persist persist-data; do
+for role in persist data; do
   locked storage volume delete fast "$name-$role"
 done
 locked image delete "$image"
@@ -112,7 +112,7 @@ labIncus file push stable.sha256 "$name/root/media.sha256"
 guest sha256sum -c /root/media.sha256
 # shellcheck disable=SC2016 # The directory variable is local to the guest shell.
 guest bash -ec 'for dir in backups encoded-video library profile thumbs upload; do
-  grep -Exq "[0-9]{13}" "/persist-data/immich/$dir/.immich"
+  grep -Exq "[0-9]{13}" "/data/immich/$dir/.immich"
 done'
 smoke verify
 "$runner" history --json | jq -e --arg name "$name" '

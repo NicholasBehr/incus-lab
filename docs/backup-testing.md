@@ -1480,3 +1480,12 @@ The real T3 MCP queue must keep questions and command approvals pending,
 recognize a lost receipt when visible, and avoid replay across client identities.
 Exercise closed and missing destinations, a transport outage and the hourly limit.
 Discard the whole VM afterwards.
+
+### Protected data migration
+
+On a fresh synthetic backup lab with the Debian aliases and candidate host
+tools installed, run `python3 tests/hostlab-service-data.py /nix/store/…-guest-state`
+from the checkout. Supply the candidate guest-state package root. The drill
+upgrades a populated legacy container, compares ZFS GUIDs and markers,
+creates a VirtioFS VM with protected data, then simulates local loss and
+checks independent Borg restores for both. It consumes the disposable lab.

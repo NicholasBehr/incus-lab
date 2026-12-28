@@ -22,13 +22,14 @@ assert c.boot.isContainer && !deployment.nesting;
 assert deployment.intel_render && c.users.groups.render.gid == 303;
 assert deployment.volumes.persist.pool == "fast";
 assert
-  deployment.volumes.persist-data == {
+  deployment.volumes.data == {
+    backup = true;
     pool = "fast";
     size = "1TB";
   };
 assert c.services.incusGuestPersistence.identityFromIncus;
 assert c.services.incusGuestPersistence.secondary;
-assert import ./service-data.nix { inherit guest; };
+assert deployment.volumes.data.backup;
 assert builtins.all (
   name: builtins.elem "incus-guest-persistence.service" c.systemd.services.${name}.requires
 ) guards;

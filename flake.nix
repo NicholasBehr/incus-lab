@@ -92,7 +92,7 @@
         });
       mediaEnroll =
         target:
-        ((import nixpkgs { system = target; }).callPackage ./packages/media-sync/package.nix { })
+        ((import nixpkgs { system = target; }).callPackage ./packages/media-library/package.nix { })
         .overrideAttrs
           (_: {
             cargoBuildFlags = [
@@ -111,7 +111,7 @@
       guestStatePackage = pkgs.callPackage ./packages/guest-state/package.nix { };
       guestHealthPackage = pkgs.callPackage ./packages/guest-health/package.nix { };
       mediaStoragePackage = pkgs.callPackage ./packages/media-storage/package.nix { };
-      mediaSyncPackage = pkgs.callPackage ./packages/media-sync/package.nix { };
+      mediaLibraryPackage = pkgs.callPackage ./packages/media-library/package.nix { };
       serviceEnrollPackage = pkgs.callPackage ./packages/enroll-service/package.nix { };
       # Each package already builds and runs its tests as a separate check.
       clippyCheck =
@@ -146,7 +146,7 @@
           (import ./guests/t3code { skills = t3codeSkills; })
         ];
       };
-      mediaGuests = nixpkgs.lib.genAttrs [ "prowlarr" "radarr" "sonarr" "media-sync" "recyclarr" ] (
+      mediaGuests = nixpkgs.lib.genAttrs [ "prowlarr" "radarr" "sonarr" "media-library" "recyclarr" ] (
         name:
         mkSystem {
           inherit system;
@@ -495,7 +495,7 @@
               cargo fmt --all --check
               cd ${./packages/guest-state}
               cargo fmt --check
-              cd ${./packages/media-sync}
+              cd ${./packages/media-library}
               cargo fmt --check
               cd ${./packages/media-storage}
               cargo fmt --check
@@ -539,8 +539,8 @@
         guest-state-clippy = clippyCheck guestStatePackage;
         guest-health-clippy = clippyCheck guestHealthPackage;
         media-storage-clippy = clippyCheck mediaStoragePackage;
-        media-sync-worker = mediaSyncPackage;
-        media-sync-clippy = clippyCheck mediaSyncPackage;
+        media-library-worker = mediaLibraryPackage;
+        media-library-clippy = clippyCheck mediaLibraryPackage;
         event-publisher = self.packages.${system}.event-publisher;
         event-publisher-clippy = (clippyCheck self.packages.${system}.event-publisher).overrideAttrs {
           outputs = [ "out" ];

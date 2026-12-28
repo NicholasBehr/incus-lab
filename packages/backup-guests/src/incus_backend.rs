@@ -207,6 +207,8 @@ impl IncusCli {
         let instance = self.instance_details(project, name)?;
         let expected_path = if intent.volume == format!("{name}-persist") {
             "/persist"
+        } else if intent.volume == format!("{name}-data") {
+            "/data"
         } else if intent.volume == format!("{name}-persist-data") {
             "/persist-data"
         } else {

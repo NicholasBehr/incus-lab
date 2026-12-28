@@ -19,7 +19,8 @@
       pool = "fast";
       size = "32GiB";
     };
-    persist-data = {
+    data = {
+      backup = true;
       pool = "fast";
       size = "1TB";
     };

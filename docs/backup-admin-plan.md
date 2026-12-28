@@ -48,7 +48,7 @@ unavailable vault leaves enrollment pending without blocking existing backups.
   Zürich window times, jitter, capacity, concurrency and verification limits.
   Keep manual mode and reject disabled protection under the current contract.
 - Protect only eligible non-ephemeral production services, their exclusive
-  /persist and optional /persist-data volumes, and recovery metadata. Preserve
+  /persist and optional /data volumes, and recovery metadata. Preserve
   the separate verified exact immutable image for every retained point.
   Keep test deployments entirely outside production enrollment.
 - No new public endpoint, background workstation daemon, cloud control-plane token,

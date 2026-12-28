@@ -9,10 +9,10 @@ roles=(persist)
 nesting=false
 probe=application
 case "$kind" in
-  immich|nextcloud|paperless) roles+=(persist-data) ;;
+  immich|nextcloud|paperless) roles+=(data) ;;
   t3code) nesting=true ;;
   kafka) probe=broker ;;
-  home-assistant|prowlarr|radarr|sonarr|media-sync|recyclarr) ;;
+  home-assistant|prowlarr|radarr|sonarr|media-library|recyclarr) ;;
   *) echo "Unsupported release guest" >&2; exit 1 ;;
 esac
 cd "$release"
@@ -89,10 +89,10 @@ while (( SECONDS < deadline )); do
     '
     case "$kind" in
       immich|nextcloud|paperless)
-        guest test /data -ef /persist-data
+        guest test -f /data/.incus-service-volume
         guest mountpoint -q /data
         ;;
-      radarr|sonarr|media-sync)
+      radarr|sonarr|media-library)
         guest test -s /persist/library-keys/identity
         guest bash -ec '! systemctl is-active --quiet library-mount library-sftp'
         ;;

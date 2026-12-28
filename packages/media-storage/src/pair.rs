@@ -33,7 +33,7 @@ pub(super) fn run(args: &[String]) -> io::Result<()> {
     let [role, action] = args else {
         return Err(io::Error::other("missing role or action"));
     };
-    let server = role == "media-sync";
+    let server = role == "media-library";
     ensure(
         server || matches!(role.as_str(), "radarr" | "sonarr"),
         "invalid service",
@@ -96,7 +96,7 @@ pub(super) fn run(args: &[String]) -> io::Result<()> {
         "connect" if !server => {
             pin(
                 "known_hosts",
-                &format!("[media-sync]:2222 ssh-ed25519 {}\n", checked(&input)?),
+                &format!("[media-library]:2222 ssh-ed25519 {}\n", checked(&input)?),
             )?;
             ensure(
                 Command::new("systemctl")

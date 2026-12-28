@@ -25,7 +25,7 @@ assert builtins.elem guest [
   "prowlarr"
   "radarr"
   "sonarr"
-  "media-sync"
+  "media-library"
   "recyclarr"
 ];
 pkgs.testers.runNixOSTest {

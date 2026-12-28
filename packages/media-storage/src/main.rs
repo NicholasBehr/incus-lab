@@ -151,7 +151,7 @@ fn check_client(role: &str) -> io::Result<()> {
     ensure(
         mounts.lines().any(|l| {
             l.split_whitespace().nth(4) == Some("/data")
-                && l.contains(&format!(" - fuse.sshfs media-{role}@media-sync:/ "))
+                && l.contains(&format!(" - fuse.sshfs media-{role}@media-library:/ "))
         }),
         "missing or wrong SSHFS library",
     )?;
@@ -178,7 +178,7 @@ fn main() -> io::Result<()> {
         {
             return Ok(());
         }
-        if args[2] == "media-sync" {
+        if args[2] == "media-library" {
             return ensure(
                 Command::new("/run/current-system/sw/bin/systemctl")
                     .args(["is-active", "--quiet", "library-sftp"])

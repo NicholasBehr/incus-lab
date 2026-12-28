@@ -2,8 +2,8 @@
 { role, account }:
 { pkgs, lib, ... }:
 let
-  tools = pkgs.callPackage ../../packages/media-sync/package.nix { };
-  cli = "${tools}/bin/media-sync";
+  tools = pkgs.callPackage ../../packages/media-library/package.nix { };
+  cli = "${tools}/bin/media-library";
   manager = builtins.elem role [
     "prowlarr"
     "radarr"
@@ -17,7 +17,7 @@ let
       pkgs.systemd
       pkgs.util-linux
     ]
-    ++ lib.optionals (role == "media-sync") [
+    ++ lib.optionals (role == "media-library") [
       pkgs.rclone
       pkgs.openssh
     ]

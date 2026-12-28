@@ -1,5 +1,6 @@
 { guest }:
 let
+  inherit (guest) lib;
   c = guest.config;
   deployment = import ../guests/nextcloud/deployment.nix;
 in
@@ -14,14 +15,20 @@ assert deployment.cpu == "2";
 assert deployment.memory == "4GiB";
 assert deployment.volumes.persist.pool == "fast";
 assert
-  deployment.volumes.persist-data == {
+  deployment.volumes.data == {
+    backup = true;
     pool = "fast";
     size = "1TB";
   };
 assert c.services.incusGuestPersistence.identityFromIncus;
 assert c.services.incusGuestPersistence.secondary;
-assert import ./service-data.nix { inherit guest; };
-assert c.services.nextcloud.settings.datadirectory == "/persist-data/nextcloud";
+assert lib.hasSuffix "/bin/guest-state status" (
+  builtins.head c.systemd.services.nextcloud-setup.serviceConfig.ExecStartPre
+);
+assert lib.hasInfix "/bin/psql " (
+  lib.last c.systemd.services.nextcloud-setup.serviceConfig.ExecStartPre
+);
+assert c.services.nextcloud.settings.datadirectory == "/data/nextcloud";
 assert builtins.all
   (name: builtins.elem "incus-guest-persistence.service" c.systemd.services.${name}.requires)
   [

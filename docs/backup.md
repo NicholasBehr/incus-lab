@@ -13,8 +13,9 @@ disables the old timers. The new timers remain off during supervised enrollment.
 
 `backup-guests` is a host-local Rust runner packaged by Nix. It backs up each
 eligible `prod` service's exclusive `/persist` filesystem volume and optional
-`/persist-data` filesystem volume, plus recovery metadata. It excludes instance
-roots, host state, `/data`, other external mounts, unattached volumes, and every
+protected `/data` filesystem volume, plus recovery metadata. Legacy roots retain
+coverage of `/persist-data`. It excludes instance roots, host state, independent
+unbacked data, network mounts, unattached volumes, and every
 non-production project. Agents use only the outer `test` project; the unattended
 runner uses the host's local Incus socket and ZFS tools.
 
@@ -143,7 +144,7 @@ config/instance.json       # structured restore input
 config/expanded.yaml
 config/volumes.json
 volumes/persist/
-volumes/persist-data/       # only if declared
+volumes/persist-data/       # stable archive key for backed-up /data or legacy /persist-data
 ```
 
 Archive names are `HOST--prod--SERVICE--backup-guests-UNIXNANOSECONDS-PID`.

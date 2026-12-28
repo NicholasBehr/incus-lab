@@ -1,7 +1,7 @@
 # Media services
 
 Prowlarr supplies indexers. Radarr and Sonarr search and submit releases directly
-to the remote qBittorrent client. Media Sync pulls completed releases over SFTP.
+to the remote qBittorrent client. Media Library pulls completed releases over SFTP.
 Only the seedbox participates in the swarm. The Incus site needs no public ports
 or exit node. Playback is outside this stack.
 
@@ -10,7 +10,7 @@ or exit node. Playback is outside this stack.
 1. Update host tools first. Provision an empty [bulk/library](media-storage.md) once.
    Each service has an independent fast volume for /persist, including its
    Tailscale identity, application secrets and state. Recyclarr uses 2 GiB
-   and the other guests use 4 GiB each. Only Media Library (media-sync) attaches bulk/library.
+   and the other guests use 4 GiB each. Only Media Library (media-library) attaches bulk/library.
    Prowlarr and Recyclarr have no library access. Backups and service
    rollback exclude the entire library. Review pending work against the live
    library after any database restore.
@@ -25,12 +25,12 @@ or exit node. Playback is outside this stack.
 
 ## Tailnet permissions
 
-Use the exact guest names `radarr`, `sonarr`, `prowlarr`, `media-sync` and
+Use the exact guest names `radarr`, `sonarr`, `prowlarr`, `media-library` and
 `recyclarr`. Each guest uses its matching tag, for example `tag:radarr`.
 Use the [tailnet policy](tailscale.md) for service grants and tag ownership.
 
 Grant TCP 443 to administrators for the three web apps. Grant Prowlarr TCP
-443 to both managers and both managers TCP 443 to Prowlarr. Grant Media Sync
+443 to both managers and both managers TCP 443 to Prowlarr. Grant Media Library
 and Recyclarr TCP 443 to both managers. All application URLs use full
 MagicDNS names and HTTPS.
 
@@ -65,14 +65,14 @@ as its service account. The workstation relays the manager keys in memory.
 Enter the seedbox hostname, HTTPS port
 and base (defaults 443 and `/qbittorrent`), credentials, absolute qBittorrent
 save root, SFTP endpoint, absolute SFTP root and verified fingerprint.
-Exclude categories and trailing slashes from both roots. Media Sync tests
+Exclude categories and trailing slashes from both roots. Media Library tests
 the pinned SFTP login, qBittorrent preferences and existing category paths
 before the wizard requests `APPLY`. It creates missing categories on apply
 and leaves global settings alone.
 
 Each guest persists its own configuration under `/persist/<role>` with
-mode 0600. Only Media Sync receives SFTP settings. The managers also receive
-the shared slot login. Only Prowlarr, Recyclarr and Media Sync receive both
+mode 0600. Only Media Library receives SFTP settings. The managers also receive
+the shared slot login. Only Prowlarr, Recyclarr and Media Library receive both
 manager keys. Prowlarr registers both applications with full sync. Each
 manager enables hardlinks and completed download handling, configures a
 native qBittorrent client, disables completed and failed removal, and adds
@@ -86,7 +86,7 @@ its own root and mapping.
 Reserve the `incus-lab-` client and application names. Review existing
 manual entries before enrollment. Unrelated records and old mappings are
 retained. The guest units reapply saved links on networked boot and retry
-failures every two minutes. Media Sync reloads on its next guard cycle.
+failures every two minutes. Media Library reloads on its next guard cycle.
 Enrollment across guests is sequential. Rerun after partial failure or
 credential rotation, then confirm a test grab and import.
 
@@ -121,7 +121,7 @@ For a registered user, fully downloaded torrents require 10 days of credited
 seeding or a tracker ratio of 1:1. Partial downloads need 1:1. Time does not
 clear them. The tracker is authoritative.
 
-Media Sync polls the two managed categories about once a minute, independently
+Media Library polls the two managed categories about once a minute, independently
 of transfers. It sets unlimited share limits and never stops or deletes remote
 torrents. The operator decides when to reclaim space in qBittorrent.
 
@@ -133,7 +133,7 @@ torrents. The operator decides when to reclaim space in qBittorrent.
 
 The first two tags are independent. Look for **both** before manually removing
 a torrent and its files. The first tag is a local estimate of tracker credit.
-Media Sync removes it if the counters no longer qualify. Check tracker credit
+Media Library removes it if the counters no longer qualify. Check tracker credit
 if announces failed or statistics disagree. Space pressure never triggers
 cleanup. Before the seeding goal is met, the worker restarts stopped completed
 seeds unless tagged `maintenance`. Afterwards it respects a manual stop.
@@ -147,7 +147,7 @@ means the local download is available for the manager to retry.
 `sync-imported` requires matching import history and a second link for every
 file before retiring the download names. Sidecars without matching imports
 remain staged for review. History queries inspect up to 1,000 records.
-`sync-error` marks failed operations. Inspect journalctl -u media-sync.
+`sync-error` marks failed operations. Inspect journalctl -u media-library.
 The worker retries and never overwrites a published release. A failed copy
 can consume additional bandwidth on retry. A private receipt records the hash,
 addition time, category, file inodes and cleanup progress. Never use tags alone

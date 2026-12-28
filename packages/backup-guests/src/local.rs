@@ -96,7 +96,7 @@ impl Recovery {
         }
         let mut matched = None;
         for (role, layout) in &self.volumes {
-            if !matches!(role.as_str(), "persist" | "persist-data")
+            if !matches!(role.as_str(), "persist" | "persist-data" | "data")
                 || !matches!(layout.pool.as_str(), "fast" | "bulk")
                 || (role == "persist" && layout.pool != "fast")
                 || layout.size.is_empty()
@@ -114,6 +114,7 @@ impl Recovery {
                 .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
             let prefix = retention_prefix(&self.instance);
             if volume == canonical
+                || (role == "persist-data" && volume == format!("{}-data", self.instance))
                 || volume.starts_with(&format!("{prefix}-{role}-retained-"))
                 || volume.starts_with(&format!("{prefix}-{role}-restore-"))
                 || archived_original
@@ -220,11 +221,11 @@ pub fn snapshots(
                 continue;
             }
             let canonical = name.ends_with("-persist")
-                || name.ends_with("-persist-data")
+                || name.ends_with("-data")
                 || name.contains("-persist-retained-")
-                || name.contains("-persist-data-retained-")
+                || name.contains("-data-retained-")
                 || name.contains("-persist-restore-")
-                || name.contains("-persist-data-restore-");
+                || name.contains("-data-restore-");
             if !canonical {
                 continue;
             }
@@ -263,7 +264,7 @@ pub fn snapshots(
                         let j = matching[0];
                         (None, j.instance.clone(), Some(j.recovery_point.clone()))
                     } else {
-                        let Some(instance) = name.strip_suffix("-persist-data")
+                        let Some(instance) = name.strip_suffix("-persist-data").or_else(||name.strip_suffix("-data"))
                             .or_else(|| name.strip_suffix("-persist")) else { continue };
                         let Ok(record) = crate::rolling::read(instance, point) else { continue };
                         if project != "prod" || !record.manifest.volumes.iter()

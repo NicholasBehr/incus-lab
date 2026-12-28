@@ -3,7 +3,7 @@
 version = 4
 
 [[package]]
-name = "media-sync"
+name = "media-library"
 version = "0.1.0"
 dependencies = [
  "libc",

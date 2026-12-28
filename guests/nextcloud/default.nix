@@ -61,7 +61,6 @@ let
 in
 {
   imports = [
-    ../../modules/nixos/service-data.nix
     (modulesPath + "/virtualisation/lxc-container.nix")
     (modulesPath + "/virtualisation/lxc-image-metadata.nix")
     ../../modules/nixos/guest-persistence.nix
@@ -159,8 +158,7 @@ in
       "pm.max_requests" = 500;
     };
     settings = {
-      # Nextcloud indexes local storage by this literal path. Keep its existing ID.
-      datadirectory = "/persist-data/nextcloud";
+      datadirectory = nextcloudData;
       log_type = "errorlog";
       maintenance_window_start = 2; # UTC, after the scheduled backup start in Zurich.
       trusted_proxies = [ "127.0.0.1" ];
@@ -232,7 +230,12 @@ in
       requires = [ "nextcloud-state.service" ];
       after = [ "nextcloud-state.service" ];
     };
+    # Keep numeric storage IDs and filecache references when changing the
+    # data directory. A uniqueness conflict aborts the isolated trial.
     nextcloud-setup = {
+      serviceConfig.ExecStartPre = lib.mkAfter [
+        "${config.services.postgresql.package}/bin/psql -X -v ON_ERROR_STOP=1 -d nextcloud -f ${./storage-path.sql}"
+      ];
       requires = [
         "nextcloud-state.service"
         "nextcloud-office-state.service"

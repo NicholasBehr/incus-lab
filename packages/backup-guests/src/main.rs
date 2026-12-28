@@ -192,7 +192,7 @@ fn device_candidate(
         .get("pool")
         .ok_or_else(|| format!("{path}: missing pool"))?;
     if (path == "/persist" && pool != "fast")
-        || (path == "/persist-data" && pool != "fast" && pool != "bulk")
+        || (matches!(path, "/persist-data" | "/data") && pool != "fast" && pool != "bulk")
     {
         return Err(format!("{path}: pool must be {expected_pool}, got {pool}"));
     }
@@ -278,7 +278,12 @@ fn plan_instance(instance: &Instance) -> PlannedInstance {
             continue;
         }
         let path = device.get("path").map(String::as_str).unwrap_or("");
-        if path == "/persist" || path == "/persist-data" {
+        let data_source = format!("{}-data", instance.name);
+        let owned_data = path == "/data" && device.get("source") == Some(&data_source);
+        if owned_data && name != "data" {
+            plan.violations.push("unexpected data device name".into());
+        }
+        if path == "/persist" || path == "/persist-data" || owned_data {
             if !mounts.insert(path.to_owned()) {
                 plan.violations.push(format!("duplicate mount at {path}"));
                 continue;
@@ -299,6 +304,16 @@ fn plan_instance(instance: &Instance) -> PlannedInstance {
                 reason: "outside persistence allowlist",
             });
         }
+    }
+    if mounts.contains("/data")
+        && (mounts.contains("/persist-data")
+            || plan
+                .excluded_devices
+                .iter()
+                .any(|d| d.mount == "/data" || d.mount.starts_with("/data/")))
+    {
+        plan.violations
+            .push("duplicate or nested data mount".into());
     }
     if !mounts.contains("/persist") {
         plan.violations
@@ -2564,6 +2579,21 @@ mod tests {
         assert_eq!(plan.excluded_devices.len(), 2);
         assert!(plan.excluded_devices.iter().any(|d| d.mount == "/data"));
         assert!(plan.excluded_devices.iter().any(|d| d.mount == "/"));
+    }
+
+    #[test]
+    fn protected_data_requires_an_exact_device_and_source() {
+        let mut instance = fixture_instance(&CONTAINER.replace("external", "app-data"));
+        let plan = plan_instance(&instance);
+        assert!(plan.violations.is_empty());
+        assert!(plan
+            .volumes
+            .iter()
+            .any(|v| v.source == "app-data" && v.mount == "/data"));
+        let devices = instance.expanded_devices.as_mut().unwrap();
+        let disk = devices.remove("data").unwrap();
+        devices.insert("other".into(), disk);
+        assert!(!plan_instance(&instance).violations.is_empty());
     }
 
     #[test]

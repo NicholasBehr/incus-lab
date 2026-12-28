@@ -238,7 +238,7 @@ fn build_plan(
     )?;
     ensure_safe_instance(&archived, &manifest.instance, kind, &spec)?;
     spec.check_render_host("prod")?;
-    spec.check_library("prod")?;
+    spec.check_unbacked_data("prod")?;
     let target = original;
     require(hex(target, &[64]), "root image must be a full fingerprint")?;
     let image = if let Some(local) = local_image(target)? {
@@ -910,7 +910,7 @@ fn provision(plan: &Plan, client: &BorgClient) -> Result<()> {
     ]);
     execute(&mut command)?;
     plan.spec.attach_render_device("prod", name)?;
-    plan.spec.attach_library("prod", name)?;
+    plan.spec.attach_unbacked_data("prod", name)?;
     for v in &plan.point.manifest.volumes {
         let mut c = incus("prod");
         c.args([
@@ -1705,7 +1705,7 @@ mod tests {
             )]),
             nesting: false,
             intel_render: false,
-            media_library: false,
+            unbacked_data: None,
             cpu: "1".into(),
             memory: "256MiB".into(),
             health: vec![vec!["/bin/true".into()]],

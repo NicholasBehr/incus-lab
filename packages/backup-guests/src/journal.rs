@@ -123,7 +123,9 @@ impl Journal {
             }
             if item.volume == format!("{}-persist", self.instance) && item.pool == "fast" {
                 primary = true;
-            } else if item.volume != format!("{}-persist-data", self.instance) {
+            } else if item.volume != format!("{}-persist-data", self.instance)
+                && item.volume != format!("{}-data", self.instance)
+            {
                 return Err("snapshot is outside the service persistence allowlist".into());
             }
         }

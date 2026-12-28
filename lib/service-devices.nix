@@ -47,5 +47,5 @@ in
   persist = mkDisk "fast" "persist" "/persist";
 }
 // lib.optionalAttrs (secondaryPool != null) {
-  persist-data = mkDisk secondaryPool "persist-data" "/persist-data";
+  data = mkDisk secondaryPool "data" "/data";
 }

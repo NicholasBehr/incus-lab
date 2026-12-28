@@ -3,7 +3,7 @@
 { role, storage }:
 { pkgs, lib, ... }:
 let
-  owner = role == "media-sync";
+  owner = role == "media-library";
   keys = "/persist/library-keys";
   tool = "${storage}/bin/media-storage";
   ssh = pkgs.openssh;
@@ -146,7 +146,7 @@ in
     ];
     serviceConfig = {
       Type = "forking";
-      ExecStart = "${pkgs.sshfs}/bin/sshfs media-${role}@media-sync:/ /data -p 2222 -o ${mountOptions}";
+      ExecStart = "${pkgs.sshfs}/bin/sshfs media-${role}@media-library:/ /data -p 2222 -o ${mountOptions}";
       ExecStopPost = "-${pkgs.util-linux}/bin/umount -l /data";
       Restart = "always";
       RestartSec = 10;

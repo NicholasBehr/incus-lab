@@ -23,7 +23,6 @@ let
 in
 {
   imports = [
-    ../../modules/nixos/service-data.nix
     (modulesPath + "/virtualisation/lxc-container.nix")
     (modulesPath + "/virtualisation/lxc-image-metadata.nix")
     ../../modules/nixos/guest-persistence.nix

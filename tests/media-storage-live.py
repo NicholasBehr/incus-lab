@@ -18,14 +18,14 @@ def check_instances():
     rows = json.loads(subprocess.check_output(
         [*INCUS, "list", "lab-test:", PREFIX, "--format=json"]
     ))
-    for role in ("media-sync", "radarr", "sonarr"):
+    for role in ("media-library", "radarr", "sonarr"):
         guest, = [g for g in rows if g["name"] == PREFIX + role]
         assert guest["config"]["user.service.project"] == "test"
         assert guest["config"]["user.service.kind"] == role
         assert guest["expanded_config"]["security.privileged"] == "false"
         disks = {d["path"]: d for d in guest["expanded_devices"].values() if d["type"] == "disk"}
         assert disks["/persist"]["source"] == PREFIX + role + "-persist"
-        if role == "media-sync":
+        if role == "media-library":
             assert disks["/data"]["source"] == "mc-library"
             assert disks["/data"]["pool"] == "bulk"
         else:
@@ -36,7 +36,7 @@ def exercise(role, cat, other):
     token = secrets.token_hex(12)
     source = f"/data/{cat}/torrents/{cat}/{token}"
     target = f"/data/{cat}/media/{cat}/{token}"
-    run("media-sync", f"""
+    run("media-library", f"""
         media-storage check-service
         install -o media-{role} -g media-{role} -m 0444 /etc/os-release {source}
     """)
@@ -54,10 +54,10 @@ def exercise(role, cat, other):
         if ln -s / media/{cat}/{token}.escape; then exit 1; fi
 INNER
     """)
-    run("media-sync", f"""
+    run("media-library", f"""
         test {source} -ef {target}
         test "$(stat -c %h {source})" = 2
-        runuser -u media-sync -- rm {source}
+        runuser -u media-library -- rm {source}
         cmp /etc/os-release {target}
     """)
     run(role, f"runuser -u media-{role} -- rm /data/media/{cat}/{token}")

@@ -38,7 +38,8 @@ in
       Explicit VM persistence devices with exclusive guest access. Enables
       mmap without unsafe caching. These volumes must never be shared or
       accessed through the host while the VM runs; restore only while stopped.
-      Device names and guest paths must be persist and/or persist-data.
+      Device names and guest paths must match persist and optional data.
+      Legacy persist-data remains available for recovery.
     '';
     type = lib.types.listOf (
       lib.types.submodule {
@@ -54,11 +55,13 @@ in
             type = lib.types.listOf (
               lib.types.enum [
                 "persist"
+                "data"
                 "persist-data"
               ]
             );
             default = [
               "persist"
+              "data"
               "persist-data"
             ];
           };

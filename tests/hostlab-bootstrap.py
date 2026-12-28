@@ -273,7 +273,7 @@ def build_image(typ, version):
     return image["fingerprint"]
 
 
-def create(typ, name=None):
+def create(typ, name=None, secondary="persist-data"):
     name=name or "hostlab-restore-"+typ
     fp=build_image(typ,"one")
     command=[deploy,"create","prod",name,fp]
@@ -299,10 +299,11 @@ def create(typ, name=None):
         client.answer("y")
         client.finish()
         print("Signed enrollment complete",flush=True)
-    finish_create(name, wizard)
+    finish_create(name, wizard, secondary=secondary)
 
 
-def finish_create(name, wizard, after_init=None):
+def finish_create(name, wizard, after_init=None, secondary="persist-data"):
+    assert secondary in ("persist-data", "data")
     # Debian fixtures emulate the Nix guest initialization binary and
     # canonical per-volume identity markers. /run is noexec on Debian VMs.
     wizard.read(b"initializing persistent state",180)
@@ -311,9 +312,9 @@ def finish_create(name, wizard, after_init=None):
             incus("exec",name,"--","sh","-ec", f"""
 mkdir -p /run/current-system/sw/bin
 ln -sf /bin/test /run/current-system/sw/bin/test
-printf '#!/bin/sh\\nset -e\\necho primary >/persist/marker\\necho secondary >/persist-data/marker\\n' >/usr/local/bin/guest-state
+printf '#!/bin/sh\\nset -e\\necho primary >/persist/marker\\necho secondary >/{secondary}/marker\\n' >/usr/local/bin/guest-state
 echo "echo prod:{name}:persist:{name}-persist > /persist/.incus-service-volume" >>/usr/local/bin/guest-state
-echo "echo prod:{name}:persist-data:{name}-persist-data > /persist-data/.incus-service-volume" >>/usr/local/bin/guest-state
+echo "echo prod:{name}:{secondary}:{name}-{secondary} > /{secondary}/.incus-service-volume" >>/usr/local/bin/guest-state
 chmod +x /usr/local/bin/guest-state
 ln -sf /usr/local/bin/guest-state /run/current-system/sw/bin/guest-state
 """)
@@ -377,7 +378,7 @@ def loss():
     print("Isolated all previous host credentials, journals, registry, images and client state")
 
 
-def restore(typ, name=None, selected=None, interrupt=False):
+def restore(typ, name=None, selected=None, interrupt=False, secondary="persist-data"):
     name=name or "hostlab-restore-"+typ
     # Read only the synthetic vault. No previous host or workstation files.
     candidates = (json.loads(json.loads(f.read_bytes())["fields"][0]["value"])
@@ -426,7 +427,7 @@ def restore(typ, name=None, selected=None, interrupt=False):
     apply.read(b"[y/N]")
     apply.answer("y")
     apply.finish(900)
-    for role, expected in [("persist","primary"),("persist-data","secondary")]:
+    for role, expected in [("persist","primary"),(secondary,"secondary")]:
         assert incus("exec",name,"--","cat",f"/{role}/marker")==expected
         if typ=="virtual-machine":
             assert incus("exec",name,"--","findmnt","-n","-o","FSTYPE","--mountpoint","/"+role)=="virtiofs"

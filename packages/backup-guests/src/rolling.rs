@@ -205,16 +205,27 @@ pub fn evict(j: &Journal) -> Result<()> {
         }
         let mut remove = Vec::new();
         for v in &old.snapshots {
-            if !backend.snapshot_exists("prod", v)? {
+            let mut live = v.clone();
+            if v.volume == format!("{}-persist-data", j.instance)
+                && j.snapshots
+                    .iter()
+                    .any(|s| s.volume == format!("{}-data", j.instance) && s.pool == v.pool)
+            {
+                live.volume = format!("{}-data", j.instance);
+            }
+            if !backend.snapshot_exists("prod", &live)? {
                 continue;
             }
-            let (dataset, guid) = backing_snapshot(old, v)?;
-            if !prior
-                .manifest
-                .volumes
-                .iter()
-                .any(|m| m.source == v.volume && m.dataset == dataset && m.snapshot_guid == guid)
-            {
+            let (dataset, guid) = backing_snapshot(old, &live)?;
+            if !prior.manifest.volumes.iter().any(|m| {
+                m.source == v.volume
+                    && (m.dataset == dataset
+                        || (live.volume != v.volume
+                            && m.dataset.strip_suffix(&v.volume)
+                                == dataset.strip_suffix(&live.volume)
+                            && dataset.ends_with(&live.volume)))
+                    && m.snapshot_guid == guid
+            }) {
                 return Err("previous local snapshot identity changed".into());
             }
             let z = format!("{dataset}@snapshot-{}", v.snapshot);
@@ -224,10 +235,10 @@ pub fn evict(j: &Journal) -> Result<()> {
             {
                 return Err(format!("ZFS dependency protects {point}").into());
             }
-            remove.push(v);
+            remove.push(live);
         }
         for v in remove {
-            backend.delete_snapshot("prod", v)?;
+            backend.delete_snapshot("prod", &v)?;
         }
         fs::remove_file(entry.path())?;
         File::open(entry.path().parent().unwrap())?.sync_all()?;
