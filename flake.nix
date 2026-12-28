@@ -95,6 +95,7 @@
       serviceDeployPackage = pkgs.callPackage ./packages/deploy-guest/package.nix { };
       guestStatePackage = pkgs.callPackage ./packages/guest-state/package.nix { };
       guestHealthPackage = pkgs.callPackage ./packages/guest-health/package.nix { };
+      mediaStoragePackage = pkgs.callPackage ./packages/media-storage/package.nix { };
       serviceEnrollPackage = pkgs.callPackage ./packages/enroll-service/package.nix { };
       # Each package already builds and runs its tests as a separate check.
       clippyCheck =
@@ -233,6 +234,7 @@
       nixosModules.nix-maintenance = ./modules/nixos/nix-maintenance.nix;
 
       lib.mkServiceDevices = import ./lib/service-devices.nix { inherit (nixpkgs) lib; };
+      lib.mkMediaStorage = import ./lib/media-storage.nix mediaStoragePackage;
       lib.t3codeDevices =
         { name, project }:
         (import ./lib/service-devices.nix { inherit (nixpkgs) lib; }) {
@@ -306,6 +308,7 @@
         enroll-service = serviceEnrollPackage;
         guest-state = guestStatePackage;
         guest-health = guestHealthPackage;
+        media-storage = mediaStoragePackage;
         deploy-guest = serviceDeployPackage;
         immich = immichPackage;
         immich-ml = immichPackage.machine-learning;
@@ -423,6 +426,9 @@
         enroll-service = serviceEnrollPackage;
         guest-state = guestStatePackage;
         guest-health = guestHealthPackage;
+        media-storage =
+          assert import ./tests/media-storage.nix;
+          mediaStoragePackage;
         deploy-guest = serviceDeployPackage;
         t3code-server = t3codeServer;
         t3code-codex = t3codeCodex;
@@ -455,6 +461,8 @@
               cd ${import ./packages/service-manager/source.nix { inherit (pkgs) lib; }}
               cargo fmt --all --check
               cd ${./packages/guest-state}
+              cargo fmt --check
+              cd ${./packages/media-storage}
               cargo fmt --check
               cd ${./packages/guest-health}
               cargo fmt --check
@@ -495,6 +503,7 @@
         enroll-service-clippy = clippyCheck serviceEnrollPackage;
         guest-state-clippy = clippyCheck guestStatePackage;
         guest-health-clippy = clippyCheck guestHealthPackage;
+        media-storage-clippy = clippyCheck mediaStoragePackage;
         event-publisher = self.packages.${system}.event-publisher;
         event-publisher-clippy = (clippyCheck self.packages.${system}.event-publisher).overrideAttrs {
           outputs = [ "out" ];
