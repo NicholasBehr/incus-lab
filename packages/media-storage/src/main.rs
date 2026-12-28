@@ -133,6 +133,27 @@ fn layout(base: &Path, identity: &str, init: bool) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
+    // The persistence guard has already checked this marker against Incus.
+    if args.len() == 2 && args[1] == "check-service" {
+        let marker = fs::read_to_string("/persist/.incus-service-volume")?;
+        let project = marker.split(':').next().unwrap_or_default();
+        let source = match project {
+            "prod" => "library",
+            "test" => "mc-library",
+            _ => return Err(io::Error::other("unknown service project")),
+        };
+        mount(
+            &fs::read_to_string("/proc/self/mountinfo")?,
+            project,
+            source,
+            false,
+        )?;
+        return layout(
+            Path::new("/data"),
+            &format!("{project}:bulk:{source}\n"),
+            false,
+        );
+    }
     let [_, action, project, source] = args.as_slice() else {
         return Err(io::Error::other(
             "usage: media-storage init|check-writer|check-reader PROJECT VOLUME",

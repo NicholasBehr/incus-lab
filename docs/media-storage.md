@@ -33,7 +33,7 @@ The reader's read-only mount also blocks writes from guest root.
 ## Provisioning and startup
 
 The [Nix helper](../lib/media-storage.nix) produces an external device,
-NixOS accounts and systemd settings. For example, a future Radarr guest
+NixOS accounts and systemd settings. For example, a Radarr guest
 can use the following declarations, with the flake library supplied as
 `lab` and the actual project selected by the deployment.
 
@@ -74,11 +74,9 @@ any application initialization that touches the library.
    media collection or repairs permissions. The marker detects mistakes
    and cannot authenticate a compromised writer.
 4. Keep the shared disk outside owned volume snapshots and rollback.
-   Before integrating a production guest, explicitly support the device
-   in deployment and restore validation. Fence shared writes during offline
-   trials, including background imports and cleanup. The existing managed
-   path continues to reject unknown devices. This package alone does not
-   authorize a production deployment.
+   The deployment and restore tools pin the external disk to the three
+   designated writers. Offline workers run with the library inaccessible.
+   See [media services](media-services.md) for enrollment and retention.
 
 Service backups exclude all of `/data`. There is no offsite copy of the
 media through this contract. After a service restore, reattach the original
@@ -87,7 +85,7 @@ writes. Loss of the volume requires separate recovery or reacquisition.
 
 ## Publication and cleanup
 
-Media Sync should own only its configured qBittorrent categories, paths
+Media Sync owns only its configured qBittorrent categories, paths
 and status tags. At enrollment create missing entries, accept equivalent
 existing paths (including a category relative to the default save path),
 and report conflicts without moving torrents. Check the effective save
@@ -111,8 +109,7 @@ and cannot independently authorize deletion.
 4. Confirm every expected import before removing staging names. The
    two names refer to the same bytes. Sync can still modify those bytes
    until its links and open descriptors are gone. Keep remote seeding
-   independent. Require confirmed import, satisfied seeding policy and
-   no retention override before remote deletion.
+   independent. Only the operator removes remote torrents and files.
 
 ## Acceptance
 

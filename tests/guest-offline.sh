@@ -12,7 +12,7 @@ case "$kind" in
   immich|nextcloud|paperless) roles+=(persist-data) ;;
   t3code) nesting=true ;;
   kafka) probe=broker ;;
-  home-assistant) ;;
+  home-assistant|prowlarr|radarr|sonarr|media-sync|recyclarr) ;;
   *) echo "Unsupported release guest" >&2; exit 1 ;;
 esac
 cd "$release"
@@ -87,6 +87,12 @@ while (( SECONDS < deadline )); do
         test "$(/run/current-system/sw/bin/systemctl show "$unit.service" -p ActiveState --value)" = inactive
       done
     '
+    if [[ $kind == recyclarr ]]; then
+      guest systemctl is-active --quiet recyclarr-check
+      [[ $(guest systemctl show recyclarr.timer -p ActiveState --value) == inactive ]]
+      [[ $(guest systemctl show recyclarr.service -p ActiveState --value) == inactive ]]
+      guest test -d /persist/recyclarr/state
+    fi
     if [[ $kind == kafka ]]; then
       # The offline release must start a real broker and authenticate a
       # fresh, synthetic SCRAM credential without a tailnet or TLS secrets.

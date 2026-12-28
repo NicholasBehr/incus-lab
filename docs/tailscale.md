@@ -1,93 +1,35 @@
 # Tailnet policy
 
-The host uses `tag:incus-host`, T3 uses `tag:t3`, and applications use
-`tag:app`. Apply the grants before [enrolling the host](installation.md).
-Review older rules because grants are additive. T3 linked environments and the
-host's Incus API use private HTTPS on TCP 443.
+[tailnet.hujson](../tailnet.hujson) is the policy to review and paste into the
+Tailscale access controls editor. Git changes do not update the live tailnet.
+Run the editor's tests and review the access preview before saving.
 
-```hujson
-{
-  "groups": {
-    "group:infra-admins": ["NicholasBehr@github"],
-    "group:users": ["NicholasBehr@github"]
-  },
-  "tagOwners": {
-    "tag:incus-host": ["group:infra-admins"],
-    "tag:t3": ["group:infra-admins"],
-    "tag:app": ["group:infra-admins"]
-  },
-  "acls": [],
-  "grants": [
-    {
-      "src": ["group:infra-admins"],
-      "dst": ["tag:incus-host"],
-      "ip": ["tcp:22", "tcp:443"]
-    },
-    {
-      "src": ["group:infra-admins"],
-      "dst": ["tag:t3"],
-      "ip": ["tcp:443"]
-    },
-    {
-      "src": ["group:users"],
-      "dst": ["tag:app"],
-      "ip": ["tcp:443"]
-    },
-    {
-      "src": ["tag:t3"],
-      "dst": ["tag:t3", "tag:incus-host"],
-      "ip": ["tcp:443"]
-    }
-  ],
-  "ssh": [
-    {
-      "action": "check",
-      "src": ["group:infra-admins"],
-      "dst": ["tag:incus-host"],
-      "users": ["admin"]
-    }
-  ],
-  "tests": [
-    {
-      "src": "NicholasBehr@github",
-      "proto": "tcp",
-      "accept": ["tag:incus-host:22", "tag:incus-host:443", "tag:t3:443", "tag:app:443"],
-      "deny": ["tag:incus-host:8443", "tag:app:22"]
-    },
-    {
-      "src": "tag:t3",
-      "proto": "tcp",
-      "accept": ["tag:t3:443", "tag:incus-host:443"],
-      "deny": ["tag:t3:22", "tag:incus-host:22", "tag:app:443"]
-    },
-    {
-      "src": "tag:app",
-      "proto": "tcp",
-      "deny": ["tag:app:443", "tag:t3:443", "tag:incus-host:22"]
-    }
-  ],
-  "sshTests": [
-    {
-      "src": "NicholasBehr@github",
-      "dst": ["tag:incus-host"],
-      "check": ["admin"],
-      "deny": ["root"]
-    }
-  ]
-}
-```
+## Migrating existing devices
 
-`tag:t3` belongs only on T3 nodes. No grant permits other service tags to
-initiate connections to each other. The future `group:users` to `tag:app` grant
-permits user HTTPS access without granting app-to-app traffic. Keep T3's web UI
-operator-only: its sessions share one service account and credentials. If a new
-service needs a peer, add a specific role-to-role grant and tests rather than
-adding it to `tag:t3`. The Incus API separately requires a project-restricted
-client certificate; tailnet reachability alone is not authorization.
+1. Add the new tag owners to the current policy first. Retain existing grants
+   until the devices have their new tags.
+2. Add `tag:home-assistant`, `tag:immich`, `tag:nextcloud` and `tag:paperless` to
+   the corresponding machines. Keep `tag:app` on all four because their current
+   guest releases check it during enrollment and startup. Repeat this step after
+   fresh enrollment. The new policy assigns no permissions to `tag:app`.
+3. Assign `tag:apple-tv` to the TV. [Tagging a user-owned device](https://tailscale.com/docs/features/tags)
+   replaces user ownership and its group permissions. Only Home Assistant
+   retains the Apple TV integration. The unidentified second client and old
+   gateway test access are omitted.
+4. Apply the full policy. Verify host SSH and HTTPS, the private application
+   URLs and Apple TV control. Keep the previous policy for recovery.
 
-Test the target policy in the Tailscale editor before saving it. SSH check mode
-requires reauthentication; sudo separately needs the local administrator
-password.
+Only infrastructure administrators have access to private applications.
+`group:users` is reserved for Jellyfin. To share one service with a subset of
+users, add a group for that audience and grant it TCP 443 to the service tag.
+Grants are additive. The current operator belongs to both groups, so use a
+separate non-admin identity when testing user isolation.
+
+T3 uses private HTTPS for linked environments and Incus, which also requires
+a project-restricted client certificate. Keep the T3 UI operator-only because
+sessions share credentials. Only the host accepts Tailscale SSH. SSH check
+mode and the local sudo password are separate checks. See
+[media enrollment](media-services.md#interactive-enrollment).
 
 ## Incus management
 

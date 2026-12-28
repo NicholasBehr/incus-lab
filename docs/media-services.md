@@ -1,0 +1,148 @@
+# Media services
+
+Prowlarr supplies indexers. Radarr and Sonarr search and submit releases directly
+to the remote qBittorrent client. Media Sync pulls completed releases over SFTP.
+Only the seedbox participates in the swarm. The Incus site needs no public ports
+or exit node. Playback is outside this stack.
+
+## Deployment
+
+1. Update host tools first. Initialize [bulk/library](media-storage.md) once.
+   Each service has an independent fast volume for /persist, including its
+   Tailscale identity, application secrets and state. Recyclarr uses 2 GiB
+   and the other guests use 4 GiB each. The three writers share /data.
+   Prowlarr and Recyclarr have no library access. Backups and service
+   rollback exclude the entire library. Review pending work against the live
+   library after any database restore.
+2. Enroll each guest in Tailscale using the exact MagicDNS label and tag
+   below. Enable tailnet HTTPS and give infrastructure admins ownership of
+   the tags. Set unique web logins and configure indexers without seed limits.
+   Review the Recyclarr profiles below before applying enrollment.
+3. In qBittorrent 5 enable automatic management and disable queueing,
+   global ratio, seeding time and inactivity limits and external cleanup.
+   Reserve the movies and tv categories. Use the same login for HTTPS and
+   SFTP. Obtain the Ed25519 SHA256 fingerprint independently from the provider.
+
+## Tailnet permissions
+
+Use the exact guest names `radarr`, `sonarr`, `prowlarr`, `media-sync` and
+`recyclarr`. Each guest uses its matching tag, for example `tag:radarr`.
+Use the [tailnet policy](tailscale.md) for service grants and tag ownership.
+
+Grant TCP 443 to administrators for the three web apps. Grant Prowlarr TCP
+443 to both managers and both managers TCP 443 to Prowlarr. Grant Media Sync
+and Recyclarr TCP 443 to both managers. All application URLs use full
+MagicDNS names and HTTPS.
+
+Keep SSH limited to the Incus host. Infrastructure administrators need
+TCP 22 and Tailscale SSH check access to `admin` on `tag:incus-host`.
+No media guest needs SSH access. Both workers can have zero inbound grants.
+
+## Interactive enrollment
+
+On an administrator workstation with Nix, Tailscale CLI, OpenSSH and
+`stty`, run from this checkout while connected to the tailnet.
+
+```console
+nix run path:.#media-enroll
+```
+
+The wizard verifies the online `incus-lab` host and `tag:incus-host` in
+Tailscale status. Enter the host sudo password once at the hidden prompt
+in a private terminal. One Tailscale SSH session pipes requests through
+fixed Incus exec commands to the five production guests on this host.
+Only enroll after deployment has completed and outside maintenance.
+The host transports sensitive data in memory. It stores no enrollment
+file and needs no media tooling or additional sudo rule. Each guest
+checks its own persistence, Tailscale name and tag, then runs the receiver
+as its service account. The workstation relays the manager keys in memory.
+Enter the seedbox hostname, HTTPS port
+and base (defaults 443 and `/qbittorrent`), credentials, absolute qBittorrent
+save root, SFTP endpoint, absolute SFTP root and verified fingerprint.
+Exclude categories and trailing slashes from both roots. Media Sync tests
+the pinned SFTP login, qBittorrent preferences and existing category paths
+before the wizard requests `APPLY`. It creates missing categories on apply
+and leaves global settings alone.
+
+Each guest persists its own configuration under `/persist/<role>` with
+mode 0600. Only Media Sync receives SFTP settings. The managers also receive
+the shared slot login. Only Prowlarr, Recyclarr and Media Sync receive both
+manager keys. Prowlarr registers both applications with full sync. Each
+manager enables hardlinks and completed download handling, configures a
+native qBittorrent client, disables completed and failed removal, and adds
+its own root and mapping.
+
+| Manager | Category | Remote path relative to save root | Local mapping | Library root |
+| --- | --- | --- | --- | --- |
+| Radarr | movies | movies/ | /data/torrents/movies/ | /data/media/movies |
+| Sonarr | tv | tv/ | /data/torrents/tv/ | /data/media/tv |
+
+Reserve the `incus-lab-` client and application names. Review existing
+manual entries before enrollment. Unrelated records and old mappings are
+retained. The guest units reapply saved links on networked boot and retry
+failures every two minutes. Media Sync reloads on its next guard cycle.
+Enrollment across guests is sequential. Rerun after partial failure or
+credential rotation, then confirm a test grab and import.
+
+## Recyclarr
+
+The [versioned configuration](../guests/recyclarr/recyclarr.yml) selects
+TRaSH HD and UHD Bluray + WEB for Radarr and WEB-1080p and WEB-2160p for Sonarr.
+It syncs quality sizes across each manager and maintains custom formats and
+scores for those profiles. Unmatched scores in managed profiles reset to zero.
+Review existing profiles before enabling sync. Assign profiles to titles in
+the managers. The guest does not choose which titles should upgrade.
+
+Enrollment writes native `/persist/recyclarr/secrets.yml` and triggers a sync.
+Check `journalctl -u recyclarr` for results. The timer runs daily with up
+to 30 minutes of jitter. It skips sync until the secrets file exists.
+The guest fetches current upstream guide data over HTTPS, so recommendations
+can change between guest releases. It needs no seedbox credentials.
+
+Offline health checks parse both instances using isolated local providers
+and validate saved mapping files. An unenrolled guest uses placeholder
+values for this check only. The timer stays inactive without a NIC.
+Restore the private volume with the matching root to recover mappings.
+Review manager state before resuming sync because restoring this worker
+cannot revert changes already applied to Radarr or Sonarr.
+
+## Retention
+
+Check [TorrentLeech's rules](https://wiki.torrentleech.org/doku.php/hnr)
+before use. [Register the seedbox](https://wiki.torrentleech.org/doku.php/reporting_a_seedbox)
+and monitor [account ratio](https://wiki.torrentleech.org/doku.php/user.ratio).
+For a registered user, fully downloaded torrents require 10 days of credited
+seeding or a tracker ratio of 1:1. Partial downloads need 1:1. Time does not
+clear them. The tracker is authoritative.
+
+Media Sync polls the two managed categories about once a minute, independently
+of transfers. It sets unlimited share limits and never stops or deletes remote
+torrents. The operator decides when to reclaim space in qBittorrent.
+
+| Tag | Meaning |
+| --- | --- |
+| `hnr-fulfilled` | All files selected and complete, at least 11 days of local seeding and a qBittorrent ratio strictly above 1.0 |
+| `sync-imported` | The local import and staging cleanup completed |
+| `seed-attention` | Check the tracker or client state |
+
+The first two tags are independent. Look for **both** before manually removing
+a torrent and its files. The first tag is a local estimate of tracker credit.
+Media Sync removes it if the counters no longer qualify. Check tracker credit
+if announces failed or statistics disagree. Space pressure never triggers
+cleanup. Before the seeding goal is met, the worker restarts stopped completed
+seeds unless tagged `maintenance`. Afterwards it respects a manual stop.
+
+## Transfer recovery
+
+`sync-active` covers a private copy. The worker checks a single top-level
+v1 manifest and each piece before atomic publication. Partial selections,
+unsupported layouts and collisions require investigation. `sync-complete`
+means the local download is available for the manager to retry.
+`sync-imported` requires matching import history and a second link for every
+file before retiring the download names. Sidecars without matching imports
+remain staged for review. History queries inspect up to 1,000 records.
+`sync-error` marks failed operations. Inspect journalctl -u media-sync.
+The worker retries and never overwrites a published release. A failed copy
+can consume additional bandwidth on retry. A private receipt records the hash,
+addition time, category, file inodes and cleanup progress. Never use tags alone
+to reconcile a restored database or a missing library.

@@ -1,0 +1,184 @@
+name:
+{
+  config,
+  lib,
+  modulesPath,
+  pkgs,
+  ...
+}:
+let
+  sync = name == "media-sync";
+  library = name != "prowlarr";
+  storage = pkgs.callPackage ../../packages/media-storage/package.nix { };
+  role = if sync then "sync" else name;
+  contract = import ../../lib/media-storage.nix storage {
+    inherit role;
+    project = "prod";
+    type = "container";
+  };
+  account = if library then "media-${role}" else name;
+  port =
+    toString
+      {
+        radarr = 7878;
+        sonarr = 8989;
+        prowlarr = 9696;
+      }
+      .${name};
+  localUrl = "http://127.0.0.1:${port}";
+  dir = "/persist/${name}";
+  worker = pkgs.callPackage ../../packages/media-sync/package.nix { };
+  template = pkgs.writeText "initial-config.xml" ''
+    <Config>
+      <BindAddress>127.0.0.1</BindAddress>
+      <Port>${port}</Port>
+      <AnalyticsEnabled>False</AnalyticsEnabled>
+      <UpdateAutomatically>False</UpdateAutomatically>
+    </Config>
+  '';
+  app = offline: {
+    wantedBy = [ "multi-user.target" ];
+    requires = [ "media-state.service" ];
+    after = [ "media-state.service" ];
+    unitConfig.ConditionPathExistsGlob = lib.optionalString offline "!" + "/sys/class/net/e*";
+    environment = {
+      HOME = dir;
+      DOTNET_PROCESSOR_COUNT = "1";
+    };
+    path = [
+      pkgs.coreutils
+      pkgs.curl
+    ]
+    ++ lib.optionals sync [
+      pkgs.rclone
+      pkgs.util-linux
+    ];
+    serviceConfig =
+      (lib.optionalAttrs library (removeAttrs contract.serviceConfig [ "ExecStartPre" ]))
+      // {
+        User = account;
+        Group = account;
+        UMask = if sync then "0077" else "0027";
+        Restart = "on-failure";
+        RestartSec = 10;
+        NoNewPrivileges = true;
+        WorkingDirectory = dir;
+        ExecStartPre =
+          lib.optional (library && !offline) "+${storage}/bin/media-storage check-service"
+          ++ lib.optional (
+            !sync
+          ) "${pkgs.coreutils}/bin/cp --no-clobber --no-preserve=mode ${template} ${dir}/config.xml";
+        ExecStart =
+          if sync then
+            "${worker}/bin/media-sync ${if offline then "offline" else "run"}"
+          else
+            "${pkgs.${name}}/bin/${
+              lib.toUpper (builtins.substring 0 1 name)
+            }${builtins.substring 1 (-1) name} -nobrowser -data=${dir}";
+      }
+      // lib.optionalAttrs sync { RuntimeDirectory = "media-sync"; }
+      // lib.optionalAttrs offline {
+        InaccessiblePaths = [ "-/data" ];
+      };
+  };
+in
+{
+  imports = [
+    (modulesPath + "/virtualisation/lxc-container.nix")
+    (modulesPath + "/virtualisation/lxc-image-metadata.nix")
+    ./guest-persistence.nix
+    ./guest-health.nix
+    ./service-tailscale.nix
+    (import ./media-enrollment.nix {
+      inherit account;
+      role = name;
+    })
+  ];
+  boot.isContainer = true;
+  system.installer.channel.enable = false;
+  system.build.tarball = lib.mkForce (
+    import ../../lib/container-image.nix {
+      inherit pkgs;
+      system = config.system.build.toplevel;
+      name = "${name}-container-image";
+    }
+  );
+  networking.hostName = "";
+  networking.firewall = {
+    enable = true;
+    interfaces.tailscale0.allowedTCPPorts = lib.optional (!sync) 443;
+  };
+  services.openssh.enable = false;
+  users =
+    if library then
+      contract.accounts
+    else
+      {
+        users.prowlarr = {
+          uid = 1903;
+          isSystemUser = true;
+          group = name;
+        };
+        groups.prowlarr.gid = 1903;
+      };
+  environment.systemPackages = [
+    pkgs.curl
+    pkgs.jq
+  ]
+  ++ lib.optional library storage
+  ++ lib.optionals sync [
+    worker
+    pkgs.rclone
+  ];
+  services.incusGuestPersistence = {
+    enable = true;
+    identityFromIncus = true;
+    project = null;
+    name = null;
+    instanceType = "container";
+    guardedServices = [
+      "media-state"
+      name
+      "${name}-offline"
+    ];
+  };
+  services.serviceTailscale = {
+    enable = true;
+    tag = "tag:${name}";
+    stateDirectory = "/persist/tailscale";
+    serve = lib.optionalAttrs (!sync) { "/" = localUrl; };
+  };
+  services.serviceEnrollment = {
+    enable = true;
+    project = null;
+    service = null;
+    instanceType = "container";
+  };
+  systemd.services = {
+    media-state.serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${pkgs.coreutils}/bin/install -d -m 0700 -o ${account} -g ${account} ${dir}";
+    };
+    ${name} = app false;
+    "${name}-offline" = app true;
+  };
+  services.guestHealth = {
+    units = [ "media-state" ];
+    checks.application =
+      if sync then
+        [
+          "${worker}/bin/media-sync"
+          "health"
+        ]
+      else
+        [
+          "${pkgs.curl}/bin/curl"
+          "-fsS"
+          "--max-time"
+          "5"
+          "${localUrl}/ping"
+        ];
+  };
+  system.stateVersion = "26.11";
+}

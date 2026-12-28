@@ -364,6 +364,7 @@ fn review_service(row: &Value, images: &[Value], requested: Option<&str>) -> Res
             "profile",
             "nesting",
             "intel_render",
+            "media_library",
         ] {
             let a = &pair[0]["spec"][field];
             let b = &step["spec"][field];

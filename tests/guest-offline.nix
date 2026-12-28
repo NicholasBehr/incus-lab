@@ -22,6 +22,11 @@ assert builtins.elem guest [
   "nextcloud"
   "home-assistant"
   "kafka"
+  "prowlarr"
+  "radarr"
+  "sonarr"
+  "media-sync"
+  "recyclarr"
 ];
 pkgs.testers.runNixOSTest {
   name = "offline-${guest}";
