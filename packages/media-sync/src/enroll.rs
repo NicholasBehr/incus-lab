@@ -1,4 +1,4 @@
-//! The SSH login shell dispatches a single fixed role under its service UID.
+//! The guest bootstrap receiver dispatches a single fixed role under its service UID.
 use super::*;
 use std::{
     io::{self, IsTerminal, Read, Write},

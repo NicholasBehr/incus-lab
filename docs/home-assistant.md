@@ -129,7 +129,7 @@ systemctl restart service-tailscale-activate service-tailscale-serve
 tailscale serve status
 ```
 
-Enable tailnet HTTPS/MagicDNS and the existing user-to-`tag:app` TCP 443 grant;
+Enable tailnet HTTPS/MagicDNS and add `tag:home-assistant` alongside `tag:app`;
 see [Tailscale policy](tailscale.md). Open the full HTTPS Serve address and create
 the owner account. Finish onboarding and follow the [Zigbee2MQTT admin
 enrollment](#zigbee2mqtt-web-interface) above. MQTT setup is automatic.

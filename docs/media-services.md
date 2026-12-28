@@ -25,39 +25,18 @@ or exit node. Playback is outside this stack.
 
 ## Tailnet permissions
 
-| MagicDNS label | Destination tag | Enrollment account |
-| --- | --- | --- |
-| radarr | tag:radarr | media-radarr |
-| sonarr | tag:sonarr | media-sonarr |
-| prowlarr | tag:prowlarr | prowlarr |
-| media-sync | tag:media-sync | media-sync |
-| recyclarr | tag:recyclarr | recyclarr |
+Use the exact guest names `radarr`, `sonarr`, `prowlarr`, `media-sync` and
+`recyclarr`. Each guest uses its matching tag, for example `tag:radarr`.
+Use the [tailnet policy](tailscale.md) for service grants and tag ownership.
 
 Grant TCP 443 to administrators for the three web apps. Grant Prowlarr TCP
 443 to both managers and both managers TCP 443 to Prowlarr. Grant Media Sync
 and Recyclarr TCP 443 to both managers. All application URLs use full
 MagicDNS names and HTTPS.
 
-For enrollment, give only trusted infrastructure admins TCP 22 and Tailscale
-SSH check access to each corresponding account. Repeat this pair in the
-existing grants and ssh arrays for each row, changing the destination and
-account together.
-
-```json
-{
-  "grants": [
-    {"src":["group:infra-admins"],"dst":["tag:radarr"],"ip":["tcp:22"]}
-  ],
-  "ssh": [
-    {"action":"check","src":["group:infra-admins"],"dst":["tag:radarr"],"users":["media-radarr"]}
-  ]
-}
-```
-
-The guest login shell runs only its role's receiver. Treat access as full
-trust in that service account, including its credentials and possible SSH
-file transfers. Never grant root. Remove enrollment access between runs
-if desired. Routine operation uses no SSH.
+Keep SSH limited to the Incus host. Infrastructure administrators need
+TCP 22 and Tailscale SSH check access to `admin` on `tag:incus-host`.
+No media guest needs SSH access. Both workers can have zero inbound grants.
 
 ## Interactive enrollment
 
@@ -68,9 +47,16 @@ On an administrator workstation with Nix, Tailscale CLI, OpenSSH and
 nix run path:.#media-enroll
 ```
 
-The wizard checks online names and tags, reads the managers' API keys and
-relays per-role inputs over Tailscale SSH stdin. No Incus host command or
-host credential file participates. Enter the seedbox hostname, HTTPS port
+The wizard verifies the online `incus-lab` host and `tag:incus-host` in
+Tailscale status. Enter the host sudo password once at the hidden prompt
+in a private terminal. One Tailscale SSH session pipes requests through
+fixed Incus exec commands to the five production guests on this host.
+Only enroll after deployment has completed and outside maintenance.
+The host transports sensitive data in memory. It stores no enrollment
+file and needs no media tooling or additional sudo rule. Each guest
+checks its own persistence, Tailscale name and tag, then runs the receiver
+as its service account. The workstation relays the manager keys in memory.
+Enter the seedbox hostname, HTTPS port
 and base (defaults 443 and `/qbittorrent`), credentials, absolute qBittorrent
 save root, SFTP endpoint, absolute SFTP root and verified fingerprint.
 Exclude categories and trailing slashes from both roots. Media Sync tests

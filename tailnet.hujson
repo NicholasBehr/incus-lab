@@ -1,0 +1,136 @@
+{
+  // Keep application users separate from infrastructure administrators.
+  "groups": {
+    "group:infra-admins": ["NicholasBehr@github"],
+    "group:users": ["NicholasBehr@github"]
+  },
+
+  "tagOwners": {
+    "tag:incus-host": ["group:infra-admins"],
+    "tag:t3": ["group:infra-admins"],
+
+    // Existing guest releases still check tag:app during startup.
+    // Keep it alongside the service tag. It grants no network access.
+    "tag:app": ["group:infra-admins"],
+    "tag:home-assistant": ["group:infra-admins"],
+    "tag:apple-tv": ["group:infra-admins"],
+    "tag:immich": ["group:infra-admins"],
+    "tag:nextcloud": ["group:infra-admins"],
+    "tag:paperless": ["group:infra-admins"],
+
+    "tag:kafka": ["group:infra-admins"],
+    "tag:kafka-publisher": ["group:infra-admins"],
+    "tag:kafka-reader": ["group:infra-admins"],
+    "tag:github-release": ["group:infra-admins"],
+
+    "tag:prowlarr": ["group:infra-admins"],
+    "tag:radarr": ["group:infra-admins"],
+    "tag:sonarr": ["group:infra-admins"],
+    "tag:media-sync": ["group:infra-admins"],
+    "tag:recyclarr": ["group:infra-admins"],
+    "tag:jellyfin": ["group:infra-admins"]
+  },
+
+  "acls": [],
+  "grants": [
+    // SSH terminates on the host. Incus also requires a client certificate.
+    {
+      "src": ["group:infra-admins"],
+      "dst": ["tag:incus-host"],
+      "ip": ["tcp:22", "tcp:443"]
+    },
+    {
+      "src": ["tag:t3"],
+      "dst": ["tag:t3", "tag:incus-host"],
+      "ip": ["tcp:443"]
+    },
+
+    // Operator consoles and private applications.
+    {
+      "src": ["group:infra-admins"],
+      "dst": [
+        "tag:t3", "tag:home-assistant", "tag:immich", "tag:nextcloud", "tag:paperless",
+        "tag:prowlarr", "tag:radarr", "tag:sonarr"
+      ],
+      "ip": ["tcp:443"]
+    },
+
+    // Reserved for playback. Add individual services here to share them.
+    {
+      "src": ["group:users"],
+      "dst": ["tag:jellyfin"],
+      "ip": ["tcp:443"]
+    },
+
+    // Preserve the existing Apple TV integration only for Home Assistant.
+    {
+      "src": ["tag:home-assistant"],
+      "dst": ["tag:apple-tv"],
+      "ip": ["tcp:*", "udp:5353"]
+    },
+
+    // Managers query Prowlarr. Prowlarr and both workers call manager APIs.
+    {
+      "src": ["tag:radarr", "tag:sonarr"],
+      "dst": ["tag:prowlarr"],
+      "ip": ["tcp:443"]
+    },
+    {
+      "src": ["tag:prowlarr", "tag:media-sync", "tag:recyclarr"],
+      "dst": ["tag:radarr", "tag:sonarr"],
+      "ip": ["tcp:443"]
+    },
+
+    // Kafka enforces topic permissions. Only admins can edit its policy.
+    {
+      "src": ["group:infra-admins"],
+      "dst": ["tag:kafka"],
+      "ip": ["tcp:9094"],
+      "app": {"incus-lab.net/kafka-policy": [{"edit": true}]}
+    },
+    {
+      "src": ["tag:kafka-publisher", "tag:kafka-reader", "tag:github-release"],
+      "dst": ["tag:kafka"],
+      "ip": ["tcp:9092", "tcp:9094"]
+    }
+  ],
+
+  "ssh": [
+    {
+      "action": "check",
+      "src": ["group:infra-admins"],
+      "dst": ["tag:incus-host"],
+      "users": ["admin"]
+    }
+  ],
+
+  // Test boundaries that would expose administration or break enrollment.
+  "tests": [
+    {
+      "src": "NicholasBehr@github",
+      "proto": "tcp",
+      "accept": ["tag:incus-host:22", "tag:incus-host:443", "tag:radarr:443"],
+      "deny": ["tag:incus-host:8443", "tag:radarr:22", "tag:media-sync:22"]
+    },
+    {
+      "src": "tag:media-sync",
+      "proto": "tcp",
+      "accept": ["tag:radarr:443", "tag:sonarr:443"],
+      "deny": ["tag:incus-host:443", "tag:kafka:9092"]
+    },
+    {
+      "src": "tag:github-release",
+      "proto": "tcp",
+      "accept": ["tag:kafka:9092", "tag:kafka:9094"],
+      "deny": ["tag:incus-host:22", "tag:incus-host:443"]
+    }
+  ],
+  "sshTests": [
+    {
+      "src": "NicholasBehr@github",
+      "dst": ["tag:incus-host"],
+      "check": ["admin"],
+      "deny": ["root"]
+    }
+  ]
+}

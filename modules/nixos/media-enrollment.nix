@@ -1,4 +1,4 @@
-# Only a narrowly scoped Tailscale SSH login. The account cannot select a command.
+# Invoked only by Incus exec during setup. No SSH listener or login shell.
 { role, account }:
 { pkgs, lib, ... }:
 let
@@ -22,19 +22,18 @@ let
       pkgs.openssh
     ]
   );
-  shell = pkgs.writeShellScriptBin "media-enrollment-shell" ''
+  receiver = pkgs.writeShellScriptBin "media-enrollment-receive" ''
     set -eu
     export PATH=${bin}
     mountpoint -q /persist
     systemctl is-active --quiet ${unit}
-    exec ${cli} receive ${role}
+    /run/current-system/sw/bin/guest-state status >/dev/null
+    /run/current-system/sw/bin/enroll-service status tailscale >/dev/null
+    exec runuser -u ${account} -- ${cli} receive ${role}
   '';
 in
 {
-  services.serviceTailscale.ssh = true;
-  networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 22 ];
-  environment.systemPackages = [ shell ];
-  users.users.${account}.shell = "/run/current-system/sw/bin/media-enrollment-shell";
+  environment.systemPackages = [ receiver ];
   services.incusGuestPersistence.guardedServices = lib.optional manager "media-links";
   systemd.paths.media-links = lib.mkIf manager {
     wantedBy = [ "multi-user.target" ];
