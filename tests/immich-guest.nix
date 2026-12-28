@@ -28,12 +28,13 @@ assert
   };
 assert c.services.incusGuestPersistence.identityFromIncus;
 assert c.services.incusGuestPersistence.secondary;
+assert import ./service-data.nix { inherit guest; };
 assert builtins.all (
   name: builtins.elem "incus-guest-persistence.service" c.systemd.services.${name}.requires
 ) guards;
 assert app.package.version == "4.0.0";
 assert app.package.machine-learning.version == app.package.version;
-assert app.mediaLocation == "/persist-data/immich";
+assert app.mediaLocation == "/data/immich";
 assert app.settings.job.thumbnailGeneration.concurrency == 1;
 assert app.settings.ffmpeg.accel == "qsv" && app.settings.ffmpeg.accelDecode;
 assert app.settings.ffmpeg.preferredHwDevice == "/dev/dri/renderD128";
