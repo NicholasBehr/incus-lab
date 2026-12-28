@@ -32,6 +32,19 @@ pub(super) fn check() -> Result<()> {
     require(!CANCEL.load(Ordering::Relaxed), "image sync cancelled")
 }
 
+// These pre-deployment images require the retired media_library disk
+// contract. Never reinterpret it as a mountless or exclusive deployment.
+const SHARED_MEDIA: &str = "8d7da62a5c90e05c45d50278e5d0e1819f1a302863885c2c477c11635d75e96f";
+const PRIVATE_MEDIA: &str = "3148dd17554fc3a517d9efcc00f0114383dd893062033a26cd8172a15dfaaf2a";
+
+fn retired_media(r: &Release) -> bool {
+    matches!(
+        (r.revision.as_str(), r.kind.as_str(), r.version.as_str()),
+        (SHARED_MEDIA, "sonarr" | "radarr" | "media-sync", "0.1.0")
+            | (PRIVATE_MEDIA, "media-sync", "1.0.0")
+    )
+}
+
 pub(super) fn run(config: &Config) -> Result<()> {
     signals()?;
     drop(catalog_lock(Path::new(JOURNALS))?);
@@ -80,6 +93,13 @@ pub(super) fn run(config: &Config) -> Result<()> {
     let mut accepted = Vec::new();
     let mut plan = Vec::new();
     for candidate in releases {
+        if retired_media(&candidate) {
+            progress(&format!(
+                "Skipping retired media_library release {} {}",
+                candidate.kind, candidate.version
+            ));
+            continue;
+        }
         let run_id = candidate.run_id;
         let retained_here = images.iter().any(|image| {
             let p = &image["properties"];
@@ -414,6 +434,30 @@ mod tests {
             checksums: None,
         }
     }
+    #[test]
+    fn retired_media_requires_exact_revision_kind_and_version() {
+        for (rev, kind, version) in [
+            (SHARED_MEDIA, "sonarr", "0.1.0"),
+            (SHARED_MEDIA, "radarr", "0.1.0"),
+            (SHARED_MEDIA, "media-sync", "0.1.0"),
+            (PRIVATE_MEDIA, "media-sync", "1.0.0"),
+        ] {
+            let mut r = fixture(None);
+            r.kind = kind.into();
+            r.version = version.into();
+            assert!(!retired_media(&r));
+            r.revision = rev.into();
+            assert!(retired_media(&r));
+            r.version = "2.0.0".into();
+            assert!(!retired_media(&r));
+            r.version = version.into();
+            for live in ["prowlarr", "recyclarr", "media-library"] {
+                r.kind = live.into();
+                assert!(!retired_media(&r));
+            }
+        }
+    }
+
     #[test]
     fn limits_concurrent_downloads_and_accounts_for_unpacked_files() {
         let plan: Vec<_> = (0..6).map(|_| fixture(Some(1 << 30))).collect();

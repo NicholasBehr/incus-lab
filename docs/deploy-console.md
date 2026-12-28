@@ -26,6 +26,13 @@ releases marked verified by the importer for this repository. A missing version
 or conflicting release requires inspection. Explicit rotations can also use
 older pinned service images that pass host provenance and contract checks.
 
+Automatic sync skips four releases that require the retired `media_library`
+disk contract. These are Radarr, Sonarr and Media Sync 0.1.0 at `8d7da62`
+and Media Sync 1.0.0 at `3148dd1`. The importer matches the full revision,
+guest and version before cataloging. Other unsupported contracts still fail
+validation. If an older host stops here, upgrade host tooling first and
+rerun `deploy sync`. Keep the artifact cache and existing images.
+
 `deploy status` flags a running or failed scheduled sync and reports
 `image_sync` in JSON. Inspect `journalctl -u guest-image-sync.service` on
 the host if a release is missing. Sync and import show downloaded ZIP
