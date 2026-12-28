@@ -14,58 +14,89 @@ or exit node. Playback is outside this stack.
    Prowlarr and Recyclarr have no library access. Backups and service
    rollback exclude the entire library. Review pending work against the live
    library after any database restore.
-2. Enroll the five guests with their own tags. Give infrastructure administrators
-   ownership of tag:prowlarr, tag:radarr, tag:sonarr, tag:media-sync and tag:recyclarr. Grant
-   administrators TCP 443 to the first three. Allow Prowlarr to reach both
-   managers and both managers to reach Prowlarr over TCP 443. Allow Media Sync
-   and Recyclarr TCP 443 to both managers. Use full HTTPS tailnet names throughout.
-   Set unique logins in the three web apps. Neither worker needs inbound grants.
-3. In qBittorrent 5, enable automatic torrent management, use the configured
-   default save path and disable queueing and global ratio, seeding time and
-   inactivity limits. Disable external cleanup jobs. Reserve two exclusive
-   categories. Media Sync creates missing categories and rejects conflicting
-   paths. It never changes global preferences.
-4. In Radarr and Sonarr enable completed download handling and hardlinks. Add
-   the native qBittorrent client using the slot hostname, TLS on port 443,
-   URL base `/qbittorrent` and the slot credentials. Start downloads normally.
-   Disable removal of both completed and failed downloads. Leave post-import
-   category, ratio and time limits unset. Use these mappings with the exact
-   download client host and one trailing slash on each mapping path.
+2. Enroll each guest in Tailscale using the exact MagicDNS label and tag
+   below. Enable tailnet HTTPS and give infrastructure admins ownership of
+   the tags. Set unique web logins and configure indexers without seed limits.
+   Review the Recyclarr profiles below before applying enrollment.
+3. In qBittorrent 5 enable automatic management and disable queueing,
+   global ratio, seeding time and inactivity limits and external cleanup.
+   Reserve the movies and tv categories. Use the same login for HTTPS and
+   SFTP. Obtain the Ed25519 SHA256 fingerprint independently from the provider.
 
-| Manager | Category | Remote path relative to save_root | Local mapping | Library root |
+## Tailnet permissions
+
+| MagicDNS label | Destination tag | Enrollment account |
+| --- | --- | --- |
+| radarr | tag:radarr | media-radarr |
+| sonarr | tag:sonarr | media-sonarr |
+| prowlarr | tag:prowlarr | prowlarr |
+| media-sync | tag:media-sync | media-sync |
+| recyclarr | tag:recyclarr | recyclarr |
+
+Grant TCP 443 to administrators for the three web apps. Grant Prowlarr TCP
+443 to both managers and both managers TCP 443 to Prowlarr. Grant Media Sync
+and Recyclarr TCP 443 to both managers. All application URLs use full
+MagicDNS names and HTTPS.
+
+For enrollment, give only trusted infrastructure admins TCP 22 and Tailscale
+SSH check access to each corresponding account. Repeat this pair in the
+existing grants and ssh arrays for each row, changing the destination and
+account together.
+
+```json
+{
+  "grants": [
+    {"src":["group:infra-admins"],"dst":["tag:radarr"],"ip":["tcp:22"]}
+  ],
+  "ssh": [
+    {"action":"check","src":["group:infra-admins"],"dst":["tag:radarr"],"users":["media-radarr"]}
+  ]
+}
+```
+
+The guest login shell runs only its role's receiver. Treat access as full
+trust in that service account, including its credentials and possible SSH
+file transfers. Never grant root. Remove enrollment access between runs
+if desired. Routine operation uses no SSH.
+
+## Interactive enrollment
+
+On an administrator workstation with Nix, Tailscale CLI, OpenSSH and
+`stty`, run from this checkout while connected to the tailnet.
+
+```console
+nix run path:.#media-enroll
+```
+
+The wizard checks online names and tags, reads the managers' API keys and
+relays per-role inputs over Tailscale SSH stdin. No Incus host command or
+host credential file participates. Enter the seedbox hostname, HTTPS port
+and base (defaults 443 and `/qbittorrent`), credentials, absolute qBittorrent
+save root, SFTP endpoint, absolute SFTP root and verified fingerprint.
+Exclude categories and trailing slashes from both roots. Media Sync tests
+the pinned SFTP login, qBittorrent preferences and existing category paths
+before the wizard requests `APPLY`. It creates missing categories on apply
+and leaves global settings alone.
+
+Each guest persists its own configuration under `/persist/<role>` with
+mode 0600. Only Media Sync receives SFTP settings. The managers also receive
+the shared slot login. Only Prowlarr, Recyclarr and Media Sync receive both
+manager keys. Prowlarr registers both applications with full sync. Each
+manager enables hardlinks and completed download handling, configures a
+native qBittorrent client, disables completed and failed removal, and adds
+its own root and mapping.
+
+| Manager | Category | Remote path relative to save root | Local mapping | Library root |
 | --- | --- | --- | --- | --- |
 | Radarr | movies | movies/ | /data/torrents/movies/ | /data/media/movies |
 | Sonarr | tv | tv/ | /data/torrents/tv/ | /data/media/tv |
 
-5. Install the following private JSON file at `/persist/media-sync/slot.json`
-   owned by media-sync, mode 0600. Obtain the server key independently from the
-   provider. Use the same credentials for HTTPS and SFTP. Replace all examples.
-   The SFTP root is the absolute path as seen by the SFTP account. Each root
-   excludes the category and trailing slash. Restart media-sync after changes.
-   Without this file the service waits unconfigured until restarted.
-
-```json
-{
-  "host": "slot.example.org",
-  "username": "slot-user",
-  "password": "replace",
-  "save_root": "/home/slot-user/torrents/qbittorrent",
-  "sftp_host": "files.example.org",
-  "sftp_port": 2091,
-  "sftp_root": "/home/slot-user/torrents/qbittorrent",
-  "sftp_key": "ssh-ed25519 REPLACE",
-  "movies": "movies",
-  "tv": "tv",
-  "radarr": "radarr.example.ts.net",
-  "radarr_key": "replace",
-  "sonarr": "sonarr.example.ts.net",
-  "sonarr_key": "replace"
-}
-```
-
-6. Check the categories and test the clients. Add both managers in Prowlarr
-   using their API keys and tailnet URLs. Configure indexers without seed limits.
-   Confirm a test grab and import before enabling automated searches.
+Reserve the `incus-lab-` client and application names. Review existing
+manual entries before enrollment. Unrelated records and old mappings are
+retained. The guest units reapply saved links on networked boot and retry
+failures every two minutes. Media Sync reloads on its next guard cycle.
+Enrollment across guests is sequential. Rerun after partial failure or
+credential rotation, then confirm a test grab and import.
 
 ## Recyclarr
 
@@ -76,19 +107,9 @@ scores for those profiles. Unmatched scores in managed profiles reset to zero.
 Review existing profiles before enabling sync. Assign profiles to titles in
 the managers. The guest does not choose which titles should upgrade.
 
-Install `/persist/recyclarr.env` as a root-owned file with mode 0600.
-Use the managers' actual tailnet names and private API keys.
-
-```dotenv
-RADARR_URL=https://radarr.example.ts.net
-RADARR_API_KEY=replace
-SONARR_URL=https://sonarr.example.ts.net
-SONARR_API_KEY=replace
-```
-
-Run `systemctl restart recyclarr-check` then `systemctl start recyclarr`.
+Enrollment writes native `/persist/recyclarr/secrets.yml` and triggers a sync.
 Check `journalctl -u recyclarr` for results. The timer runs daily with up
-to 30 minutes of jitter. It skips sync until the environment file exists.
+to 30 minutes of jitter. It skips sync until the secrets file exists.
 The guest fetches current upstream guide data over HTTPS, so recommendations
 can change between guest releases. It needs no seedbox credentials.
 

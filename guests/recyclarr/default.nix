@@ -7,7 +7,15 @@
 }:
 let
   dir = "/persist/recyclarr";
-  credentials = "/persist/recyclarr.env";
+  credentials = "${dir}/secrets.yml";
+  offlineSecrets = pkgs.writeText "offline-secrets.yml" (
+    builtins.toJSON {
+      RADARR_URL = "https://radarr.invalid";
+      SONARR_URL = "https://sonarr.invalid";
+      RADARR_API_KEY = "offline";
+      SONARR_API_KEY = "offline";
+    }
+  );
   cli = lib.getExe pkgs.recyclarr;
   profile = "/etc/recyclarr/recyclarr.yml";
   localProvider = pkgs.writeTextDir "metadata.json" "{}";
@@ -46,6 +54,10 @@ in
     ../../modules/nixos/guest-persistence.nix
     ../../modules/nixos/guest-health.nix
     ../../modules/nixos/service-tailscale.nix
+    (import ../../modules/nixos/media-enrollment.nix {
+      role = "recyclarr";
+      account = "recyclarr";
+    })
   ];
   boot.isContainer = true;
   system.installer.channel.enable = false;
@@ -103,19 +115,15 @@ in
     after = [ "recyclarr-state.service" ];
     environment = environment // {
       RECYCLARR_CONFIG_DIR = "/run/recyclarr-check";
-      RADARR_URL = "https://radarr.invalid";
-      SONARR_URL = "https://sonarr.invalid";
-      RADARR_API_KEY = "offline";
-      SONARR_API_KEY = "offline";
     };
     serviceConfig = service // {
       RemainAfterExit = true;
       RuntimeDirectory = "recyclarr-check";
-      EnvironmentFile = "-${credentials}";
       RestrictAddressFamilies = [ "AF_UNIX" ];
       ExecStartPre = [
         "${pkgs.coreutils}/bin/mkdir -p ${dir}/state"
         ''${pkgs.findutils}/bin/find ${dir}/state -name '*-mappings.json' -exec ${pkgs.jq}/bin/jq -se 'length > 0 and all(.mappings | type == "array")' {} +''
+        "${pkgs.coreutils}/bin/ln -sfn ${offlineSecrets} /run/recyclarr-check/secrets.yml"
         "${pkgs.coreutils}/bin/ln -sfn ${settings} /run/recyclarr-check/settings.yml"
         "${pkgs.coreutils}/bin/ln -sfn ${profile} /run/recyclarr-check/recyclarr.yml"
       ];
@@ -140,10 +148,14 @@ in
     inherit environment;
     path = [ pkgs.gitMinimal ];
     serviceConfig = service // {
-      EnvironmentFile = credentials;
       ExecStart = "${cli} sync --config ${profile}";
       TimeoutStartSec = "20min";
     };
+  };
+  systemd.paths.recyclarr = {
+    wantedBy = [ "multi-user.target" ];
+    unitConfig.ConditionPathExistsGlob = "/sys/class/net/e*";
+    pathConfig.PathChanged = credentials;
   };
   systemd.timers.recyclarr = {
     wantedBy = [ "timers.target" ];

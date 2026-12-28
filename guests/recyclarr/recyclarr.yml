@@ -1,7 +1,7 @@
 radarr:
   movies:
-    base_url: !env_var RADARR_URL
-    api_key: !env_var RADARR_API_KEY
+    base_url: !secret RADARR_URL
+    api_key: !secret RADARR_API_KEY
     quality_definition:
       type: movie
     quality_profiles:
@@ -13,8 +13,8 @@ radarr:
           enabled: true
 sonarr:
   tv:
-    base_url: !env_var SONARR_URL
-    api_key: !env_var SONARR_API_KEY
+    base_url: !secret SONARR_URL
+    api_key: !secret SONARR_API_KEY
     quality_definition:
       type: series
     quality_profiles:

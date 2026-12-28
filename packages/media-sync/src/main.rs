@@ -1,4 +1,6 @@
 mod api;
+mod enroll;
+mod links;
 mod transfer;
 use api::qb;
 use serde_json::{json, Value};
@@ -139,13 +141,12 @@ fn login(c: &Value) -> Result<()> {
     Ok(())
 }
 type Batch = Vec<(&'static str, Value)>;
-fn reconcile(c: &Value) -> Result<Batch> {
+fn prepare(c: &Value, apply: bool) -> Result<()> {
     login(c)?;
     let prefs = qb(c, "app/preferences", &[])?;
     let cats = qb(c, "torrents/categories", &[])?;
     let root = string(c, "save_root")?;
-    let mut work = vec![];
-    let mut failed = false;
+
     check(
         string(&prefs, "save_path")?.trim_end_matches('/') == root
             && prefs["auto_tmm_enabled"] == true,
@@ -162,19 +163,12 @@ fn reconcile(c: &Value) -> Result<Batch> {
             "unsafe global limits or queueing enabled",
         )?;
     }
-    for k in ["movies", "tv"] {
-        let cat = string(c, k)?;
-        if cats.get(cat).is_none() {
-            qb(
-                c,
-                "torrents/createCategory",
-                &[("category", cat), ("savePath", &format!("{root}/{cat}"))],
-            )?;
-        }
-    }
-    let cats = qb(c, "torrents/categories", &[])?;
+    check(cats.is_object(), "missing categories")?;
     for k in ["movies", "tv"] {
         let name = string(c, k)?;
+        if cats.get(name).is_none() {
+            continue;
+        }
         let dir = cats[name]["savePath"]
             .as_str()
             .ok_or("missing category path")?
@@ -184,6 +178,28 @@ fn reconcile(c: &Value) -> Result<Batch> {
             "conflicting category path",
         )?;
     }
+    for k in ["movies", "tv"] {
+        let cat = string(c, k)?;
+        if apply && cats.get(cat).is_none() {
+            qb(
+                c,
+                "torrents/createCategory",
+                &[("category", cat), ("savePath", &format!("{root}/{cat}"))],
+            )?;
+            let updated = qb(c, "torrents/categories", &[])?;
+            check(
+                updated[cat]["savePath"] == format!("{root}/{cat}"),
+                "category creation failed",
+            )?;
+        }
+    }
+    Ok(())
+}
+fn reconcile(c: &Value) -> Result<Batch> {
+    prepare(c, true)?;
+    let root = string(c, "save_root")?;
+    let mut failed = false;
+    let mut work = vec![];
     for k in ["movies", "tv"] {
         let cat = string(c, k)?;
         let items = qb(c, &format!("torrents/info?category={cat}"), &[])?;
@@ -268,6 +284,9 @@ fn main() -> Result<()> {
     let mode = env::args()
         .nth(1)
         .ok_or("expected run, offline or health")?;
+    if matches!(mode.as_str(), "receive" | "links") {
+        return enroll::dispatch(&mode, &env::args().nth(2).ok_or("missing role")?);
+    }
     env::set_current_dir("/persist/media-sync")?;
     if mode == "health" {
         let stamp = fs::read_to_string("/run/media-sync/ready")?.parse::<u64>()?;
@@ -305,6 +324,7 @@ fn main() -> Result<()> {
         check(!thread.is_finished(), "transfer worker exited")?;
         let mut healthy = true;
         if mode == "run" {
+            check(config()? == c, "configuration changed, reloading")?;
             if let Some(ref cfg) = c {
                 match reconcile(cfg) {
                     Ok(batch) if !batch.is_empty() => {

@@ -89,6 +89,10 @@ in
     ./guest-persistence.nix
     ./guest-health.nix
     ./service-tailscale.nix
+    (import ./media-enrollment.nix {
+      inherit account;
+      role = name;
+    })
   ];
   boot.isContainer = true;
   system.installer.channel.enable = false;

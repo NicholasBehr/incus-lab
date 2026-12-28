@@ -3,7 +3,7 @@ use super::*;
 use std::io::Write;
 use std::process::Stdio;
 
-fn quoted(s: &str) -> Result<String> {
+pub(super) fn quoted(s: &str) -> Result<String> {
     check(
         !s.chars().any(char::is_control),
         "control character in credential",
@@ -14,6 +14,7 @@ fn quoted(s: &str) -> Result<String> {
     ))
 }
 pub fn validate(c: &Value) -> Result<()> {
+    endpoint(c)?;
     for key in ["host", "sftp_host", "radarr", "sonarr"] {
         let v = string(c, key)?;
         check(
@@ -66,7 +67,43 @@ pub fn validate(c: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn request(url: &str, options: &str) -> Result<Value> {
+pub(super) fn endpoint(c: &Value) -> Result<String> {
+    let host = string(c, "host")?;
+    let port = c
+        .get("port")
+        .map_or(Some(443), Value::as_u64)
+        .ok_or("HTTPS port")?;
+    let path = c
+        .get("base")
+        .map_or(Some("/qbittorrent"), Value::as_str)
+        .ok_or("URL base")?;
+    check(
+        host.contains('.')
+            && host.split('.').all(|x| {
+                !x.is_empty()
+                    && !x.starts_with('-')
+                    && x.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+            && (1..=65535).contains(&port)
+            && path.starts_with('/')
+            && !path.contains("//")
+            && path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/_-".contains(&b)),
+        "invalid qBittorrent endpoint",
+    )?;
+    let authority = if port == 443 {
+        host.to_string()
+    } else {
+        format!("{host}:{port}")
+    };
+    Ok(format!(
+        "https://{authority}{}/",
+        path.trim_end_matches('/')
+    ))
+}
+pub(super) fn request(url: &str, options: &str) -> Result<Value> {
+    let local = url.starts_with("http://127.0.0.1:");
     let mut child = Command::new("curl")
         .args([
             "-q",
@@ -74,7 +111,7 @@ fn request(url: &str, options: &str) -> Result<Value> {
             "--max-time",
             "40",
             "--proto",
-            "=https",
+            if local { "=http" } else { "=https" },
             "--config",
             "-",
             "--write-out",
@@ -90,14 +127,17 @@ fn request(url: &str, options: &str) -> Result<Value> {
     check(r.status.success(), "HTTPS request failed")?;
     let body = String::from_utf8(r.stdout)?;
     let (body, status) = body.rsplit_once('\n').ok_or("missing HTTP status")?;
-    check(status == "200", "unexpected HTTP response")?;
+    check(
+        matches!(status, "200" | "204") || (local && matches!(status, "201" | "202")),
+        "unexpected HTTP response",
+    )?;
     match body.trim() {
         "" | "Ok." => Ok(Value::Null),
         b => Ok(serde_json::from_str(b)?),
     }
 }
 pub fn qb(c: &Value, path: &str, form: &[(&str, &str)]) -> Result<Value> {
-    let base = format!("https://{}/qbittorrent/", string(c, "host")?);
+    let base = endpoint(c)?;
     let user = string(c, "username")?;
     let password = string(c, "password")?;
     let jar = if std::thread::current().name() == Some("transfer") {
@@ -142,7 +182,7 @@ pub fn imported(c: &Value, category: &str, hash: &str) -> Result<Vec<String>> {
         .filter_map(|r| r["data"]["droppedPath"].as_str().map(str::to_owned))
         .collect())
 }
-pub fn pull(c: &Value, remote: &str, dest: &Path, single: bool) -> Result<()> {
+fn sftp(c: &Value) -> Result<Command> {
     let host = string(c, "sftp_host")?;
     let port = c["sftp_port"].as_u64().ok_or("missing port")?.to_string();
     let known = if port == "22" {
@@ -165,7 +205,8 @@ pub fn pull(c: &Value, remote: &str, dest: &Path, single: bool) -> Result<()> {
         .write_all(string(c, "password")?.as_bytes())?;
     let result = cmd.wait_with_output()?;
     check(result.status.success(), "SFTP credential unavailable")?;
-    let status = Command::new("rclone")
+    let mut remote = Command::new("rclone");
+    remote
         .env("RCLONE_CONFIG_SLOT_TYPE", "sftp")
         .env("RCLONE_CONFIG_SLOT_HOST", host)
         .env("RCLONE_CONFIG_SLOT_USER", string(c, "username")?)
@@ -180,7 +221,32 @@ pub fn pull(c: &Value, remote: &str, dest: &Path, single: bool) -> Result<()> {
         )
         .env("RCLONE_CONFIG_SLOT_HOST_KEY_ALGORITHMS", "ssh-ed25519")
         .env("RCLONE_CONFIG_SLOT_SHELL_TYPE", "none")
-        .env("RCLONE_CONFIG_SLOT_DISABLE_HASHCHECK", "true")
+        .env("RCLONE_CONFIG_SLOT_DISABLE_HASHCHECK", "true");
+    Ok(remote)
+}
+pub fn probe(c: &Value) -> Result<()> {
+    let status = sftp(c)?
+        .args([
+            "lsf",
+            "--max-depth",
+            "1",
+            "--config",
+            "/dev/null",
+            "--retries",
+            "1",
+            "--low-level-retries",
+            "1",
+            "--timeout",
+            "30s",
+        ])
+        .arg(format!("slot:{}", string(c, "sftp_root")?))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    check(status.success(), "SFTP authentication or root check failed")
+}
+pub fn pull(c: &Value, remote: &str, dest: &Path, single: bool) -> Result<()> {
+    let status = sftp(c)?
         .args([
             if single { "copyto" } else { "copy" },
             "--config",
@@ -202,4 +268,24 @@ pub fn pull(c: &Value, remote: &str, dest: &Path, single: bool) -> Result<()> {
         .stderr(Stdio::null())
         .status()?;
     check(status.success(), "SFTP transfer failed")
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+    #[test]
+    fn https_base_is_scoped() {
+        let mut c = json!({"host":"slot.example.org"});
+        assert_eq!(
+            endpoint(&c).unwrap(),
+            "https://slot.example.org/qbittorrent/"
+        );
+        c["port"] = json!(8443);
+        c["base"] = json!("/");
+        assert_eq!(endpoint(&c).unwrap(), "https://slot.example.org:8443/");
+        for path in ["//another", "/../", "/q?redirect", "/q#frag"] {
+            c["base"] = json!(path);
+            assert!(endpoint(&c).is_err());
+        }
+    }
 }

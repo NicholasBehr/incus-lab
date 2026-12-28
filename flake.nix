@@ -90,6 +90,21 @@
             mainProgram = "deploy";
           };
         });
+      mediaEnroll =
+        target:
+        ((import nixpkgs { system = target; }).callPackage ./packages/media-sync/package.nix { })
+        .overrideAttrs
+          (_: {
+            cargoBuildFlags = [
+              "--bin"
+              "media-enroll"
+            ];
+            cargoTestFlags = [
+              "--bin"
+              "media-enroll"
+            ];
+            meta.mainProgram = "media-enroll";
+          });
       serviceManager = pkgs.callPackage ./packages/service-manager/package.nix { };
       backupPackage = pkgs.callPackage ./packages/backup-guests/package.nix { };
       serviceDeployPackage = pkgs.callPackage ./packages/deploy-guest/package.nix { };
@@ -286,6 +301,8 @@
       ) self.checks.${system};
 
       formatter.${system} = pkgs.nixfmt;
+      packages.aarch64-linux.media-enroll = mediaEnroll "aarch64-linux";
+      packages.aarch64-darwin.media-enroll = mediaEnroll "aarch64-darwin";
       packages.aarch64-linux.deploy = deployConsole "aarch64-linux";
       packages.aarch64-linux.backup = backupConsole "aarch64-linux";
       packages.aarch64-darwin.deploy = deployConsole "aarch64-darwin";
@@ -299,6 +316,7 @@
           ram = gatewayRam.config;
         };
         deploy = deployConsole system;
+        media-enroll = mediaEnroll system;
         backup = backupConsole system;
         backup-admin = workstation system;
         event-publisher = pkgs.callPackage ./packages/event-publisher/package.nix { };
