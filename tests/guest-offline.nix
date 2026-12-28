@@ -26,6 +26,7 @@ assert builtins.elem guest [
   "radarr"
   "sonarr"
   "media-sync"
+  "recyclarr"
 ];
 pkgs.testers.runNixOSTest {
   name = "offline-${guest}";

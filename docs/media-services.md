@@ -8,17 +8,18 @@ or exit node. Playback is outside this stack.
 ## Deployment
 
 1. Update host tools first. Initialize [bulk/library](media-storage.md) once.
-   Each service has an independent 4 GiB fast volume for /persist, including its
-   Tailscale identity, application secrets and database or receipts. The three
-   writers share /data. Prowlarr has no library access. Backups and service
+   Each service has an independent fast volume for /persist, including its
+   Tailscale identity, application secrets and state. Recyclarr uses 2 GiB
+   and the other guests use 4 GiB each. The three writers share /data.
+   Prowlarr and Recyclarr have no library access. Backups and service
    rollback exclude the entire library. Review pending work against the live
    library after any database restore.
-2. Enroll the four guests with their own tags. Give infrastructure administrators
-   ownership of tag:prowlarr, tag:radarr, tag:sonarr and tag:media-sync. Grant
+2. Enroll the five guests with their own tags. Give infrastructure administrators
+   ownership of tag:prowlarr, tag:radarr, tag:sonarr, tag:media-sync and tag:recyclarr. Grant
    administrators TCP 443 to the first three. Allow Prowlarr to reach both
    managers and both managers to reach Prowlarr over TCP 443. Allow Media Sync
-   TCP 443 to both managers. Use full HTTPS tailnet names throughout. Set unique
-   logins in the three web apps. Media Sync has no UI or inbound grants.
+   and Recyclarr TCP 443 to both managers. Use full HTTPS tailnet names throughout.
+   Set unique logins in the three web apps. Neither worker needs inbound grants.
 3. In qBittorrent 5, enable automatic torrent management, use the configured
    default save path and disable queueing and global ratio, seeding time and
    inactivity limits. Disable external cleanup jobs. Reserve two exclusive
@@ -65,6 +66,38 @@ or exit node. Playback is outside this stack.
 6. Check the categories and test the clients. Add both managers in Prowlarr
    using their API keys and tailnet URLs. Configure indexers without seed limits.
    Confirm a test grab and import before enabling automated searches.
+
+## Recyclarr
+
+The [versioned configuration](../guests/recyclarr/recyclarr.yml) selects
+TRaSH HD and UHD Bluray + WEB for Radarr and WEB-1080p and WEB-2160p for Sonarr.
+It syncs quality sizes across each manager and maintains custom formats and
+scores for those profiles. Unmatched scores in managed profiles reset to zero.
+Review existing profiles before enabling sync. Assign profiles to titles in
+the managers. The guest does not choose which titles should upgrade.
+
+Install `/persist/recyclarr.env` as a root-owned file with mode 0600.
+Use the managers' actual tailnet names and private API keys.
+
+```dotenv
+RADARR_URL=https://radarr.example.ts.net
+RADARR_API_KEY=replace
+SONARR_URL=https://sonarr.example.ts.net
+SONARR_API_KEY=replace
+```
+
+Run `systemctl restart recyclarr-check` then `systemctl start recyclarr`.
+Check `journalctl -u recyclarr` for results. The timer runs daily with up
+to 30 minutes of jitter. It skips sync until the environment file exists.
+The guest fetches current upstream guide data over HTTPS, so recommendations
+can change between guest releases. It needs no seedbox credentials.
+
+Offline health checks parse both instances using isolated local providers
+and validate saved mapping files. An unenrolled guest uses placeholder
+values for this check only. The timer stays inactive without a NIC.
+Restore the private volume with the matching root to recover mappings.
+Review manager state before resuming sync because restoring this worker
+cannot revert changes already applied to Radarr or Sonarr.
 
 ## Retention
 

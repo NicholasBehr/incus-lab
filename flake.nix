@@ -131,7 +131,7 @@
           (import ./guests/t3code { skills = t3codeSkills; })
         ];
       };
-      mediaGuests = nixpkgs.lib.genAttrs [ "prowlarr" "radarr" "sonarr" "media-sync" ] (
+      mediaGuests = nixpkgs.lib.genAttrs [ "prowlarr" "radarr" "sonarr" "media-sync" "recyclarr" ] (
         name:
         mkSystem {
           inherit system;
