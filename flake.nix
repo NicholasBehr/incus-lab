@@ -96,6 +96,7 @@
       guestStatePackage = pkgs.callPackage ./packages/guest-state/package.nix { };
       guestHealthPackage = pkgs.callPackage ./packages/guest-health/package.nix { };
       mediaStoragePackage = pkgs.callPackage ./packages/media-storage/package.nix { };
+      mediaSyncPackage = pkgs.callPackage ./packages/media-sync/package.nix { };
       serviceEnrollPackage = pkgs.callPackage ./packages/enroll-service/package.nix { };
       # Each package already builds and runs its tests as a separate check.
       clippyCheck =
@@ -130,6 +131,13 @@
           (import ./guests/t3code { skills = t3codeSkills; })
         ];
       };
+      mediaGuests = nixpkgs.lib.genAttrs [ "prowlarr" "radarr" "sonarr" "media-sync" ] (
+        name:
+        mkSystem {
+          inherit system;
+          modules = [ (import (./guests + "/${name}")) ];
+        }
+      );
       immich = mkSystem {
         inherit system;
         modules = [ (import ./guests/immich { package = immichPackage; }) ];
@@ -220,17 +228,20 @@
       };
     in
     {
-      nixosConfigurations = hosts // {
-        backup-lab = backupLab;
-        inherit
-          t3code
-          immich
-          paperless
-          nextcloud
-          kafka
-          ;
-        home-assistant = homeAssistant;
-      };
+      nixosConfigurations =
+        hosts
+        // mediaGuests
+        // {
+          backup-lab = backupLab;
+          inherit
+            t3code
+            immich
+            paperless
+            nextcloud
+            kafka
+            ;
+          home-assistant = homeAssistant;
+        };
       nixosModules.nix-maintenance = ./modules/nixos/nix-maintenance.nix;
 
       lib.mkServiceDevices = import ./lib/service-devices.nix { inherit (nixpkgs) lib; };
@@ -352,7 +363,11 @@
           p.pefile
           p.virt-firmware
         ]);
-      };
+      }
+      // (nixpkgs.lib.concatMapAttrs (name: guest: {
+        "${name}-container-image" = guest.config.system.build.tarball;
+        "${name}-container-metadata" = guest.config.system.build.metadata;
+      }) mediaGuests);
 
       devShells.${system}.default = pkgs.mkShellNoCC {
         packages = with pkgs; [
@@ -462,6 +477,8 @@
               cargo fmt --all --check
               cd ${./packages/guest-state}
               cargo fmt --check
+              cd ${./packages/media-sync}
+              cargo fmt --check
               cd ${./packages/media-storage}
               cargo fmt --check
               cd ${./packages/guest-health}
@@ -504,6 +521,8 @@
         guest-state-clippy = clippyCheck guestStatePackage;
         guest-health-clippy = clippyCheck guestHealthPackage;
         media-storage-clippy = clippyCheck mediaStoragePackage;
+        media-sync-worker = mediaSyncPackage;
+        media-sync-clippy = clippyCheck mediaSyncPackage;
         event-publisher = self.packages.${system}.event-publisher;
         event-publisher-clippy = (clippyCheck self.packages.${system}.event-publisher).overrideAttrs {
           outputs = [ "out" ];
@@ -555,6 +574,11 @@
           touch "$out"
         '';
       }
+      // (nixpkgs.lib.mapAttrs (
+        kind: guest:
+        assert import ./tests/guest-health.nix { inherit guest kind; };
+        guest.config.system.build.toplevel
+      ) mediaGuests)
       // nixpkgs.lib.mapAttrs' (guest: _: {
         name = "${guest}-offline";
         value = import ./tests/guest-offline.nix {

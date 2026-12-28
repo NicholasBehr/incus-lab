@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod isolation;
+mod media;
 mod quota;
 mod render;
 pub mod restore;
@@ -52,6 +53,10 @@ impl Capabilities {
             self.profiles.contains(&spec.profile),
             &format!("host lacks profile {}", spec.profile),
         )?;
+        require(
+            !spec.media_library || self.pools.contains("bulk"),
+            "host lacks bulk library pool",
+        )?;
         for volume in spec.volumes.values() {
             require(
                 self.pools.contains(&volume.pool),
@@ -78,6 +83,8 @@ pub struct Spec {
     pub nesting: bool,
     #[serde(default)]
     pub intel_render: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub media_library: bool,
     pub cpu: String,
     pub memory: String,
     pub health: Vec<Vec<String>>,
@@ -550,6 +557,7 @@ pub fn recovery_spec(config: &Config, kind: &str, revision: &str) -> Result<Spec
         "automatic upgrades require scheduled backups",
     )?;
     spec.validate_render_request(kind)?;
+    spec.validate_library_request(kind)?;
     storage::validate_layout(&spec.volumes)?;
     storage::bytes(&spec.root_size)?;
     if let Some(capabilities) = &config.capabilities {
@@ -675,8 +683,13 @@ pub fn validate_instance(
         .as_object()
         .ok_or("missing expanded devices")?;
     spec.validate_render_device(instance)?;
+    spec.validate_library_device(instance)?;
     require(
-        devices.len() == spec.volumes.len() + 2 + usize::from(spec.intel_render),
+        devices.len()
+            == spec.volumes.len()
+                + 2
+                + usize::from(spec.intel_render)
+                + usize::from(spec.media_library),
         "expected only root, one network device and declared service devices",
     )?;
     let mut nic = 0;
@@ -688,6 +701,7 @@ pub fn validate_instance(
             .map(String::as_str)
             .collect();
         match key.as_str() {
+            "data" if spec.media_library => continue,
             "render" if spec.intel_render => continue,
             "root" => require(
                 d["type"] == "disk"
@@ -855,6 +869,7 @@ fn operation(
     }
     validate_instance(&old, project, name, &spec)?;
     spec.check_render_host(project)?;
+    spec.check_library(project)?;
     // Use one action name for the plan and its subsequently locked execution.
     plan.operation = action.into();
     if action == "upgrade" {
@@ -1065,12 +1080,14 @@ pub fn config() -> Result<Config> {
 }
 pub fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()> {
     spec.validate_render_device(instance)?;
+    spec.validate_library_device(instance)?;
     let devices = instance["expanded_devices"]
         .as_object()
         .ok_or("missing device layout")?;
     let mut nic = 0;
     for (key, d) in devices {
         match d["type"].as_str() {
+            Some("disk") if key == "data" && spec.media_library => continue,
             Some("unix-char") if key == "render" && spec.intel_render => continue,
             Some("nic") => {
                 require(
@@ -1112,7 +1129,10 @@ pub fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()>
     }
     require(
         nic == 1
-            && devices.len() == 2 + spec.volumes.len() + usize::from(spec.intel_render)
+            && devices.len()
+                == 2 + spec.volumes.len()
+                    + usize::from(spec.intel_render)
+                    + usize::from(spec.media_library)
             && devices.contains_key("root")
             && spec
                 .volumes()

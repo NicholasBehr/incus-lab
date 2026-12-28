@@ -12,7 +12,7 @@ case "$kind" in
   immich|nextcloud|paperless) roles+=(persist-data) ;;
   t3code) nesting=true ;;
   kafka) probe=broker ;;
-  home-assistant) ;;
+  home-assistant|prowlarr|radarr|sonarr|media-sync) ;;
   *) echo "Unsupported release guest" >&2; exit 1 ;;
 esac
 cd "$release"
