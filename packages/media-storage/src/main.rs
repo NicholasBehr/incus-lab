@@ -35,10 +35,10 @@ fn ensure(ok: bool, msg: impl Into<String>) -> io::Result<()> {
 fn mount(info: &str, project: &str, source: &str, reader: bool) -> io::Result<()> {
     ensure(
         match project {
-            "prod" => source == "media",
+            "prod" => source == "library",
             "test" => {
                 !source.is_empty()
-                    && source != "media"
+                    && source != "library"
                     && source
                         .bytes()
                         .all(|c| c.is_ascii_alphanumeric() || c == b'-')
@@ -176,6 +176,13 @@ mod tests {
             &line.replace("test_mc-library", "prod_media"),
             "prod",
             "media",
+            false
+        )
+        .is_err());
+        assert!(mount(
+            &line.replace("test_mc-library", "prod_library"),
+            "prod",
+            "library",
             false
         )
         .is_ok());

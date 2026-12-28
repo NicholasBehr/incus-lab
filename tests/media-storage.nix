@@ -13,13 +13,13 @@ assert
   reader.devices.data == {
     type = "disk";
     path = "/data";
-    source = "media";
+    source = "library";
     pool = "bulk";
     readonly = "true";
   };
-assert reader.serviceConfig.ExecStartPre == [ "/test/bin/media-storage check-reader prod media" ];
+assert reader.serviceConfig.ExecStartPre == [ "/test/bin/media-storage check-reader prod library" ];
 assert reader.accounts.users.media-reader.uid == 1905;
-assert sync.serviceConfig.ExecStartPre == [ "/test/bin/media-storage check-writer prod media" ];
+assert sync.serviceConfig.ExecStartPre == [ "/test/bin/media-storage check-writer prod library" ];
 assert sync.serviceConfig.UMask == "0077";
 assert
   sync.serviceConfig.SupplementaryGroups == [
@@ -45,8 +45,9 @@ assert invalid { type = "virtual-machine"; };
 assert invalid { project = "default"; };
 assert invalid { project = "test"; };
 assert invalid { source = "other"; };
+assert invalid { source = "media"; };
 assert invalid {
   project = "test";
-  source = "../media";
+  source = "../library";
 };
 true

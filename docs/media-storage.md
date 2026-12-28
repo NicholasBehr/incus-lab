@@ -5,7 +5,7 @@ custom volume on `bulk` supplies a single mount at `/data` to each participating
 container. This keeps staging, publication and library imports on one filesystem.
 Separate mounts of sibling directories can break hardlinks and rename.
 
-The production name is `media`. Use a distinct test volume in `test`.
+The production volume is `bulk/library`. Use a distinct test volume in `test`.
 Never make this disk dependent on an instance, attach it under persistence,
 or replace it during a root rotation. The first version supports containers
 with matching UID maps. It rejects VMs and unknown projects and roles.
@@ -63,7 +63,7 @@ any application initialization that touches the library.
    Create a new empty volume once. Never initialize an existing library.
 2. Attach it writable to a single trusted setup container with the
    `media-storage` package. Run `media-storage init test mc-library` in the
-   lab or `media-storage init prod media` for a new production volume.
+   lab or `media-storage init prod library` for a new production volume.
    Initialization requires exclusive setup access. It creates the marker
    last. Repeating it validates the marked layout. If interrupted, inspect
    the unmarked contents before recovery. No automatic repair or adoption.

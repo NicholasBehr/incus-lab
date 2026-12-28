@@ -4,7 +4,7 @@ mediaStoragePackage:
   project,
   role,
   type,
-  source ? "media",
+  source ? "library",
 }:
 let
   ids = {
@@ -29,8 +29,8 @@ in
 assert type == "container";
 assert builtins.hasAttr role ids;
 assert
-  (project == "prod" && source == "media")
-  || (project == "test" && source != "media" && builtins.match "[a-zA-Z0-9-]+" source != null);
+  (project == "prod" && source == "library")
+  || (project == "test" && source != "library" && builtins.match "[a-zA-Z0-9-]+" source != null);
 {
   devices.data = {
     type = "disk";
