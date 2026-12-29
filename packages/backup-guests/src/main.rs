@@ -243,6 +243,7 @@ fn plan_instance(instance: &Instance) -> PlannedInstance {
                         | "user.service.revision"
                         | "user.service.kind"
                         | "user.service.backup-point"
+                        | "user.service.data-backup"
                 )
             })
             .map(|(k, v)| (k.clone(), v.clone()))
@@ -272,6 +273,18 @@ fn plan_instance(instance: &Instance) -> PlannedInstance {
         plan.violations.push("expanded devices unavailable".into());
         return plan;
     };
+    let unbacked = match plan
+        .identity
+        .get("user.service.data-backup")
+        .map(String::as_str)
+    {
+        None => false,
+        Some("false") => true,
+        _ => {
+            plan.violations.push("invalid data policy".into());
+            false
+        }
+    };
     let mut mounts = BTreeSet::new();
     for (name, device) in devices {
         if device.get("type").map(String::as_str) != Some("disk") {
@@ -289,6 +302,11 @@ fn plan_instance(instance: &Instance) -> PlannedInstance {
                 continue;
             }
             match device_candidate(instance, name, path, device) {
+                Ok(_) if owned_data && unbacked => plan.excluded_devices.push(ExcludedDevice {
+                    device: name.clone(),
+                    mount: path.into(),
+                    reason: "unbacked service data",
+                }),
                 Ok(volume) => plan.volumes.push(volume),
                 Err(error) => plan.violations.push(error),
             }
@@ -305,12 +323,15 @@ fn plan_instance(instance: &Instance) -> PlannedInstance {
             });
         }
     }
+    if unbacked && !mounts.contains("/data") {
+        plan.violations.push("missing unbacked data disk".into());
+    }
     if mounts.contains("/data")
         && (mounts.contains("/persist-data")
-            || plan
-                .excluded_devices
-                .iter()
-                .any(|d| d.mount == "/data" || d.mount.starts_with("/data/")))
+            || plan.excluded_devices.iter().any(|d| {
+                (d.mount == "/data" && !(unbacked && d.device == "data"))
+                    || d.mount.starts_with("/data/")
+            }))
     {
         plan.violations
             .push("duplicate or nested data mount".into());
@@ -2593,6 +2614,22 @@ mod tests {
         let devices = instance.expanded_devices.as_mut().unwrap();
         let disk = devices.remove("data").unwrap();
         devices.insert("other".into(), disk);
+        assert!(!plan_instance(&instance).violations.is_empty());
+    }
+
+    #[test]
+    fn unbacked_data_is_validated_but_excluded() {
+        let mut instance = fixture_instance(&CONTAINER.replace("external", "app-data"));
+        let key = "user.service.data-backup";
+        instance.expanded_config.insert(key.into(), "false".into());
+        let plan = plan_instance(&instance);
+        assert!(plan.violations.is_empty());
+        assert_eq!(plan.volumes.len(), 1);
+        assert_eq!(plan.volumes[0].mount, "/persist");
+        instance.expanded_config.insert(key.into(), "no".into());
+        assert!(!plan_instance(&instance).violations.is_empty());
+        instance.expanded_config.insert(key.into(), "false".into());
+        instance.expanded_devices.as_mut().unwrap().remove("data");
         assert!(!plan_instance(&instance).violations.is_empty());
     }
 

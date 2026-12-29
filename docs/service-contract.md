@@ -33,7 +33,7 @@ T3 demonstrates impermanence mappings and packaged skills.
 | --- | --- |
 | Production instance | `prod/<name>`, non-ephemeral, replaceable root |
 | Primary custom volume | `fast/<name>-persist`, filesystem, mounted at `/persist` |
-| Optional secondary | `fast` or `bulk`, `<name>-data` for protected data, mounted at `/data` |
+| Optional secondary | `fast` or `bulk`, `<name>-data` under either backup policy, mounted at `/data` |
 | Marker in each volume | `.incus-service-volume`: `PROJECT:NAME:ROLE:NAME-ROLE` |
 | External data | Read-only by default, independently managed and excluded from service backups |
 
@@ -70,13 +70,12 @@ Declare exactly one protection policy when a second disk is required.
   The guest validates both markers. Both disks participate in Borg, the
   shutdown snapshot and paired rollback. The internal Borg stream retains
   its `volumes/persist-data` key so existing recovery points remain readable.
-- `volumes.data = { pool = "bulk"; source = "library"; backup = false; };`
-  attaches a separately provisioned exclusive filesystem to Media Library.
-  Other unprivileged, non-nested containers may use `<kind>-scratch` on
-  fast or bulk. Bind access to the exact source in that guest. Keep it
-  inaccessible during offline health. The upgrade takes a temporary snapshot
-  while stopped, removes it after successful health and never automatically
-  rolls it back. Neither Borg nor service removal owns those bytes.
+- `volumes.data = { pool = "bulk"; size = "4TiB"; backup = false; };`
+  uses the same provisioning and quota checks. The guest guards both disks.
+  Keep one complete shutdown snapshot set until a later upgrade passes
+  health checks and post-upgrade backup. Borg excludes this volume and service
+  removal retains it. Restore requires the existing filesystem and preserves
+  those bytes.
 - Network views such as Radarr and Sonarr SSHFS are guest mounts. They
   grant no Incus disk access and never enter the client backup.
 

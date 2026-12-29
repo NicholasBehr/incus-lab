@@ -11,11 +11,7 @@ let
   library = name != "prowlarr";
   storage = pkgs.callPackage ../../packages/media-storage/package.nix { };
   role = if sync then "library" else name;
-  contract = import ../../lib/media-storage.nix storage {
-    inherit role;
-    project = "prod";
-    type = "container";
-  };
+  contract = import ../../lib/media-storage.nix role;
   account = if library then "media-${role}" else name;
   port =
     toString
@@ -54,7 +50,7 @@ let
       pkgs.util-linux
     ];
     serviceConfig =
-      (lib.optionalAttrs library (removeAttrs contract.serviceConfig [ "ExecStartPre" ]))
+      (lib.optionalAttrs library contract.serviceConfig)
       // {
         User = account;
         Group = account;
@@ -149,6 +145,7 @@ in
   services.incusGuestPersistence = {
     enable = true;
     identityFromIncus = true;
+    secondary = sync;
     project = null;
     name = null;
     instanceType = "container";

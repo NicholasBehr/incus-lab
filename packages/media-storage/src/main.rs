@@ -1,4 +1,4 @@
-//! Initialize an empty external media filesystem or validate it without writes.
+//! Initialize an empty service-owned media filesystem or validate it without writes.
 use std::{
     env, fs,
     io::{self, Write},
@@ -38,17 +38,10 @@ fn ensure(ok: bool, msg: impl Into<String>) -> io::Result<()> {
 
 fn mount(info: &str, project: &str, source: &str, reader: bool) -> io::Result<()> {
     ensure(
-        match project {
-            "prod" => source == "library",
-            "test" => {
-                !source.is_empty()
-                    && source != "library"
-                    && source
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-            }
-            _ => false,
-        },
+        matches!(project, "prod" | "test")
+            && source.strip_suffix("-data").is_some_and(|name| {
+                !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            }),
         "invalid project or media source",
     )?;
     let mut found = false;
@@ -96,7 +89,8 @@ fn layout(base: &Path, identity: &str, init: bool) -> io::Result<()> {
     let marker = base.join(MARKER);
     if init && fs::symlink_metadata(&marker).is_err() {
         ensure(
-            fs::read_dir(base)?.next().is_none(),
+            fs::read_dir(base)?
+                .all(|entry| entry.is_ok_and(|e| e.file_name() == ".incus-service-volume")),
             "refusing non-empty unmarked media volume",
         )?;
         no_acl(base)?;
@@ -192,12 +186,15 @@ fn main() -> io::Result<()> {
     // The persistence guard has already checked this marker against Incus.
     if args.len() == 2 && args[1] == "check-service" {
         let marker = fs::read_to_string("/persist/.incus-service-volume")?;
-        let project = marker.split(':').next().unwrap_or_default();
-        let source = match project {
-            "prod" => "library",
-            "test" => "mc-library",
-            _ => return Err(io::Error::other("unknown service project")),
-        };
+        let mut fields = marker.split(':');
+        let project = fields.next().unwrap_or_default();
+        let name = fields.next().unwrap_or_default();
+        let source = &format!("{name}-data");
+        ensure(
+            fs::read_to_string("/data/.incus-service-volume")?.trim_end()
+                == format!("{project}:{name}:data:{source}"),
+            "wrong service data marker",
+        )?;
         mount(
             &fs::read_to_string("/proc/self/mountinfo")?,
             project,
@@ -237,29 +234,30 @@ mod tests {
     use super::*;
     #[test]
     fn exact_mount_only() {
-        let line = "7 1 0:2 / /data rw,nosuid shared:1 - zfs bulk/incus/custom/test_mc-library rw";
-        assert!(mount(line, "test", "mc-library", false).is_ok());
+        let line =
+            "7 1 0:2 / /data rw,nosuid shared:1 - zfs bulk/incus/custom/test_mc-library-data rw";
+        assert!(mount(line, "test", "mc-library-data", false).is_ok());
         assert!(mount(
             &line.replace("rw,nosuid", "ro,nosuid"),
             "test",
-            "mc-library",
+            "mc-library-data",
             true
         )
         .is_ok());
-        assert!(mount(line, "test", "mc-library", true).is_err());
-        assert!(mount(line, "default", "mc-library", false).is_err());
-        assert!(mount(line, "prod", "mc-library", false).is_err());
+        assert!(mount(line, "test", "mc-library-data", true).is_err());
+        assert!(mount(line, "default", "mc-library-data", false).is_err());
+        assert!(mount(line, "prod", "mc-library-data", false).is_err());
         assert!(mount(
-            &line.replace("test_mc-library", "prod_media"),
+            &line.replace("test_mc-library-data", "prod_media"),
             "prod",
             "media",
             false
         )
         .is_err());
         assert!(mount(
-            &line.replace("test_mc-library", "prod_library"),
+            &line.replace("test_mc-library-data", "prod_library-data"),
             "prod",
-            "library",
+            "library-data",
             false
         )
         .is_ok());
@@ -267,12 +265,12 @@ mod tests {
             String::new(),
             line.replace("zfs", "ext4"),
             line.replace("bulk/incus", "fast/incus"),
-            line.replace("test_mc-library", "test_other"),
+            line.replace("test_mc-library-data", "test_other"),
             line.replace(" / /", " /sub /"),
             format!("{line}\n{line}"),
             format!("{line}\n{}", line.replace("/data", "/data/media")),
         ] {
-            assert!(mount(&bad, "test", "mc-library", false).is_err());
+            assert!(mount(&bad, "test", "mc-library-data", false).is_err());
         }
     }
 }

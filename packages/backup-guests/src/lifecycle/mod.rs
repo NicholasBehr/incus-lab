@@ -53,12 +53,6 @@ impl Capabilities {
             self.profiles.contains(&spec.profile),
             &format!("host lacks profile {}", spec.profile),
         )?;
-        require(
-            spec.unbacked_data
-                .as_ref()
-                .is_none_or(|v| self.pools.contains(&v.pool)),
-            "host lacks requested data pool",
-        )?;
         for volume in spec.volumes.values() {
             require(
                 self.pools.contains(&volume.pool),
@@ -85,16 +79,17 @@ pub struct Spec {
     pub nesting: bool,
     #[serde(default)]
     pub intel_render: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unbacked_data: Option<data::Unbacked>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unbacked_data: bool,
     pub cpu: String,
     pub memory: String,
     pub health: Vec<Vec<String>>,
 }
 impl Spec {
-    pub fn volumes(&self) -> Vec<(&str, &str)> {
+    pub fn protected_volumes(&self) -> Vec<(&str, &str)> {
         self.volumes
             .iter()
+            .filter(|(role, _)| !self.unbacked_data || *role != "data")
             .map(|(role, volume)| (role.as_str(), volume.size.as_str()))
             .collect()
     }
@@ -526,39 +521,21 @@ pub fn as_user(config: &Config, program: &str) -> Result<Command> {
 pub fn spec(config: &Config, kind: &str, revision: &str) -> Result<Spec> {
     recovery_spec(config, kind, revision)
 }
-// The archived Spec keeps its existing representation. Only volumes in the
-// protected map are provisioned, archived and restored by the backup engine.
+// Keep a single quota layout for every owned volume. The backup flag
+// affects capture, never the name or provisioning of a disk.
 fn parse_deployment(bytes: &[u8]) -> Result<Spec> {
     let mut raw: Value = serde_json::from_slice(bytes)?;
     require(
         raw.get("unbacked_data").is_none(),
         "use volumes.data.backup",
     )?;
-    if let Some(data) = raw["volumes"].get("data").cloned() {
-        require(
-            raw["volumes"].get("persist-data").is_none(),
-            "ambiguous secondary volume",
-        )?;
-        match data["backup"]
-            .as_bool()
-            .ok_or("data requires an explicit backup boolean")?
-        {
-            true => {
-                raw["volumes"]["data"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("backup");
-            }
-            false => {
-                let mut volume = raw["volumes"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("data")
-                    .unwrap();
-                volume.as_object_mut().unwrap().remove("backup");
-                raw["unbacked_data"] = volume;
-            }
-        }
+    if let Some(data) = raw["volumes"].get_mut("data") {
+        let backup = data
+            .as_object_mut()
+            .and_then(|v| v.remove("backup"))
+            .and_then(|v| v.as_bool())
+            .ok_or("data requires an explicit backup boolean")?;
+        raw["unbacked_data"] = json!(!backup);
     }
     Ok(serde_json::from_value(raw)?)
 }
@@ -596,7 +573,6 @@ pub fn recovery_spec(config: &Config, kind: &str, revision: &str) -> Result<Spec
         "automatic upgrades require scheduled backups",
     )?;
     spec.validate_render_request(kind)?;
-    spec.validate_data_request(kind)?;
     storage::validate_layout(&spec.volumes)?;
     storage::bytes(&spec.root_size)?;
     if let Some(capabilities) = &config.capabilities {
@@ -722,13 +698,9 @@ pub fn validate_instance(
         .as_object()
         .ok_or("missing expanded devices")?;
     spec.validate_render_device(instance)?;
-    spec.validate_data_device(instance)?;
+    spec.validate_data_policy(instance)?;
     require(
-        devices.len()
-            == spec.volumes.len()
-                + 2
-                + usize::from(spec.intel_render)
-                + usize::from(spec.unbacked_data.is_some()),
+        devices.len() == spec.volumes.len() + 2 + usize::from(spec.intel_render),
         "expected only root, one network device and declared service devices",
     )?;
     let mut nic = 0;
@@ -740,7 +712,6 @@ pub fn validate_instance(
             .map(String::as_str)
             .collect();
         match key.as_str() {
-            "data" if spec.unbacked_data.is_some() => continue,
             "render" if spec.intel_render => continue,
             "root" => require(
                 d["type"] == "disk"
@@ -927,8 +898,6 @@ fn operation(
     }
     validate_instance(&old, project, name, &before_rename)?;
     spec.check_render_host(project)?;
-    spec.check_unbacked_data(project)?;
-    spec.check_unbacked_data_owner(project, Some(name))?;
     // Use one action name for the plan and its subsequently locked execution.
     plan.operation = action.into();
     if action == "upgrade" {
@@ -1133,14 +1102,13 @@ pub fn config() -> Result<Config> {
 }
 pub fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()> {
     spec.validate_render_device(instance)?;
-    spec.validate_data_device(instance)?;
+    spec.validate_data_policy(instance)?;
     let devices = instance["expanded_devices"]
         .as_object()
         .ok_or("missing device layout")?;
     let mut nic = 0;
     for (key, d) in devices {
         match d["type"].as_str() {
-            Some("disk") if key == "data" && spec.unbacked_data.is_some() => continue,
             Some("unix-char") if key == "render" && spec.intel_render => continue,
             Some("nic") => {
                 require(
@@ -1159,7 +1127,7 @@ pub fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()>
                     || d["path"] == "/data" =>
             {
                 require(
-                    spec.volumes().iter().any(|(role, _)| *role == key)
+                    spec.volumes.contains_key(key)
                         && d["path"] == format!("/{key}")
                         && d["source"] == format!("{name}-{key}")
                         && (d["pool"] == "fast"
@@ -1188,15 +1156,9 @@ pub fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()>
     }
     require(
         nic == 1
-            && devices.len()
-                == 2 + spec.volumes.len()
-                    + usize::from(spec.intel_render)
-                    + usize::from(spec.unbacked_data.is_some())
+            && devices.len() == 2 + spec.volumes.len() + usize::from(spec.intel_render)
             && devices.contains_key("root")
-            && spec
-                .volumes()
-                .iter()
-                .all(|(role, _)| devices.contains_key(*role)),
+            && spec.volumes.keys().all(|role| devices.contains_key(role)),
         "missing canonical restore devices",
     )
 }

@@ -213,7 +213,8 @@ impl Review {
             let unchanged = a.cpu == b.cpu
                 && a.memory == b.memory
                 && a.root_size == b.root_size
-                && a.volumes == b.volumes;
+                && a.volumes == b.volumes
+                && a.unbacked_data == b.unbacked_data;
             require(unchanged, &format!(
                 "resource or storage changes at {} require a separate review. Upgrade through {} first",
                 pair[1].version, pair[0].version

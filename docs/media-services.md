@@ -7,10 +7,10 @@ or exit node. Playback is outside this stack.
 
 ## Deployment
 
-1. Update host tools first. Provision an empty [bulk/library](media-storage.md) once.
+1. Update host tools first. Check the [library quota](media-storage.md) before deployment.
    Each service has an independent fast volume for /persist, including its
    Tailscale identity, application secrets and state. Recyclarr uses 2 GiB
-   and the other guests use 4 GiB each. Only Media Library (media-library) attaches bulk/library.
+   and the other guests use 4 GiB each. Media Library also owns a 4 TiB volume on bulk at `/data`.
    Prowlarr and Recyclarr have no library access. Backups and service
    rollback exclude the entire library. Review pending work against the live
    library after any database restore.

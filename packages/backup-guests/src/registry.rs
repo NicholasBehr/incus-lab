@@ -334,6 +334,9 @@ impl Binding {
         }
         let spec = lifecycle::recovery_spec(&config, &self.kind, revision)
             .map_err(|e| format!("{} deployment at {revision}: {e}", self.name))?;
+        if spec.unbacked_data != i.identity.contains_key("user.service.data-backup") {
+            return Err("data protection differs from pinned guest".into());
+        }
         if spec.instance_type != i.kind {
             return Err("pinned guest type differs from live instance".into());
         }
@@ -590,10 +593,17 @@ fn deployment(name: &str, image: Option<&str>) -> Result<PlannedInstance> {
             ("volatile.base_image".into(), image.into()),
             ("user.service.kind".into(), kind),
             ("user.service.revision".into(), revision),
-        ]),
+        ])
+        .into_iter()
+        .chain(
+            spec.unbacked_data
+                .then(|| ("user.service.data-backup".into(), "false".into())),
+        )
+        .collect(),
         volumes: spec
             .volumes
             .into_iter()
+            .filter(|(role, _)| !spec.unbacked_data || role != "data")
             .map(|(device, v)| PlannedVolume {
                 mount: format!("/{device}"),
                 source: format!("{name}-{device}"),
@@ -1906,6 +1916,43 @@ pub fn restore(args: &[String]) -> Result<()> {
             let b = &records[active(&records, &args[2])?];
             return restore_enrolled(b, &records, &cfg, args, true);
         }
+    }
+    // A shutdown snapshot and the earlier safety backup are distinct
+    // captures. Only offer the recorded fallback for the accepted upgrade.
+    if named
+        && point.starts_with("pre-upgrade-")
+        && backup_guests::local::lifecycle_point(point)
+        && (args.len() == 4 || args.len() == 5 && args[4] == "--plan")
+        && settings()?.is_some()
+        && !lifecycle::restore::can_clone(&args[2], point)
+    {
+        let name = &args[2];
+        let plan = selected_plan(Some(name))?;
+        let instance = plan.instances.first().ok_or("service missing")?;
+        let guest =
+            lifecycle::query(PROJECT, &format!("instances/{name}")).map_err(|e| e.to_string())?;
+        let cfg = &guest["config"];
+        let records = all()?;
+        let binding = &records[active(&records, name)?];
+        let journals = JournalStore::inspect(Path::new("/var/lib/incus-backup/journals"))?;
+        let journal = rotation_source(&journals, instance, &binding.identity(instance)?)
+            .filter(|j| {
+                cfg["user.service.accepted-trial"] == point
+                    && cfg["user.service.recovery-point"] == point
+                    && j.binding
+                        .as_ref()
+                        .is_some_and(|b| cfg["user.service.previous-image"] == b.image)
+            })
+            .ok_or("no verified safety backup for this shutdown point")?;
+        println!("Local rollback unavailable. The earlier Borg safety backup {} covers protected volumes only. Later writes may differ.",journal.recovery_point);
+        let mut resolved = args[..3].to_vec();
+        resolved.extend([
+            format!("{}--prod--{name}--{}", host_name()?, journal.recovery_point),
+            "--service-id".into(),
+            binding.id.clone(),
+        ]);
+        resolved.extend_from_slice(&args[4..]);
+        return restore(&resolved);
     }
     if named
         && (point == "--latest"

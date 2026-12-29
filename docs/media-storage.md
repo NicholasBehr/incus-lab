@@ -2,20 +2,16 @@
 
 Media Library uses the service identity `media-library`. One unprivileged
 container owns the **only** attachment of the Incus ZFS filesystem
-`bulk/library`. Its database, receipts, slot credentials, Tailscale state and
+`bulk/media-library-data`. Its database, receipts, slot credentials, Tailscale state and
 SFTP identity live on the backed-up fast volume at `/persist`. Its second
 volume is an exclusive unbacked filesystem at `/data`, excluded from Borg. Losing bulk
 loses the library. Restoring the private database never restores library bytes.
 
 ## Initial deployment
 
-Use an empty independent filesystem with a quota that fits the actual pool
-and project budget. For example, after checking free space and current use,
-an operator can provision a 1 TiB initial quota on the host.
-
-```console
-sudo backup-guests with-lock -- incus --force-local --project prod storage volume create bulk library size=1TiB zfs.block_mode=false
-```
+Check the pool and project budget for the 4 TiB quota. Deployment creates
+`<instance>-data` automatically. Keep the filesystem when removing the guest.
+Recovery requires that volume and leaves its current contents intact.
 
 The host checks the disk type, pool, privileges and exclusive attachment.
 The owner checks the exact ZFS source and initializes only an empty filesystem.
@@ -63,11 +59,11 @@ existing sessions and repeat enrollment. Never accept an unverified replacement.
 A disconnected mount can require reopening a file. The underlying mountpoint
 is inaccessible to the application. A paired manager checks the source
 and category directories before starting. Network-fenced trials run with
-`/data` masked. An owner upgrade takes a separate no-expiry `trial-*`
-snapshot of bulk while stopped. It is removed after normal boot and health
-verification, including a successful paired rollback. On interruption, inspect
-the lifecycle journal and retained snapshot before resolving the operation.
-Never automatically rewind bulk, which may have received newer writes.
+`/data` masked. One pre-upgrade snapshot set covers both owned volumes.
+The next healthy upgrade with verified backup supersedes the set. Deleted files can
+continue consuming quota until then. After network release, explicit local restore
+retains newer writes separately. Offsite restore recovers only `/persist` and
+requires the original `/data` filesystem.
 
 ## Optional playback
 
@@ -86,6 +82,6 @@ No playback key is installed by the Arr wizard.
 Run `python3 tests/media-storage-live.py` against paired disposable
 `ml89-media-library`, `ml89-radarr` and `ml89-sonarr` containers on `lab-test`.
 Use test-only Tailscale identities, individual fast persistence volumes and
-the test-only `mc-library` attachment on the owner. The test checks both
+the test-only `ml89-media-library-data` attachment on the owner. The test checks both
 categories and removes only its random fixtures. Remove the test guests and
 volumes after the rehearsal.

@@ -279,7 +279,6 @@ pub(super) fn run(op: &Operation, mut record: Recovery) -> Result<()> {
         storage::snapshot(p, n, &record.point, &record)
     })?;
     let checkpoint = trial::prepare(plan, record)?;
-    let temporary = data::DataSnapshot::capture(&op.spec, plan, &record.point)?;
     let resources = plan.resources.as_ref().ok_or("missing approved limits")?;
     let mut renamed = plan.to.clone();
     let migrate = renamed.contains_key("persist-data") && op.spec.volumes.contains_key("data");
@@ -338,16 +337,10 @@ pub(super) fn run(op: &Operation, mut record: Recovery) -> Result<()> {
         let old = &plan.source;
         fence.boot(&op.previous, &old.image, &old.revision)?;
         fence.commit(&op.previous, &old.image, &old.revision)?;
-        if let Some(snapshot) = temporary {
-            snapshot.release(plan, &op.previous)?;
-        }
         emit(n, Event::RolledBack);
         return Err(format!("{n} isolated upgrade failed ({error}), paired rollback completed. Inspect and resolve the lifecycle marker before retrying").into());
     }
     fence.commit(&op.spec, &plan.target_image, &op.revision)?;
-    if let Some(snapshot) = temporary {
-        snapshot.release(plan, &op.spec)?;
-    }
     set(
         p,
         n,

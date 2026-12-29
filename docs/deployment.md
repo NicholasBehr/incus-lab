@@ -213,9 +213,10 @@ volumes = {
 `persist` is mandatory and stays on `fast`; `data` is optional and may
 use `fast` or `bulk`. Sizes are positive integers with decimal or binary units;
 `2TB` is 2,000,000,000,000 bytes, while `2TiB` is 2,199,023,255,552 bytes.
-The guest must guard both mounts when both are declared. Protected volume names
-are `NAME-persist` and `NAME-data`. For unbacked data, declare a fixed
-source instead of a size as described in the [storage contract](service-contract.md#upgrading-existing-data-volumes). Production volumes are
+The guest must guard both mounts when both are declared. Volume names
+are `NAME-persist` and `NAME-data`. Declare the pool, size and explicit
+`backup` boolean for `/data` under either [policy](service-contract.md#upgrading-existing-data-volumes).
+Production volumes are
 independent filesystem volumes, never dependent on instance deletion.
 
 Build and import the revision containing the new quota, then rotate:
@@ -250,6 +251,12 @@ sudo backup-guests restore prod NAME PRE_UPGRADE_POINT
 No separate plan or approval token is required. Declining exits before backup
 or mutation. Recovery always requires approval, including when pools and quotas
 are unchanged; `--yes-data-loss` explicitly approves noninteractive recovery.
+
+Keep the last complete shutdown set until the next successful upgrade and
+verified post-upgrade backup. Scheduled backups rotate independently. If the
+accepted shutdown point cannot be cloned, an interactive restore can offer
+its earlier Borg safety backup. The captures can differ. Borg restores
+protected volumes only and requires existing unbacked data.
 
 Local recovery requires matching recovery metadata on **every** owned volume, the
 retained source image/revision, and a fresh verified production backup before

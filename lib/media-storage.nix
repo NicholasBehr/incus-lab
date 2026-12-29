@@ -1,11 +1,4 @@
-# External storage only. Never merge this into the owned persistence set.
-mediaStoragePackage:
-{
-  project,
-  role,
-  type,
-  source ? "library",
-}:
+role:
 let
   ids = {
     radarr = 1901;
@@ -24,25 +17,8 @@ let
     else
       [ ];
 in
-assert type == "container";
 assert builtins.hasAttr role ids;
-assert
-  (project == "prod" && source == "library")
-  || (project == "test" && source != "library" && builtins.match "[a-zA-Z0-9-]+" source != null);
 {
-  devices =
-    if role != "library" then
-      { }
-    else
-      {
-        data = {
-          type = "disk";
-          pool = "bulk";
-          path = "/data";
-          inherit source;
-          readonly = "false";
-        };
-      };
   accounts = {
     users.${account} = {
       isSystemUser = true;
@@ -61,10 +37,5 @@ assert
     Group = account;
     SupplementaryGroups = map (name: "media-${name}") extra;
     UMask = if role == "library" then "0077" else "0027";
-    ExecStartPre =
-      if role == "library" then
-        [ "${mediaStoragePackage}/bin/media-storage check-writer ${project} ${source}" ]
-      else
-        [ ];
   };
 }

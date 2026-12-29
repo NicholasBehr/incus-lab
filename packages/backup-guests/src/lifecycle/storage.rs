@@ -71,6 +71,21 @@ pub fn absent(project: &str, pool: &str, name: &str) -> Result<()> {
     )
 }
 
+pub fn read_protected(
+    project: &str,
+    name: &str,
+    instance: &Value,
+) -> Result<BTreeMap<String, Volume>> {
+    let mut layout = read(project, name, instance)?;
+    if instance["expanded_config"]["user.service.data-backup"] == "false" {
+        require(
+            layout.remove("data").is_some(),
+            "unbacked data device missing",
+        )?;
+    }
+    Ok(layout)
+}
+
 pub fn read(project: &str, name: &str, instance: &Value) -> Result<BTreeMap<String, Volume>> {
     let mut result = BTreeMap::new();
     for role in ["persist", "persist-data", "data"] {
