@@ -1,0 +1,28 @@
+--- a/frontend/src/Components/Form/Select/QualityProfileSelectInput.tsx
++++ b/frontend/src/Components/Form/Select/QualityProfileSelectInput.tsx
+@@ -66,4 +66,5 @@
+   > {
+   name: string;
++  preferredProfile?: string;
+   includeNoChange?: boolean;
+   includeNoChangeDisabled?: boolean;
+@@ -72,4 +73,5 @@
+
+ function QualityProfileSelectInput({
++  preferredProfile,
+   name,
+   value,
+@@ -100,5 +102,5 @@
+       !values.some((option) => option.key === value || option.key === value)
+     ) {
+-      const firstValue = values.find(
++      const firstValue = values.find((option) => option.value === preferredProfile) ?? values.find(
+         (option) => typeof option.key === 'number'
+       );
+@@ -108,5 +110,5 @@
+       }
+     }
+-  }, [name, value, values, onChange]);
++  }, [name, value, values, onChange, preferredProfile]);
+
+   return (

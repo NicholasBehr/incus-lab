@@ -97,7 +97,19 @@ TRaSH HD and UHD Bluray + WEB for Radarr and WEB-1080p and WEB-2160p for Sonarr.
 It syncs quality sizes across each manager and maintains custom formats and
 scores for those profiles. Unmatched scores in managed profiles reset to zero.
 Review existing profiles before enabling sync. Assign profiles to titles in
-the managers. The guest does not choose which titles should upgrade.
+the managers. Both synced profiles in each manager allow upgrades according
+to their guide settings.
+
+After sync, Add New prefers **UHD Bluray + WEB** for movies and **WEB-1080p**
+for series when the browser has no valid saved profile. Before sync the
+normal first available profile is used. Fresh forms monitor the movie or
+all episodes and search on add. Check the search box and profile once in
+existing browsers because saved selections take precedence. Adding a series
+can start searches for every missing monitored episode.
+
+Changing a profile or monitoring a title does not start a backlog search.
+For an existing missing title, use its automatic search once, then check
+Activity and History. This deployment never submits a bulk search.
 
 The next successful sync enables [TRaSH naming](https://recyclarr.dev/reference/configuration/media-naming/)
 for new movie and episode imports, including daily and anime episodes.
