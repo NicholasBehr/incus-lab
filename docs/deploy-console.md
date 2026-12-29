@@ -26,9 +26,8 @@ releases marked verified by the importer for this repository. A missing version
 or conflicting release requires inspection. Explicit rotations can also use
 older pinned service images that pass host provenance and contract checks.
 
-Automatic sync skips four releases that require the retired `media_library`
-disk contract. These are Radarr, Sonarr and Media Sync 0.1.0 at `8d7da62`
-and Media Sync 1.0.0 at `3148dd1`. The importer matches the full revision,
+Automatic sync skips five releases with retired disk contracts. These are Radarr, Sonarr and Media Sync 0.1.0 at `8d7da62`
+and Media Sync 1.0.0 at `3148dd1`, plus Media Library 1.0.0 at `666ad55`. The importer matches the full revision,
 guest and version before cataloging. Other unsupported contracts still fail
 validation. If an older host stops here, upgrade host tooling first and
 rerun `deploy sync`. Keep the artifact cache and existing images.
@@ -196,9 +195,8 @@ the newest release, even when the automatic candidate is an older version.
 Review the route, contract, volume and resource changes. CPU and memory
 projections show configured project usage for each guest independently.
 Check physical headroom separately. Confirm the reviewed plan to apply
-explicit limits during the isolated upgrade. Root growth and same-pool quota changes
-remain in effect after paired rollback. Root shrinkage and pool changes
-require separate migrations. The fleet preview
+explicit limits during the isolated upgrade. Root growth, volume moves between pools and quota changes
+remain in effect after paired rollback. Root shrinkage requires a separate migration. The fleet preview
 reports blocked services alongside eligible ones. Any blocker prevents
 the entire batch from starting. Use a named plan to review one service
 independently. A missing installed version requires operator inspection.

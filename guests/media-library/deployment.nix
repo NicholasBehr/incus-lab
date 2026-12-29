@@ -14,7 +14,7 @@
   };
   volumes.data = {
     pool = "bulk";
-    source = "library";
+    size = "4TiB";
     backup = false;
   };
   nesting = false;

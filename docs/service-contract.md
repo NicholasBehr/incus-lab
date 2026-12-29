@@ -32,8 +32,8 @@ T3 demonstrates impermanence mappings and packaged skills.
 | Resource | Required convention |
 | --- | --- |
 | Production instance | `prod/<name>`, non-ephemeral, replaceable root |
-| Primary custom volume | `fast/<name>-persist`, filesystem, mounted at `/persist` |
-| Optional secondary | `fast` or `bulk`, `<name>-data` for protected data, mounted at `/data` |
+| Primary custom volume | `<name>-persist` on `fast` (default) or `bulk`, backed-up filesystem, mounted at `/persist` |
+| Optional secondary | `fast` or `bulk`, `<name>-data` under either backup policy, mounted at `/data` |
 | Marker in each volume | `.incus-service-volume`: `PROJECT:NAME:ROLE:NAME-ROLE` |
 | External data | Read-only by default, independently managed and excluded from service backups |
 
@@ -63,20 +63,22 @@ mount as a communication channel during an offline trial.
 ### Service-facing data path
 
 Applications use `/persist` for private state and `/data` for optional data.
-Declare exactly one protection policy when a second disk is required.
+Omitting `volumes` provisions a 4 GiB `/persist` on `fast`. Both roles
+default to `fast` with backup enabled. Set `volumes.persist.pool = "bulk";`
+to move the primary disk while keeping its default quota. Only `data`
+may disable backup and it always requires a size.
 
 - `volumes.data = { pool = "fast"; size = "100GiB"; backup = true; };`
   provisions an exclusive filesystem named `<instance>-data` on fast or bulk.
   The guest validates both markers. Both disks participate in Borg, the
   shutdown snapshot and paired rollback. The internal Borg stream retains
   its `volumes/persist-data` key so existing recovery points remain readable.
-- `volumes.data = { pool = "bulk"; source = "library"; backup = false; };`
-  attaches a separately provisioned exclusive filesystem to Media Library.
-  Other unprivileged, non-nested containers may use `<kind>-scratch` on
-  fast or bulk. Bind access to the exact source in that guest. Keep it
-  inaccessible during offline health. The upgrade takes a temporary snapshot
-  while stopped, removes it after successful health and never automatically
-  rolls it back. Neither Borg nor service removal owns those bytes.
+- `volumes.data = { pool = "bulk"; size = "4TiB"; backup = false; };`
+  uses the same provisioning and quota checks. The guest guards both disks.
+  Keep one complete shutdown snapshot set until a later upgrade passes
+  health checks and post-upgrade backup. Borg excludes this volume and service
+  removal retains it. Restore requires the existing filesystem and preserves
+  those bytes.
 - Network views such as Radarr and Sonarr SSHFS are guest mounts. They
   grant no Incus disk access and never enter the client backup.
 
@@ -158,7 +160,7 @@ For `deploy-guest`, add a standalone, data-only `guests/<kind>/deployment.nix`
 using T3's schema. The CLI reads it from the imported image's exact Git revision
 and evaluates it in restricted mode. Declare sizing, profile, nesting and health
 checks as argv arrays. Declare `volumes.persist = { pool = "fast"; size = "32GiB"; };`
-and optional `volumes.data` with an explicit `backup` boolean as above. Arbitrary mounts and changes to the set of roles fail closed. Keep
+to override the default size. Optionally declare `volumes.data` as above. Arbitrary mounts and changes to the set of roles fail closed. Keep
 lifecycle behavior in the shared Rust package. Every protected volume belongs
 to the same pre-upgrade snapshot set and off-host backup.
 
@@ -194,7 +196,8 @@ Every intermediate step must have a verified release and a compatible
 contract for automatic upgrades. A changed contract defers the upgrade
 for operator approval. Manual review can approve CPU and memory limits,
 root growth and in-place filesystem quota changes on the first step.
-Changing pools or adding or removing volumes requires a separate migration.
+A manual plan can also move either volume between pools. Adding or removing
+a role or changing backup coverage requires a separate migration.
 Split later limit changes into separate reviews. Both manual and scheduled
 production upgrades use the same in-place procedure. Explicit
 operator restores still use fresh volumes to preserve newer user writes.

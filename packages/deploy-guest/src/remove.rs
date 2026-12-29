@@ -10,6 +10,7 @@ pub struct Plan {
     name: String,
     instances: BTreeMap<String, BackupSource>,
     volumes: BTreeMap<String, OwnedVolume>,
+    retained_data: Option<String>,
     root_snapshots: BTreeMap<String, Value>,
     evidence: Vec<PathBuf>,
 }
@@ -137,6 +138,9 @@ impl Plan {
                 "  instance: {name} ({snapshots} disposable root snapshots)\n"
             ));
         }
+        if let Some(data) = &self.retained_data {
+            text.push_str(&format!("  retain {data} (unbacked, needed for restore)\n"));
+        }
         for volume in self.volumes.values() {
             text.push_str(&format!(
                 "  volume: {}/{} ({} snapshots)\n",
@@ -224,13 +228,16 @@ pub fn plan(config: &Config, project: &str, name: &str) -> Result<Plan> {
             && matches!(current["status"].as_str(), Some("Running" | "Stopped")),
         "removal target violates service identity",
     )?;
-    let layout = storage::read(project, name, &current)?;
+    let layout = storage::read_protected(project, name, &current)?;
     let mut plan = Plan {
         source: source.clone(),
         project: project.into(),
         name: name.into(),
         instances: BTreeMap::from([(name.into(), source)]),
         volumes: BTreeMap::new(),
+        retained_data: spec
+            .unbacked_data
+            .then(|| format!("{}/{name}-data", spec.volumes["data"].pool)),
         root_snapshots: BTreeMap::new(),
         evidence: Vec::new(),
     };
@@ -241,7 +248,13 @@ pub fn plan(config: &Config, project: &str, name: &str) -> Result<Plan> {
     let mut attached_retained = BTreeSet::new();
     // Lifecycle snapshot metadata proves ownership of unattached retained copies.
     for snapshot in backup_guests::local::snapshots(project, None)? {
-        if snapshot.instance != name {
+        if snapshot.instance != name
+            || plan.retained_data.as_deref()
+                == Some(&format!(
+                    "{}/{}",
+                    snapshot.intent.pool, snapshot.intent.volume
+                ))
+        {
             continue;
         }
         if !plan

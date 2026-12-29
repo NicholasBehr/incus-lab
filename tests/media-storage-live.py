@@ -26,7 +26,7 @@ def check_instances():
         disks = {d["path"]: d for d in guest["expanded_devices"].values() if d["type"] == "disk"}
         assert disks["/persist"]["source"] == PREFIX + role + "-persist"
         if role == "media-library":
-            assert disks["/data"]["source"] == "mc-library"
+            assert disks["/data"]["source"] == PREFIX + role + "-data"
             assert disks["/data"]["pool"] == "bulk"
         else:
             assert "/data" not in disks

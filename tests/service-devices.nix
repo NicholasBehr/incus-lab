@@ -8,6 +8,7 @@ let
   vm = mk {
     name = "app";
     type = "virtual-machine";
+    primaryPool = "bulk";
     secondaryPool = "bulk";
   };
   samePool = mk {
@@ -35,6 +36,12 @@ assert !(container ? data);
 assert samePool.persist.pool == "fast";
 assert samePool.data.pool == "fast";
 assert samePool.persist.source != samePool.data.source;
+assert vm.persist.pool == "bulk";
+assert rejects {
+  name = "app";
+  type = "container";
+  primaryPool = "other";
+};
 assert vm.persist."io.bus" == "virtiofs";
 assert ephemeralTest.persist.dependent == "true";
 assert ephemeralTest.data.dependent == "true";

@@ -37,11 +37,14 @@ pub(super) fn check() -> Result<()> {
 const SHARED_MEDIA: &str = "8d7da62a5c90e05c45d50278e5d0e1819f1a302863885c2c477c11635d75e96f";
 const PRIVATE_MEDIA: &str = "3148dd17554fc3a517d9efcc00f0114383dd893062033a26cd8172a15dfaaf2a";
 
+const EXTERNAL_DATA: &str = "666ad55fca019e7293397247b123032270d4eb2bffadb01ea549ee50b4470da1";
+
 fn retired_media(r: &Release) -> bool {
     matches!(
         (r.revision.as_str(), r.kind.as_str(), r.version.as_str()),
         (SHARED_MEDIA, "sonarr" | "radarr" | "media-sync", "0.1.0")
             | (PRIVATE_MEDIA, "media-sync", "1.0.0")
+            | (EXTERNAL_DATA, "media-library", "1.0.0")
     )
 }
 
@@ -441,6 +444,7 @@ mod tests {
             (SHARED_MEDIA, "radarr", "0.1.0"),
             (SHARED_MEDIA, "media-sync", "0.1.0"),
             (PRIVATE_MEDIA, "media-sync", "1.0.0"),
+            (EXTERNAL_DATA, "media-library", "1.0.0"),
         ] {
             let mut r = fixture(None);
             r.kind = kind.into();
@@ -452,6 +456,9 @@ mod tests {
             assert!(!retired_media(&r));
             r.version = version.into();
             for live in ["prowlarr", "recyclarr", "media-library"] {
+                if live == kind {
+                    continue;
+                }
                 r.kind = live.into();
                 assert!(!retired_media(&r));
             }

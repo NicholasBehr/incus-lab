@@ -260,7 +260,7 @@
       nixosModules.nix-maintenance = ./modules/nixos/nix-maintenance.nix;
 
       lib.mkServiceDevices = import ./lib/service-devices.nix { inherit (nixpkgs) lib; };
-      lib.mkMediaStorage = import ./lib/media-storage.nix mediaStoragePackage;
+      lib.mkMediaStorage = import ./lib/media-storage.nix;
       lib.t3codeDevices =
         { name, project }:
         (import ./lib/service-devices.nix { inherit (nixpkgs) lib; }) {

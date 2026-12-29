@@ -115,15 +115,22 @@ before reconciliation. A failed extraction may leave fresh volumes mounted.
 Never recursively remove the staging directory while it contains mounts.
 
 The old service is gracefully stopped and retained with `boot.autostart=false`
-and every NIC masked by a `none` device. Its volumes are renamed `RETAINED_INSTANCE-persist` /
+and every NIC masked by a `none` device. Its protected volumes are renamed `RETAINED_INSTANCE-persist` /
 `RETAINED_INSTANCE-data` and reattached;
-unattached volumes with the original canonical names are also retained. Fresh
+unattached protected volumes with the original canonical names are also retained. Fresh
 canonical volumes and an instance from the selected image receive the restored
 data. Container volume idmaps are passed to Incus for UID/GID and ACL translation
 on first start. VMs require explicit VirtioFS and the exact host mmap opt-in.
 All copying occurs while the destination guest is stopped. The pinned health
 checks must pass before the operation completes, followed by an automatic fresh
 backup through the normal host unit.
+
+An unbacked `/data` volume stays on its original pool under its canonical
+name. Restore checks exclusive ownership and pins its ZFS GUID before
+reattaching it to the recovered service. If that volume is lost, Borg cannot
+recover it. A complete local shutdown set includes both disks and supports
+paired rollback. If that set is unavailable, inspect the separate safety
+backup and its earlier capture time before proceeding.
 
 Retained instances carry `user.service.restore-retained`. Backup discovery reports
 them separately and excludes them only while they are stopped, non-ephemeral,
@@ -167,8 +174,8 @@ place real production credentials or identities in a test project.
    remain disconnected. Acquire the backup lifecycle lock for the reviewed
    restore script; reconcile any pending capture before changing attachments.
 3. Provision a fresh instance from the matching pinned root and fresh,
-   independent Incus ZFS filesystem volumes. `/persist` must be on `fast`;
-   `/data` may be on `fast` or `bulk`, regardless of its original pool.
+   independent Incus ZFS filesystem volumes. Use the recorded `fast` or `bulk`
+   placement for each of `/persist` and optional `/data`.
    Preserve canonical names and device paths. For VMs use explicit VirtioFS and
    the exclusive mmap opt-in in the service contract. Keep application startup
    fenced until restored volume markers and mounts pass validation.

@@ -366,8 +366,6 @@ fn preflight_create(
     storage::pools(project, &spec.volumes)?;
     storage::check_create(project, &spec)?;
     spec.check_render_host(project)?;
-    spec.check_unbacked_data(project)?;
-    spec.check_unbacked_data_owner(project, None)?;
     // Listing positively establishes absence; a permission/network error cannot mean "new".
     let instances = query(project, "instances")?;
     require(
@@ -439,11 +437,11 @@ fn create(config: &Config, project: &str, name: &str, fingerprint: &str) -> Resu
             } else {
                 init.arg("--vm");
             }
+            spec.set_data_policy(&mut init);
             execute(&mut init)
         },
     )?;
     spec.attach_render_device(project, name)?;
-    spec.attach_unbacked_data(project, name)?;
     for (role, volume) in &spec.volumes {
         let mut disk = incus(project);
         disk.args([
@@ -837,7 +835,16 @@ fn run_with_review(mut args: Vec<String>, reviewed: Option<&str>) -> Result<()> 
             let (spec, kind, rev) = preflight_create(&config, project, name, &args[3])?;
             println!("Service  {project}/{name} ({kind}, {})\nRevision {rev}\nImage    {}\nRoot     {}  CPU {}  RAM {}",spec.instance_type,args[3],spec.root_size,spec.cpu,spec.memory);
             for (role, v) in &spec.volumes {
-                println!("/{role}  {} {}", v.pool, v.size);
+                println!(
+                    "/{role}  {} {}{}",
+                    v.pool,
+                    v.size,
+                    if role == "data" && spec.unbacked_data {
+                        " (excluded from backup)"
+                    } else {
+                        ""
+                    }
+                );
             }
             if scoped {
                 let policy = spec
@@ -1005,7 +1012,7 @@ fn machine(args: &[String]) -> Result<(i32, Value)> {
             0,
             json!({"schema":1,"phase":"plan","operation_id":null,"reason_code":"preview",
             "retryable":true,"name":service,"kind":kind,"image":image,"revision":revision,
-            "type":spec.instance_type,"volumes":spec.volumes,"root_size":spec.root_size,"memory":spec.memory,
+            "type":spec.instance_type,"volumes":spec.volumes,"unbacked_data":spec.unbacked_data,"root_size":spec.root_size,"memory":spec.memory,
             "cpu":spec.cpu,"policy":policy,"next":format!("deploy-guest create prod {service} {image}")}),
         ));
     }

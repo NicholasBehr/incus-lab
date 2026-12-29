@@ -6,6 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Plan {
+    unbacked_guid: Option<String>,
     repository_id: String,
     archive_id: String,
     image_id: Option<String>,
@@ -173,6 +174,29 @@ fn volume_metadata(pool: &str, name: &str) -> Result<Option<Value>> {
         .find(|v| v["name"] == name)
         .cloned())
 }
+fn live_pool<'a>(current: Option<&'a Value>, role: &str, fallback: &'a str) -> Result<&'a str> {
+    match current {
+        None => Ok(fallback),
+        Some(guest) => guest["expanded_devices"][role]["pool"]
+            .as_str()
+            .filter(|pool| matches!(*pool, "fast" | "bulk"))
+            .ok_or_else(|| "invalid current pool".into()),
+    }
+}
+fn data_guid(spec: &Spec, name: &str, attached: bool) -> Result<Option<String>> {
+    if !spec.unbacked_data {
+        return Ok(None);
+    }
+    let pool = &spec.volumes["data"].pool;
+    let source = format!("{name}-data");
+    let metadata =
+        volume_metadata(pool, &source)?.ok_or("restore requires original unbacked data")?;
+    validate_volume(&metadata, attached.then_some(name))?;
+    Ok(Some(crate::local::zfs(
+        "guid",
+        &storage::dataset("prod", pool, &source)?,
+    )?))
+}
 fn validate_volume(value: &Value, owner: Option<&str>) -> Result<()> {
     require(
         value["content_type"] == "filesystem"
@@ -231,14 +255,14 @@ fn build_plan(
         name(kind) && hex(revision, &[40, 64]) && hex(original, &[64]),
         "invalid backup source identity",
     )?;
-    let spec = recovery_spec(config, kind, revision).map_err(|e| format!("cannot read pinned {kind} deployment at {revision}: {e}\nFetch that exact commit into {} as {}; do not substitute the current branch.", config.checkout.display(), config.fetch_user))?;
+    let mut spec = recovery_spec(config, kind, revision).map_err(|e| format!("cannot read pinned {kind} deployment at {revision}: {e}\nFetch that exact commit into {} as {}; do not substitute the current branch.", config.checkout.display(), config.fetch_user))?;
     require(
         spec.instance_type == manifest.instance_type,
         "backup and pinned definition disagree on instance type",
     )?;
     ensure_safe_instance(&archived, &manifest.instance, kind, &spec)?;
     spec.check_render_host("prod")?;
-    spec.check_unbacked_data("prod")?;
+
     let target = original;
     require(hex(target, &[64]), "root image must be a full fingerprint")?;
     let image = if let Some(local) = local_image(target)? {
@@ -265,7 +289,19 @@ fn build_plan(
     let current = inventory(&instances, &manifest.instance)?;
     if let Some(current) = &current {
         ensure_safe_instance(current, &manifest.instance, kind, &spec)?;
+        // A pre-move archive covers only protected roles. Keep the current
+        // local-only disk even when the earlier image declared another pool.
+        if spec.unbacked_data {
+            spec.volumes
+                .get_mut("data")
+                .ok_or("missing data role")?
+                .pool = current["expanded_devices"]["data"]["pool"]
+                .as_str()
+                .ok_or("missing local data pool")?
+                .into();
+        }
     }
+    let unbacked_guid = data_guid(&spec, &manifest.instance, current.is_some())?;
     require(
         inventory(&instances, &retained_name)?.is_none(),
         "retained instance name already exists",
@@ -339,7 +375,7 @@ fn build_plan(
     for volume in &manifest.volumes {
         let role = volume.mount.trim_start_matches('/');
         require(
-            spec.volumes().iter().any(|(r, _)| *r == role),
+            spec.protected_volumes().iter().any(|(r, _)| *r == role),
             "backup volume is absent from pinned definition",
         )?;
         let pool = query("prod", &format!("storage-pools/{}", volume.pool))?;
@@ -355,7 +391,11 @@ fn build_plan(
             volume.pool.clone(),
             json!({"name":pool["name"],"driver":pool["driver"],"config":pool["config"]}),
         );
-        let previous = volume_metadata(&volume.pool, &volume.source)?;
+        let existing_pool = live_pool(current.as_ref(), role, &volume.pool)?;
+        if existing_pool != volume.pool {
+            storage::absent("prod", &volume.pool, &volume.source)?;
+        }
+        let previous = volume_metadata(existing_pool, &volume.source)?;
         if let Some(value) = &previous {
             validate_volume(value, current.as_ref().map(|_| manifest.instance.as_str()))?;
         }
@@ -401,13 +441,13 @@ fn build_plan(
             )?;
         }
         require(
-            volume_metadata(&volume.pool, &format!("{retained_name}-{role}"))?.is_none(),
+            volume_metadata(existing_pool, &format!("{retained_name}-{role}"))?.is_none(),
             "retained volume name already exists",
         )?;
         volumes.insert(volume.source.clone(), previous.unwrap_or(Value::Null));
     }
     require(
-        manifest.volumes.len() == spec.volumes().len(),
+        manifest.volumes.len() == spec.protected_volumes().len(),
         "backup volume set differs from pinned deployment",
     )?;
     storage::validate_layout(&incoming.volumes)?;
@@ -419,15 +459,12 @@ fn build_plan(
     if spec.instance_type == "virtual-machine" {
         validate_virtiofs_opt_in(
             &manifest.instance,
-            &manifest
-                .volumes
-                .iter()
-                .map(|v| v.mount.trim_start_matches('/').to_owned())
-                .collect::<Vec<_>>(),
+            &spec.volumes.keys().cloned().collect::<Vec<_>>(),
         )?;
     }
     let target_image = target.to_owned();
     Ok(Plan {
+        unbacked_guid,
         repository_id,
         archive_id,
         image_id,
@@ -529,6 +566,9 @@ fn show(plan: &Plan) -> Result<()> {
         "Existing instance/volumes, when present, will be retained under {}.",
         plan.retained_name
     );
+    if plan.unbacked_guid.is_some() {
+        println!("Reuse the existing unbacked /data filesystem with its current contents.");
+    }
     println!("Pool capacity (recovery copies data into fresh volumes):");
     for pool in plan.pools.keys() {
         let resources = query("prod", &format!("storage-pools/{pool}/resources"))?;
@@ -646,6 +686,15 @@ fn retain_current(plan: &Plan) -> Result<()> {
                 ]))?;
             }
         }
+        if plan.spec.unbacked_data {
+            execute(incus("prod").args([
+                "config",
+                "device",
+                "remove",
+                &plan.retained_name,
+                "data",
+            ]))?;
+        }
     }
     for v in &plan.point.manifest.volumes {
         if plan.volumes[&v.source].is_null() {
@@ -656,7 +705,8 @@ fn retain_current(plan: &Plan) -> Result<()> {
             execute(incus("prod").args(["config", "device", "remove", &plan.retained_name, role]))?;
         }
         let saved = format!("{}-{role}", plan.retained_name);
-        execute(incus("prod").args(["storage", "volume", "rename", &v.pool, &v.source, &saved]))?;
+        let pool = live_pool(plan.current.as_ref(), role, &v.pool)?;
+        execute(incus("prod").args(["storage", "volume", "rename", pool, &v.source, &saved]))?;
         if plan.current.is_some() {
             let mut c = incus("prod");
             c.args([
@@ -666,7 +716,7 @@ fn retain_current(plan: &Plan) -> Result<()> {
                 &plan.retained_name,
                 role,
                 "disk",
-                &format!("pool={}", v.pool),
+                &format!("pool={pool}"),
                 &format!("source={saved}"),
                 &format!("path={}", v.mount),
             ]);
@@ -908,21 +958,39 @@ fn provision(plan: &Plan, client: &BorgClient) -> Result<()> {
             m.configuration_revision.as_deref().unwrap()
         ),
     ]);
+    plan.spec.set_data_policy(&mut command);
     execute(&mut command)?;
     plan.spec.attach_render_device("prod", name)?;
-    plan.spec.attach_unbacked_data("prod", name)?;
-    for v in &plan.point.manifest.volumes {
+    require(
+        data_guid(&plan.spec, name, false)? == plan.unbacked_guid,
+        "unbacked data changed before restore",
+    )?;
+    let source = format!("{name}-data");
+    let protected = plan
+        .point
+        .manifest
+        .volumes
+        .iter()
+        .map(|v| (v.mount.as_str(), v.pool.as_str(), v.source.as_str()));
+    let local = plan.unbacked_guid.as_ref().map(|_| {
+        (
+            "/data",
+            plan.spec.volumes["data"].pool.as_str(),
+            source.as_str(),
+        )
+    });
+    for (mount, pool, source) in protected.chain(local) {
         let mut c = incus("prod");
         c.args([
             "config",
             "device",
             "add",
             name,
-            v.mount.trim_start_matches('/'),
+            mount.trim_start_matches('/'),
             "disk",
-            &format!("pool={}", v.pool),
-            &format!("source={}", v.source),
-            &format!("path={}", v.mount),
+            &format!("pool={}", pool),
+            &format!("source={}", source),
+            &format!("path={}", mount),
         ]);
         if plan.spec.instance_type == "virtual-machine" {
             c.arg("io.bus=virtiofs");
@@ -1705,7 +1773,7 @@ mod tests {
             )]),
             nesting: false,
             intel_render: false,
-            unbacked_data: None,
+            unbacked_data: false,
             cpu: "1".into(),
             memory: "256MiB".into(),
             health: vec![vec!["/bin/true".into()]],

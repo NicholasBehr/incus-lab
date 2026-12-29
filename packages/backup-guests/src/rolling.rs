@@ -114,7 +114,7 @@ pub fn publish(j: &Journal, manifest: &Manifest) -> Result<()> {
         instance: j.instance.clone(),
         point: j.recovery_point.clone(),
         source,
-        volumes: storage::read("prod", &j.instance, &instance)?,
+        volumes: storage::read_protected("prod", &j.instance, &instance)?,
         backup: Some(j.recovery_point.clone()),
     };
     let record = Record {

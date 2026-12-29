@@ -210,12 +210,13 @@ volumes = {
 };
 ```
 
-`persist` is mandatory and stays on `fast`; `data` is optional and may
-use `fast` or `bulk`. Sizes are positive integers with decimal or binary units;
+The host supplies `persist` even if the deployment omits `volumes`.
+Its default size is 4 GiB. Both volumes default to `fast` and may use `bulk`. Sizes are positive integers with decimal or binary units;
 `2TB` is 2,000,000,000,000 bytes, while `2TiB` is 2,199,023,255,552 bytes.
-The guest must guard both mounts when both are declared. Protected volume names
-are `NAME-persist` and `NAME-data`. For unbacked data, declare a fixed
-source instead of a size as described in the [storage contract](service-contract.md#upgrading-existing-data-volumes). Production volumes are
+The guest must guard both mounts when both are declared. Volume names
+are `NAME-persist` and `NAME-data`. Declare a size for optional `data`. Backup defaults
+to true and only `data` may opt out under the [data policy](service-contract.md#upgrading-existing-data-volumes).
+Production volumes are
 independent filesystem volumes, never dependent on instance deletion.
 
 Build and import the revision containing the new quota, then rotate:
@@ -234,8 +235,14 @@ layout; drift requires rerunning the command and approving the updated changes.
 Capacity is rechecked under the shared lifecycle lock.
 Quota changes happen in place. The proposed quota must cover current
 allocation including snapshots and migration headroom. Incus and ZFS must
-also accept it. Production upgrades refuse pool or role changes. Plan those
-as separate migrations. External volumes remain outside the upgrade.
+also accept it. A manually approved pool change copies the stopped, fenced
+filesystem including snapshots. Budget for the old and new volumes at once
+and allow extra downtime for the copy. The host compares the ZFS snapshot
+GUID and checks for changes to the replica before switching devices.
+Historical snapshots stay on the original, renamed to the retained name
+shown in the plan. Inspect it before explicit cleanup. The new shutdown
+set records the approved pools and quotas, which survive a paired rollback.
+Adding or removing roles and changing protection require separate migrations. External volumes remain outside the upgrade.
 
 ## Paired recovery
 
@@ -250,6 +257,16 @@ sudo backup-guests restore prod NAME PRE_UPGRADE_POINT
 No separate plan or approval token is required. Declining exits before backup
 or mutation. Recovery always requires approval, including when pools and quotas
 are unchanged; `--yes-data-loss` explicitly approves noninteractive recovery.
+
+Keep the last complete shutdown set until the next successful upgrade and
+verified post-upgrade backup. Scheduled backups rotate independently. If the
+accepted shutdown point cannot be cloned, an interactive restore can offer
+its earlier Borg safety backup. The captures can differ.
+The pinned image revision supplies the original service declaration. Borg
+uses the pool recorded at capture for each protected volume. If a later
+move changed pools, restore retains the newer volume on its current pool.
+An unbacked disk stays in place. Borg restores
+protected volumes only and requires existing unbacked data.
 
 Local recovery requires matching recovery metadata on **every** owned volume, the
 retained source image/revision, and a fresh verified production backup before

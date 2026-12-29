@@ -365,9 +365,11 @@ and 3 monthly points per service according to
 [Borg 1 retention semantics](https://borgbackup.readthedocs.io/en/stable/usage/prune.html).
 It discovers historical services from repository manifests, so a
 deleted service still has a retention series even after all its local volumes
-are gone. `deploy-guest remove` preserves that off-host history; it cleans up the
-service's identified local snapshots with its owned volumes. Borg is authoritative
-for retained recovery points and remaining local snapshots are a cache.
+are gone. `deploy-guest remove` preserves that off-host history; it removes protected
+volumes and their identified snapshots. It retains unbacked `/data` for reuse
+on restore. A pre-upgrade shutdown set includes all owned volumes and is
+superseded only after a healthy upgrade and verified post-upgrade backup.
+It can hold deleted blocks against the volume quota until then.
 Exact archive-prefix membership
 is checked before mutation, and other hosts/projects are excluded. Invalid or
 ambiguous manifests fail closed. Mutation requires no pending captures or

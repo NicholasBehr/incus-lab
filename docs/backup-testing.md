@@ -1489,3 +1489,26 @@ from the checkout. Supply the candidate guest-state package root. The drill
 upgrades a populated legacy container, compares ZFS GUIDs and markers,
 creates a VirtioFS VM with protected data, then simulates local loss and
 checks independent Borg restores for both. It consumes the disposable lab.
+
+## Service-owned data excluded from Borg
+
+On a fresh nested backup lab with the Debian container and VM aliases, run
+`python3 tests/hostlab-unbacked.py`. The fixture enrolls each synthetic service,
+grows and reduces its data quota, and checks that two successive upgrades
+leave only the latest complete shutdown set. It then deletes that synthetic
+set to exercise the earlier safety backup plan. Service removal and a fresh
+restore must preserve the original data filesystem GUID and later file.
+On a clean lab, add `--local` to exercise local rollback and retention of
+newer data instead. Use a separate clean lab for `tests/hostlab-service-data.py`, which exercises
+protected data and legacy recovery.
+
+## Moving owned volumes
+
+Run `python3 tests/hostlab-pools.py` on a clean nested backup lab with
+the Debian aliases and candidate host tools. This drill uses a container
+and a VirtioFS VM. It moves populated filesystems, checks markers and
+retained source GUIDs, then drops the synthetic shutdown set to verify
+the earlier archive targets the pre-move pools. It also exercises cold
+recovery from the most recent archives on both fast and bulk.
+On a separate clean lab use `--local` to move an unbacked data disk
+with its primary and verify local paired rollback preserves later writes.
