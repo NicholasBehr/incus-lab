@@ -102,6 +102,9 @@ while (( SECONDS < deadline )); do
       guest systemctl is-active --quiet recyclarr-check
       [[ $(guest systemctl show recyclarr.timer -p ActiveState --value) == inactive ]]
       [[ $(guest systemctl show recyclarr.service -p ActiveState --value) == inactive ]]
+      guest test -x /run/current-system/sw/bin/media-policy
+      [[ $(guest systemctl show media-policy-audit.timer -p ActiveState --value) == inactive ]]
+      [[ $(guest systemctl show media-policy-audit.service -p ActiveState --value) == inactive ]]
       guest test -d /persist/recyclarr/state
     fi
     if [[ $kind == kafka ]]; then

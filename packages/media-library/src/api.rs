@@ -103,6 +103,10 @@ pub(super) fn endpoint(c: &Value) -> Result<String> {
     ))
 }
 pub(super) fn request(url: &str, options: &str) -> Result<Value> {
+    request_with_status(url, options, false)
+}
+
+pub(super) fn request_with_status(url: &str, options: &str, manager_write: bool) -> Result<Value> {
     let local = url.starts_with("http://127.0.0.1:");
     let mut child = Command::new("curl")
         .args([
@@ -128,7 +132,9 @@ pub(super) fn request(url: &str, options: &str) -> Result<Value> {
     let body = String::from_utf8(r.stdout)?;
     let (body, status) = body.rsplit_once('\n').ok_or("missing HTTP status")?;
     check(
-        matches!(status, "200" | "204") || (local && matches!(status, "201" | "202")),
+        matches!(status, "200" | "204")
+            || (local && matches!(status, "201" | "202"))
+            || (manager_write && status == "202"),
         "unexpected HTTP response",
     )?;
     match body.trim() {

@@ -141,9 +141,50 @@ fn login(c: &Value) -> Result<()> {
     Ok(())
 }
 type Batch = Vec<(&'static str, Value)>;
+// Global seedbox settings are operator-owned. Report drift without
+// interrupting the per-torrent seeding guard or exposing tracker URLs.
+fn privacy_drift(prefs: &Value) -> Vec<&'static str> {
+    [
+        "dht",
+        "pex",
+        "lsd",
+        "add_trackers_enabled",
+        "add_trackers_from_url_enabled",
+    ]
+    .into_iter()
+    .filter(|&key| {
+        // Older Web APIs do not support URL-based tracker lists.
+        if key == "add_trackers_from_url_enabled" && prefs.get(key).is_none() {
+            return false;
+        }
+        prefs[key] != false
+    })
+    .collect()
+}
+
+fn report_privacy(prefs: &Value) {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<Vec<&'static str>>> = Mutex::new(None);
+    let drift = privacy_drift(prefs);
+    let mut last = LAST.lock().unwrap();
+    if last.as_ref() == Some(&drift) {
+        return;
+    }
+    if drift.is_empty() {
+        eprintln!("qBittorrent PASS peer discovery and automatic tracker additions disabled");
+    } else {
+        eprintln!(
+            "qBittorrent DRIFT disable or verify these preferences: {}",
+            drift.join(", ")
+        );
+    }
+    *last = Some(drift);
+}
+
 fn prepare(c: &Value, apply: bool) -> Result<()> {
     login(c)?;
     let prefs = qb(c, "app/preferences", &[])?;
+    report_privacy(&prefs);
     let cats = qb(c, "torrents/categories", &[])?;
     let root = string(c, "save_root")?;
 
@@ -284,8 +325,8 @@ fn main() -> Result<()> {
     let mode = env::args()
         .nth(1)
         .ok_or("expected run, offline or health")?;
-    if mode == "prune-profiles" {
-        return links::profiles::prune(&env::args().nth(2).ok_or("missing role")?);
+    if mode == "policy" {
+        return links::policy::run(&env::args().skip(2).collect::<Vec<_>>());
     }
     if matches!(mode.as_str(), "receive" | "links") {
         return enroll::dispatch(&mode, &env::args().nth(2).ok_or("missing role")?);
@@ -352,6 +393,24 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn privacy_audit_requires_explicit_disabled_flags() {
+        let mut p = json!({"dht":false,"pex":false,"lsd":false,"add_trackers_enabled":false});
+        assert!(privacy_drift(&p).is_empty());
+        for k in [
+            "dht",
+            "pex",
+            "lsd",
+            "add_trackers_enabled",
+            "add_trackers_from_url_enabled",
+        ] {
+            p[k] = json!(true);
+            assert_eq!(privacy_drift(&p), [k]);
+            p[k] = json!(false);
+        }
+        p.as_object_mut().unwrap().remove("lsd");
+        assert_eq!(privacy_drift(&p), ["lsd"]);
+    }
     #[test]
     fn reject_inconsistent_receipts() {
         let mut r = json!({"files":{"film.mkv":1},"category":"movies","added":1,"imported":false});

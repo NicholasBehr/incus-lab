@@ -33,23 +33,28 @@ fn unchanged(mut profile: Value, factory: &[Value]) -> bool {
     factory.contains(&profile)
 }
 
-fn candidates(role: &str, profiles: Vec<Value>) -> Result<Vec<u64>> {
-    let factory = defaults(role)?;
+pub(super) fn ready(role: &str, profiles: &[Value]) -> bool {
     let required = if role == "radarr" {
         ["HD Bluray + WEB", "UHD Bluray + WEB"]
     } else {
         ["WEB-1080p", "WEB-2160p"]
     };
-    if !required.iter().all(|name| {
+    required.iter().all(|name| {
         profiles.iter().any(|p| {
             p["name"] == *name
+                && p["upgradeAllowed"] == true
                 && p["formatItems"].as_array().is_some_and(|items| {
                     items
                         .iter()
                         .any(|i| i["score"].as_i64().is_some_and(|s| s > 0))
                 })
         })
-    }) {
+    })
+}
+
+fn candidates(role: &str, profiles: Vec<Value>) -> Result<Vec<u64>> {
+    let factory = defaults(role)?;
+    if !ready(role, &profiles) {
         return Ok(vec![]);
     }
     Ok(profiles
@@ -61,14 +66,11 @@ fn candidates(role: &str, profiles: Vec<Value>) -> Result<Vec<u64>> {
         .collect())
 }
 
-pub(crate) fn prune(role: &str) -> Result<()> {
-    check(matches!(role, "radarr" | "sonarr"), "invalid manager")?;
-    env::set_current_dir(format!("/persist/{role}"))?;
-    let key = key()?;
-    let app = App { role, key: &key };
-    let mut ids = candidates(role, app.list("qualityprofile")?)?;
+pub(super) fn unused(app: &App, profiles: Vec<Value>) -> Result<Vec<u64>> {
+    let role = app.role;
+    let mut ids = candidates(role, profiles)?;
     if ids.is_empty() {
-        return Ok(());
+        return Ok(ids);
     }
     let resources: &[&str] = if role == "radarr" {
         &["movie", "collection", "importlist"]
@@ -83,6 +85,11 @@ pub(crate) fn prune(role: &str) -> Result<()> {
             ids.retain(|id| *id != used);
         }
     }
+    Ok(ids)
+}
+
+pub(super) fn prune(app: &App, ids: Vec<u64>) -> Result<()> {
+    let role = app.role;
     let factory = defaults(role)?;
     for id in ids {
         let path = format!("qualityprofile/{id}");
@@ -113,7 +120,7 @@ mod tests {
             p[4]["id"] = json!(42);
             for name in names {
                 assert!(candidates(role, p.clone()).unwrap().is_empty());
-                p.push(json!({"name":name,"formatItems":[{"score":1}]}));
+                p.push(json!({"name":name,"upgradeAllowed":true,"formatItems":[{"score":1}]}));
             }
             assert_eq!(candidates(role, p).unwrap(), vec![1, 6]);
         }

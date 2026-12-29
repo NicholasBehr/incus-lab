@@ -16,6 +16,11 @@ let
       SONARR_API_KEY = "offline";
     }
   );
+  tools = pkgs.callPackage ../../packages/media-library/package.nix { };
+  policy = pkgs.writeShellScriptBin "media-policy" ''
+    export PATH=${lib.makeBinPath [ pkgs.curl ]}
+    exec ${tools}/bin/media-library policy "$@"
+  '';
   cli = lib.getExe pkgs.recyclarr;
   profile = "/etc/recyclarr/recyclarr.yml";
   localProvider = pkgs.writeTextDir "metadata.json" "{}";
@@ -78,7 +83,10 @@ in
   };
   users.groups.recyclarr.gid = 1906;
   environment.etc."recyclarr/recyclarr.yml".source = ./recyclarr.yml;
-  environment.systemPackages = [ pkgs.recyclarr ];
+  environment.systemPackages = [
+    pkgs.recyclarr
+    policy
+  ];
   services.incusGuestPersistence = {
     enable = true;
     identityFromIncus = true;
@@ -87,6 +95,7 @@ in
     instanceType = "container";
     guardedServices = [
       "recyclarr-state"
+      "media-policy-audit"
       "recyclarr-check"
       "recyclarr"
     ];
@@ -149,8 +158,31 @@ in
     path = [ pkgs.gitMinimal ];
     serviceConfig = service // {
       ExecStart = "${cli} sync --config ${profile}";
+      ExecStartPost = "${policy}/bin/media-policy reconcile";
       TimeoutStartSec = "20min";
     };
+  };
+  systemd.services.media-policy-audit = {
+    wants = [ "network-online.target" ];
+    requires = [ "recyclarr-check.service" ];
+    after = [
+      "recyclarr-check.service"
+      "recyclarr.service"
+      "network-online.target"
+    ];
+    unitConfig = {
+      ConditionPathExistsGlob = "/sys/class/net/e*";
+      ConditionPathExists = credentials;
+    };
+    serviceConfig = service // {
+      ExecStart = "${policy}/bin/media-policy audit";
+      TimeoutStartSec = "5min";
+    };
+  };
+  systemd.timers.media-policy-audit = {
+    wantedBy = [ "timers.target" ];
+    unitConfig.ConditionPathExistsGlob = "/sys/class/net/e*";
+    timerConfig.OnCalendar = "hourly";
   };
   systemd.paths.recyclarr = {
     wantedBy = [ "multi-user.target" ];
