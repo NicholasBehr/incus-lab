@@ -44,6 +44,9 @@ let
     "reconnect"
     "allow_other"
     "default_permissions"
+    # Arr calls ftruncate(0) after opening its write probe. Reopen with
+    # O_TRUNC so SFTP can keep denying SETSTAT/FSETSTAT on hardlinks.
+    "workaround=truncate"
     "noexec"
     "nosuid"
     "nodev"

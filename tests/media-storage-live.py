@@ -47,9 +47,18 @@ def exercise(role, cat, other):
         test ! -e /data/media/{other}
         test ! -e /data/torrents/{other}
         cd /data
+        # Arr opens its probe and separately calls ftruncate(0).
+        probe=media/{cat}/{token}.probe
+        echo stale > "$probe"
+        truncate -s 0 "$probe"
+        test ! -s "$probe"
+        echo ready >> "$probe"
+        test "$(cat "$probe")" = ready
+        rm "$probe"
         ln torrents/{cat}/{token} media/{cat}/{token}.part
         mv media/{cat}/{token}.part media/{cat}/{token}
         if chmod 644 media/{cat}/{token}; then exit 1; fi
+        if truncate -s 0 media/{cat}/{token}; then exit 1; fi
         if rm torrents/{cat}/{token}; then exit 1; fi
         if ln -s / media/{cat}/{token}.escape; then exit 1; fi
 INNER
