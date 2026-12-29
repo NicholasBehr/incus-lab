@@ -174,6 +174,15 @@ fn volume_metadata(pool: &str, name: &str) -> Result<Option<Value>> {
         .find(|v| v["name"] == name)
         .cloned())
 }
+fn live_pool<'a>(current: Option<&'a Value>, role: &str, fallback: &'a str) -> Result<&'a str> {
+    match current {
+        None => Ok(fallback),
+        Some(guest) => guest["expanded_devices"][role]["pool"]
+            .as_str()
+            .filter(|pool| matches!(*pool, "fast" | "bulk"))
+            .ok_or_else(|| "invalid current pool".into()),
+    }
+}
 fn data_guid(spec: &Spec, name: &str, attached: bool) -> Result<Option<String>> {
     if !spec.unbacked_data {
         return Ok(None);
@@ -246,7 +255,7 @@ fn build_plan(
         name(kind) && hex(revision, &[40, 64]) && hex(original, &[64]),
         "invalid backup source identity",
     )?;
-    let spec = recovery_spec(config, kind, revision).map_err(|e| format!("cannot read pinned {kind} deployment at {revision}: {e}\nFetch that exact commit into {} as {}; do not substitute the current branch.", config.checkout.display(), config.fetch_user))?;
+    let mut spec = recovery_spec(config, kind, revision).map_err(|e| format!("cannot read pinned {kind} deployment at {revision}: {e}\nFetch that exact commit into {} as {}; do not substitute the current branch.", config.checkout.display(), config.fetch_user))?;
     require(
         spec.instance_type == manifest.instance_type,
         "backup and pinned definition disagree on instance type",
@@ -278,10 +287,21 @@ fn build_plan(
     )?;
     let instances = query("prod", "instances?recursion=1")?;
     let current = inventory(&instances, &manifest.instance)?;
-    let unbacked_guid = data_guid(&spec, &manifest.instance, current.is_some())?;
     if let Some(current) = &current {
         ensure_safe_instance(current, &manifest.instance, kind, &spec)?;
+        // A pre-move archive covers only protected roles. Keep the current
+        // local-only disk even when the earlier image declared another pool.
+        if spec.unbacked_data {
+            spec.volumes
+                .get_mut("data")
+                .ok_or("missing data role")?
+                .pool = current["expanded_devices"]["data"]["pool"]
+                .as_str()
+                .ok_or("missing local data pool")?
+                .into();
+        }
     }
+    let unbacked_guid = data_guid(&spec, &manifest.instance, current.is_some())?;
     require(
         inventory(&instances, &retained_name)?.is_none(),
         "retained instance name already exists",
@@ -371,7 +391,11 @@ fn build_plan(
             volume.pool.clone(),
             json!({"name":pool["name"],"driver":pool["driver"],"config":pool["config"]}),
         );
-        let previous = volume_metadata(&volume.pool, &volume.source)?;
+        let existing_pool = live_pool(current.as_ref(), role, &volume.pool)?;
+        if existing_pool != volume.pool {
+            storage::absent("prod", &volume.pool, &volume.source)?;
+        }
+        let previous = volume_metadata(existing_pool, &volume.source)?;
         if let Some(value) = &previous {
             validate_volume(value, current.as_ref().map(|_| manifest.instance.as_str()))?;
         }
@@ -417,7 +441,7 @@ fn build_plan(
             )?;
         }
         require(
-            volume_metadata(&volume.pool, &format!("{retained_name}-{role}"))?.is_none(),
+            volume_metadata(existing_pool, &format!("{retained_name}-{role}"))?.is_none(),
             "retained volume name already exists",
         )?;
         volumes.insert(volume.source.clone(), previous.unwrap_or(Value::Null));
@@ -681,7 +705,8 @@ fn retain_current(plan: &Plan) -> Result<()> {
             execute(incus("prod").args(["config", "device", "remove", &plan.retained_name, role]))?;
         }
         let saved = format!("{}-{role}", plan.retained_name);
-        execute(incus("prod").args(["storage", "volume", "rename", &v.pool, &v.source, &saved]))?;
+        let pool = live_pool(plan.current.as_ref(), role, &v.pool)?;
+        execute(incus("prod").args(["storage", "volume", "rename", pool, &v.source, &saved]))?;
         if plan.current.is_some() {
             let mut c = incus("prod");
             c.args([
@@ -691,7 +716,7 @@ fn retain_current(plan: &Plan) -> Result<()> {
                 &plan.retained_name,
                 role,
                 "disk",
-                &format!("pool={}", v.pool),
+                &format!("pool={pool}"),
                 &format!("source={saved}"),
                 &format!("path={}", v.mount),
             ]);

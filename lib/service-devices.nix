@@ -4,6 +4,7 @@
 {
   name,
   type,
+  primaryPool ? "fast",
   secondaryPool ? null,
   project ? "prod",
   dependent ? false,
@@ -15,6 +16,10 @@ assert lib.assertMsg (builtins.elem type [
   "container"
   "virtual-machine"
 ]) "service type must be container or virtual-machine";
+assert lib.assertMsg (builtins.elem primaryPool [
+  "fast"
+  "bulk"
+]) "primary service volume must use fast or bulk";
 assert lib.assertMsg (builtins.elem secondaryPool [
   null
   "fast"
@@ -44,7 +49,7 @@ let
     };
 in
 {
-  persist = mkDisk "fast" "persist" "/persist";
+  persist = mkDisk primaryPool "persist" "/persist";
 }
 // lib.optionalAttrs (secondaryPool != null) {
   data = mkDisk secondaryPool "data" "/data";

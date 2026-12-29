@@ -264,7 +264,12 @@ pub(super) fn run(op: &Operation, mut record: Recovery) -> Result<()> {
         // Record the actual quotas in the shutdown pair. Restoring a snapshot
         // must never silently undo an approved expansion.
         quota::replacement(plan)?;
-        plan.resize_quotas()?;
+        plan.relocate_and_resize(
+            record
+                .point
+                .strip_prefix("pre-upgrade-")
+                .ok_or("invalid upgrade point")?,
+        )?;
         fence.layout = &plan.to;
         fence.check(
             &op.previous,

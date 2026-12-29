@@ -117,11 +117,11 @@ impl Journal {
             if !matches!(item.pool.as_str(), "fast" | "bulk")
                 || !safe_name(&item.volume)
                 || item.snapshot != self.recovery_point
-                || !volumes.insert((&item.pool, &item.volume))
+                || !volumes.insert(&item.volume)
             {
                 return Err("invalid or duplicate snapshot intent".into());
             }
-            if item.volume == format!("{}-persist", self.instance) && item.pool == "fast" {
+            if item.volume == format!("{}-persist", self.instance) {
                 primary = true;
             } else if item.volume != format!("{}-persist-data", self.instance)
                 && item.volume != format!("{}-data", self.instance)
@@ -130,7 +130,7 @@ impl Journal {
             }
         }
         if !primary {
-            return Err("required fast /persist snapshot missing".into());
+            return Err("required /persist snapshot missing".into());
         }
         Ok(())
     }
@@ -314,10 +314,7 @@ Inspect the marker and reconcile the service before clearing it:\n"
                 "  sudo incus config show {instance} --project {project}\n"
             ));
             message.push_str(&format!(
-                "  sudo incus storage volume show fast {instance}-persist --project {project}\n"
-            ));
-            message.push_str(&format!(
-                "  sudo incus storage volume snapshot list fast {instance}-persist --project {project}\n"
+                "  sudo incus config device get {instance} persist pool --project {project}\n"
             ));
         } else {
             message.push_str("Inspect the affected instances, persistent volumes, snapshots and backup journals.\n");

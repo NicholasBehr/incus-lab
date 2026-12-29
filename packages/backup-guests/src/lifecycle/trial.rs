@@ -21,6 +21,7 @@ pub fn budget(reviews: &[upgrade::Review]) -> Result<()> {
 }
 
 pub(super) fn check_layout(plan: &StoragePlan) -> Result<()> {
+    storage::validate_layout(&plan.to)?;
     let supported = plan.resources.as_ref().is_some_and(|r| {
         r.changes
             .iter()
@@ -30,13 +31,6 @@ pub(super) fn check_layout(plan: &StoragePlan) -> Result<()> {
         plan.operation == "upgrade" && supported && plan.from.keys().eq(plan.to.keys()),
         "isolated upgrade requires the same persistence roles",
     )?;
-    for (role, to) in &plan.to {
-        let from = &plan.from[role];
-        require(
-            from.pool == to.pool,
-            "pool changes require a separate storage migration",
-        )?;
-    }
     Ok(())
 }
 
@@ -146,8 +140,10 @@ fn capture(record: &Recovery, latest: bool) -> Result<Checkpoint> {
 }
 
 pub(super) fn prepare(plan: &StoragePlan, record: &Recovery) -> Result<Checkpoint> {
-    preflight(plan)?;
-    plan.check()?;
+    let mut active = plan.clone();
+    active.from.clone_from(&plan.to);
+    preflight(&active)?;
+    active.check()?;
     let name = &plan.instance;
     let guest = stopped("prod", name, record)?;
     require(

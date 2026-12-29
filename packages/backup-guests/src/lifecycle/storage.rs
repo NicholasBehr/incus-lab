@@ -36,10 +36,9 @@ pub fn validate_layout(volumes: &BTreeMap<String, Volume>) -> Result<()> {
     )?;
     for (role, volume) in volumes {
         require(
-            (role == "persist" && volume.pool == "fast")
-                || (matches!(role.as_str(), "data" | "persist-data")
-                    && matches!(volume.pool.as_str(), "fast" | "bulk")),
-            "only persist on fast and optional data on fast/bulk are supported",
+            matches!(role.as_str(), "persist" | "data" | "persist-data")
+                && matches!(volume.pool.as_str(), "fast" | "bulk"),
+            "persist and optional data must use fast or bulk",
         )?;
         bytes(&volume.size)?;
     }
@@ -140,7 +139,7 @@ pub fn read(project: &str, name: &str, instance: &Value) -> Result<BTreeMap<Stri
     Ok(result)
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct StoragePlan {
     pub operation: String,
     pub project: String,
@@ -226,8 +225,23 @@ impl TrialSpace {
         volumes: &BTreeMap<String, Volume>,
         steps: usize,
     ) -> Result<()> {
+        let guest = query("prod", &format!("instances/{name}"))?;
         for (role, vol) in volumes {
-            let ds = dataset("prod", &vol.pool, &format!("{name}-{role}"))?;
+            let devices = &guest["expanded_devices"];
+            let current_role = if role == "data" && devices["data"].is_null() {
+                "persist-data"
+            } else {
+                role.as_str()
+            };
+            let source = devices[current_role]["pool"]
+                .as_str()
+                .ok_or("missing source pool")?;
+            let ds = dataset("prod", source, &format!("{name}-{current_role}"))?;
+            let copy = if source == vol.pool {
+                0
+            } else {
+                crate::local::zfs("logicalused", &ds)?.parse::<u64>()?
+            };
             let live = crate::local::zfs("logicalreferenced", &ds)?.parse::<u64>()?;
             let delta = live
                 .div_ceil(20)
@@ -236,7 +250,7 @@ impl TrialSpace {
                 .ok_or("trial space overflow")?;
             let current = crate::local::zfs("quota", &ds)?.parse::<u64>()?;
             let target = bytes(&vol.size)?;
-            let available = if current == target {
+            let available = if current == target && source == vol.pool {
                 crate::local::zfs("available", &ds)?.parse::<u64>()?
             } else {
                 // Project the quota including snapshots. The separate pool
@@ -251,7 +265,10 @@ impl TrialSpace {
                 ),
             )?;
             let pool = self.0.entry(vol.pool.clone()).or_default();
-            *pool = pool.checked_add(delta).ok_or("trial space overflow")?;
+            *pool = pool
+                .checked_add(delta)
+                .and_then(|n| n.checked_add(copy))
+                .ok_or("trial space overflow")?;
         }
         Ok(())
     }
@@ -496,7 +513,7 @@ impl StoragePlan {
                     .flat_map(|r| &r.changes)
                     .any(|c| c.resource == "root"))
         {
-            summary.push_str("  Storage resizes persist after a failed trial. CPU and memory revert on paired rollback.\n");
+            summary.push_str("  Storage pool and quota changes persist after a failed trial. CPU and memory revert on paired rollback.\n");
         }
         if self.operation == "upgrade"
             && !self.changed()
@@ -591,7 +608,81 @@ impl StoragePlan {
         Ok(())
     }
 
-    pub(super) fn resize_quotas(&self) -> Result<()> {
+    // The source remains intact for operator recovery. Only discard duplicate
+    // snapshots on a new replica after checking each against the original.
+    fn clear_replicated_history(
+        &self,
+        from: &str,
+        to: &str,
+        name: &str,
+        point: &str,
+    ) -> Result<()> {
+        let snapshots = query(
+            &self.project,
+            &format!("storage-pools/{to}/volumes/custom/{name}/snapshots?recursion=1"),
+        )?;
+        let src = dataset(&self.project, from, name)?;
+        let dst = dataset(&self.project, to, name)?;
+        let mut copies = Vec::new();
+        for entry in snapshots.as_array().ok_or("invalid snapshot list")? {
+            let key = entry["name"]
+                .as_str()
+                .ok_or("missing snapshot name")?
+                .rsplit('/')
+                .next()
+                .ok_or("missing snapshot")?;
+            let guid = |ds: &str| crate::local::zfs("guid", &format!("{ds}@snapshot-{key}"));
+            require(guid(&src)? == guid(&dst)?, "unexpected replica snapshot")?;
+            copies.push(key);
+        }
+        require(copies.contains(&point), "migration snapshot missing")?;
+        for key in copies {
+            execute(
+                incus(&self.project)
+                    .args(["storage", "volume", "snapshot", "delete", to, name, key]),
+            )?;
+        }
+        execute(
+            incus(&self.project)
+                .args(["storage", "volume", "snapshot", "delete", from, name, point]),
+        )
+    }
+
+    pub(super) fn relocate_and_resize(&self, retention: &str) -> Result<()> {
+        trial::check_layout(self)?;
+        self.check()?;
+        let mut active = self.clone();
+        let point = format!("move-{retention}");
+        for (role, to) in &self.to {
+            let from = &self.from[role];
+            if from.pool == to.pool {
+                continue;
+            }
+            let name = format!("{}-{role}", self.instance);
+            let change = ResourceChange {
+                resource: format!("{role}.pool"),
+                before: from.pool.clone(),
+                after: to.pool.clone(),
+            };
+            record_resource(&change, "applying")?;
+            execute(incus(&self.project).args([
+                "storage",
+                "volume",
+                "snapshot",
+                "create",
+                "--no-expiry",
+                &from.pool,
+                &name,
+                &point,
+            ]))?;
+            self.copy_and_switch(role, retention, &point, true)?;
+            active.from.get_mut(role).unwrap().pool.clone_from(&to.pool);
+            record_resource(&change, "applied")?;
+        }
+        active.resize_quotas()
+    }
+
+    fn resize_quotas(&self) -> Result<()> {
         trial::check_layout(self)?;
         self.check()?;
         for (role, to) in &self.to {
@@ -630,40 +721,57 @@ impl StoragePlan {
         Ok(())
     }
 
+    fn copy_and_switch(
+        &self,
+        role: &str,
+        retention: &str,
+        point: &str,
+        migration: bool,
+    ) -> Result<()> {
+        let from = &self.from[role];
+        let to = &self.to[role];
+        let name = format!("{}-{role}", self.instance);
+        // Copy all snapshots, then switch the stopped guest. Keep the
+        // source so a failed copy/switch never destroys a recovery set.
+        execute(incus(&self.project).args([
+            "storage",
+            "volume",
+            "copy",
+            &format!("{}/{name}", from.pool),
+            &format!("{}/{name}", to.pool),
+        ]))?;
+        verify_replica(&self.project, &from.pool, &to.pool, &name, point)?;
+        if migration {
+            self.clear_replicated_history(&from.pool, &to.pool, &name, point)?;
+        }
+        execute(incus(&self.project).args([
+            "config",
+            "device",
+            "set",
+            &self.instance,
+            role,
+            &format!("pool={}", to.pool),
+        ]))?;
+        execute(incus(&self.project).args([
+            "storage",
+            "volume",
+            "rename",
+            &from.pool,
+            &name,
+            &format!(
+                "{}-{role}-retained-{retention}",
+                crate::local::retention_prefix(&self.instance)
+            ),
+        ]))?;
+        Ok(())
+    }
+
     pub fn apply(&self, retention: &str, point: &str) -> Result<()> {
         for (role, to) in &self.to {
             let from = &self.from[role];
             let name = format!("{}-{role}", self.instance);
             if from.pool != to.pool {
-                // Copy all snapshots, then switch the stopped guest. Keep the
-                // source so a failed copy/switch never destroys a recovery set.
-                execute(incus(&self.project).args([
-                    "storage",
-                    "volume",
-                    "copy",
-                    &format!("{}/{name}", from.pool),
-                    &format!("{}/{name}", to.pool),
-                ]))?;
-                verify_replica(&self.project, &from.pool, &to.pool, &name, point)?;
-                execute(incus(&self.project).args([
-                    "config",
-                    "device",
-                    "set",
-                    &self.instance,
-                    role,
-                    &format!("pool={}", to.pool),
-                ]))?;
-                execute(incus(&self.project).args([
-                    "storage",
-                    "volume",
-                    "rename",
-                    &from.pool,
-                    &name,
-                    &format!(
-                        "{}-{role}-retained-{retention}",
-                        crate::local::retention_prefix(&self.instance)
-                    ),
-                ]))?;
+                self.copy_and_switch(role, retention, point, false)?;
             }
             if from.size != to.size {
                 execute(incus(&self.project).args([
@@ -939,7 +1047,7 @@ mod tests {
         primary_only.remove("persist-data");
         assert!(validate_layout(&primary_only).is_ok());
         for (role, pool) in [
-            ("persist", "bulk"),
+            ("persist", "other"),
             ("persist-data", "other"),
             ("data", "fast"),
         ] {
@@ -1022,7 +1130,7 @@ mod tests {
     }
 
     #[test]
-    fn isolated_review_allows_compute_and_in_place_growth() {
+    fn isolated_review_allows_compute_quota_and_pool_changes() {
         let mut candidate = plan();
         let mut resources = ResourcePlan {
             source: candidate.source.clone(),
@@ -1046,6 +1154,9 @@ mod tests {
         candidate.to.get_mut("persist-data").unwrap().size = "1TB".into();
         assert!(trial::check_layout(&candidate).is_ok());
         candidate.to.get_mut("persist-data").unwrap().pool = "bulk".into();
+        candidate.to.get_mut("persist").unwrap().pool = "bulk".into();
+        assert!(trial::check_layout(&candidate).is_ok());
+        candidate.to.get_mut("persist").unwrap().pool = "other".into();
         assert!(trial::check_layout(&candidate).is_err());
         candidate.to.clear();
         assert!(trial::check_layout(&candidate).is_err());

@@ -53,7 +53,8 @@ fn mount(info: &str, project: &str, source: &str, reader: bool) -> io::Result<()
             continue;
         }
         let mode = if reader { "ro" } else { "rw" };
-        let expected = format!("bulk/incus/custom/{project}_{source}");
+        let expected =
+            ["fast", "bulk"].map(|pool| format!("{pool}/incus/custom/{project}_{source}"));
         let mut fs = line
             .split_once(" - ")
             .map(|(_, s)| s)
@@ -66,7 +67,9 @@ fn mount(info: &str, project: &str, source: &str, reader: bool) -> io::Result<()
                     .get(5)
                     .is_some_and(|s| s.split(',').any(|o| o == mode))
                 && fs.next() == Some("zfs")
-                && fs.next() == Some(expected.as_str()),
+                && fs
+                    .next()
+                    .is_some_and(|device| expected.iter().any(|name| name == device)),
             "wrong /data mount, source or access mode",
         )?;
         found = true;
@@ -201,11 +204,7 @@ fn main() -> io::Result<()> {
             source,
             false,
         )?;
-        return layout(
-            Path::new("/data"),
-            &format!("{project}:bulk:{source}\n"),
-            true,
-        );
+        return layout(Path::new("/data"), &format!("{project}:{source}\n"), true);
     }
     let [_, action, project, source] = args.as_slice() else {
         return Err(io::Error::other(
@@ -224,7 +223,7 @@ fn main() -> io::Result<()> {
     )?;
     layout(
         Path::new("/data"),
-        &format!("{project}:bulk:{source}\n"),
+        &format!("{project}:{source}\n"),
         action == "init",
     )
 }
@@ -261,10 +260,17 @@ mod tests {
             false
         )
         .is_ok());
+        assert!(mount(
+            &line.replace("bulk/incus", "fast/incus"),
+            "test",
+            "mc-library-data",
+            false
+        )
+        .is_ok());
         for bad in [
             String::new(),
             line.replace("zfs", "ext4"),
-            line.replace("bulk/incus", "fast/incus"),
+            line.replace("bulk/incus", "unknown/incus"),
             line.replace("test_mc-library-data", "test_other"),
             line.replace(" / /", " /sub /"),
             format!("{line}\n{line}"),

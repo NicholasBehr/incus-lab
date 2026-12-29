@@ -14,9 +14,7 @@ impl Spec {
             if self.unbacked_data {
                 flag == "false"
                     && instance["config"]["user.service.data-backup"] == "false"
-                    && self.volumes.get("data").is_some_and(|data| {
-                        instance["expanded_devices"]["data"]["pool"] == data.pool
-                    })
+                    && self.volumes.contains_key("data")
             } else {
                 flag.is_null()
             },
@@ -29,9 +27,23 @@ impl Spec {
 mod tests {
     use super::*;
     #[test]
-    fn explicit_data_policy() {
+    fn volume_defaults_and_explicit_policy() {
         let mut raw = json!({"schema":1,"instance_type":"container","profile":"default","root_size":"8GiB","cpu":"1","memory":"1GiB","nesting":false,"health":[],"volumes":{"persist":{"pool":"fast","size":"1GiB"},"data":{"pool":"bulk","size":"2GiB"}}});
         let parse = |v: &Value| parse_deployment(v.to_string().as_bytes());
+        let mut minimal = raw.clone();
+        minimal.as_object_mut().unwrap().remove("volumes");
+        let implicit = parse(&minimal).unwrap();
+        assert_eq!(implicit.volumes.len(), 1);
+        assert_eq!(implicit.volumes["persist"].size, "4GiB");
+        assert_eq!(implicit.volumes["persist"].pool, "fast");
+        minimal["volumes"] = json!({"persist":{"pool":"bulk"},"data":{"size":"2GiB"}});
+        let mixed = parse(&minimal).unwrap();
+        assert_eq!(mixed.volumes["persist"].pool, "bulk");
+        assert_eq!(mixed.volumes["data"].pool, "fast");
+        assert!(!mixed.unbacked_data);
+        minimal["volumes"]["persist"]["backup"] = json!(false);
+        assert!(parse(&minimal).is_err());
+        raw["volumes"]["data"]["backup"] = json!(null);
         assert!(parse(&raw).is_err());
         raw["volumes"]["data"]["backup"] = json!(true);
         let protected = parse(&raw).unwrap();

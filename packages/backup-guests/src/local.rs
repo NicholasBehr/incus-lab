@@ -98,7 +98,6 @@ impl Recovery {
         for (role, layout) in &self.volumes {
             if !matches!(role.as_str(), "persist" | "persist-data" | "data")
                 || !matches!(layout.pool.as_str(), "fast" | "bulk")
-                || (role == "persist" && layout.pool != "fast")
                 || layout.size.is_empty()
             {
                 return Err("invalid local recovery volume layout".into());
@@ -380,7 +379,7 @@ mod tests {
             assert!(record.role(project, volume, point).is_err());
         }
         let mut invalid = record.clone();
-        invalid.volumes.get_mut("persist").unwrap().pool = "bulk".into();
+        invalid.volumes.get_mut("persist").unwrap().pool = "other".into();
         assert!(invalid.role("prod", "app-persist", &invalid.point).is_err());
         invalid = record.clone();
         invalid.volumes.insert(

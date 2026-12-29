@@ -183,18 +183,11 @@ fn device_candidate(
     path: &str,
     device: &BTreeMap<String, String>,
 ) -> Result<PlannedVolume, String> {
-    let expected_pool = if path == "/persist" {
-        "fast"
-    } else {
-        "fast or bulk"
-    };
     let pool = device
         .get("pool")
         .ok_or_else(|| format!("{path}: missing pool"))?;
-    if (path == "/persist" && pool != "fast")
-        || (matches!(path, "/persist-data" | "/data") && pool != "fast" && pool != "bulk")
-    {
-        return Err(format!("{path}: pool must be {expected_pool}, got {pool}"));
+    if !matches!(pool.as_str(), "fast" | "bulk") {
+        return Err(format!("{path}: pool must be fast or bulk, got {pool}"));
     }
     if device.get("type").map(String::as_str) != Some("disk") {
         return Err(format!("{path}: device must be a disk"));
@@ -1901,7 +1894,7 @@ fn latest_matching_point<'a>(
 
 // The root changed. Only its explicit, freshly protected predecessor may
 // provide a chunk baseline, never proof of coverage of the new root.
-fn rotation_source<'a>(
+fn paired_source<'a>(
     journals: &'a [Journal],
     instance: &PlannedInstance,
     identity: &backup_guests::journal::BackupIdentity,
@@ -1915,8 +1908,29 @@ fn rotation_source<'a>(
                 prior.service_id == identity.service_id
                     && prior.repository_id == identity.repository_id
             })
-            && matches_capture(j, &instance.name, uuid, &instance.volumes)
+            && j.project == PROJECT
+            && j.instance == instance.name
+            && j.instance_id == *uuid
+            && j.phase == Phase::Cleaned
+            && j.snapshots.len() == instance.volumes.len()
+            && instance.volumes.iter().all(|v| {
+                j.snapshots
+                    .iter()
+                    .any(|s| s.volume == v.source && matches!(s.pool.as_str(), "fast" | "bulk"))
+            })
     })
+}
+
+// Recovery can refer to an old pool. Incremental verification still
+// requires the same physical layout, just like a fresh rotation receipt.
+fn rotation_source<'a>(
+    journals: &'a [Journal],
+    instance: &PlannedInstance,
+    identity: &backup_guests::journal::BackupIdentity,
+) -> Option<&'a Journal> {
+    let uuid = instance.identity.get("volatile.uuid")?;
+    paired_source(journals, instance, identity)
+        .filter(|j| matches_capture(j, &instance.name, uuid, &instance.volumes))
 }
 
 fn fresh_backup(
@@ -2429,7 +2443,7 @@ fn main() {
             if fleet {
                 command.env("INCUS_FLEET_VERIFIED", "1");
             }
-            if let Some(point) = recovery_point {
+            if let Some(point) = &recovery_point {
                 command.env("INCUS_BACKUP_RECOVERY_POINT", point);
             }
             let status = command.status().map_err(|e| e.to_string())?;
@@ -2453,6 +2467,26 @@ fn main() {
                 store.resolve_lifecycle(&id)?;
             } else {
                 eprintln!("{}", store.lifecycle_guidance(&id));
+                // An approved pool move survives successful fenced recovery.
+                // Rebind only after this trial returned to the verified root
+                // and released its network. Keep the failure marker for review.
+                if let (Some((name, _)), Some(point)) = (requirement, recovery_point) {
+                    let guest: serde_json::Value =
+                        query(&format!("/1.0/instances/{name}?project={PROJECT}"))?;
+                    let cfg = &guest["config"];
+                    if guest["status"] == "Running"
+                        && cfg["user.service.backup-point"] == point
+                        && cfg["user.service.failed-upgrade"].is_string()
+                        && cfg["user.service.previous-image"].is_string()
+                        && cfg["user.service.previous-image"] == cfg["volatile.base_image"]
+                        && cfg["user.service.isolation"].is_null()
+                        && cfg["user.service.network-release"].is_null()
+                        && cfg["user.service.restoring"].is_null()
+                        && registry::settings()?.is_some()
+                    {
+                        registry::refresh(name)?;
+                    }
+                }
             }
             Ok(status.code().unwrap_or(1))
         })();
@@ -2748,7 +2782,7 @@ mod tests {
             .unwrap()
             .get_mut("persist")
             .unwrap()
-            .insert("pool".into(), "bulk".into());
+            .insert("pool".into(), "other".into());
         assert!(plan_instance(&instance)
             .violations
             .iter()
@@ -2917,6 +2951,11 @@ mod tests {
             rotation_source(std::slice::from_ref(journal), &instance, id).is_some()
         };
         assert!(source(&record, &identity));
+        let mut moved = record.clone();
+        moved.snapshots[0].pool = "bulk".into();
+        assert!(paired_source(std::slice::from_ref(&moved), &instance, &identity).is_some());
+        assert!(!source(&moved, &identity));
+        assert!(!fresh_backup(&moved, "app", "uuid", &volumes, 100));
         let mut other = identity.clone();
         other.repository_id = "f".repeat(64);
         assert!(!source(&record, &other));

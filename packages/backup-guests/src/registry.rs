@@ -1935,7 +1935,7 @@ pub fn restore(args: &[String]) -> Result<()> {
         let records = all()?;
         let binding = &records[active(&records, name)?];
         let journals = JournalStore::inspect(Path::new("/var/lib/incus-backup/journals"))?;
-        let journal = rotation_source(&journals, instance, &binding.identity(instance)?)
+        let journal = paired_source(&journals, instance, &binding.identity(instance)?)
             .filter(|j| {
                 cfg["user.service.accepted-trial"] == point
                     && cfg["user.service.recovery-point"] == point

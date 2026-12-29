@@ -95,14 +95,14 @@ impl Spec {
     }
 }
 use crate::local::BackupSource;
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceChange {
     pub resource: String,
     pub before: String,
     pub after: String,
 }
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ResourcePlan {
     source: BackupSource,
@@ -323,25 +323,12 @@ fn apply_resources(project: &str, name: &str, plan: &ResourcePlan) -> Result<()>
                 &format!("size={}", c.after),
             ]))?;
         } else {
-            execute(incus(project).args([
-                "storage",
-                "volume",
-                "set",
-                "fast",
-                &format!("{name}-{}", c.resource),
-                &format!("size={}", c.after),
-            ]))?;
+            return Err("unexpected non-root storage resource".into());
         }
         let value = if c.resource.starts_with("limits.") {
             query(project, &format!("instances/{name}"))?["expanded_config"][&c.resource].clone()
-        } else if c.resource == "root" {
-            query(project, &format!("instances/{name}"))?["expanded_devices"]["root"]["size"]
-                .clone()
         } else {
-            query(
-                project,
-                &format!("storage-pools/fast/volumes/custom/{name}-{}", c.resource),
-            )?["config"]["size"]
+            query(project, &format!("instances/{name}"))?["expanded_devices"]["root"]["size"]
                 .clone()
         };
         require(
@@ -529,14 +516,32 @@ fn parse_deployment(bytes: &[u8]) -> Result<Spec> {
         raw.get("unbacked_data").is_none(),
         "use volumes.data.backup",
     )?;
-    if let Some(data) = raw["volumes"].get_mut("data") {
-        let backup = data
-            .as_object_mut()
-            .and_then(|v| v.remove("backup"))
-            .and_then(|v| v.as_bool())
-            .ok_or("data requires an explicit backup boolean")?;
-        raw["unbacked_data"] = json!(!backup);
+    // Normalize only new declarations. Recovery records must remain explicit.
+    let volumes = raw
+        .as_object_mut()
+        .ok_or("expected deployment object")?
+        .entry("volumes")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("expected volumes object")?;
+    volumes.entry("persist").or_insert_with(|| json!({}));
+    let mut unbacked = false;
+    for role in ["persist", "data"] {
+        let Some(value) = volumes.get_mut(role) else {
+            continue;
+        };
+        let options = value.as_object_mut().ok_or("expected volume object")?;
+        options.entry("pool").or_insert_with(|| json!("fast"));
+        let backup = options.remove("backup").unwrap_or(json!(true));
+        let protected = backup.as_bool().ok_or("volume backup must be boolean")?;
+        if role == "persist" {
+            require(protected, "persist must be backed up")?;
+            options.entry("size").or_insert_with(|| json!("4GiB"));
+        } else {
+            unbacked = !protected;
+        }
     }
+    raw["unbacked_data"] = json!(unbacked);
     Ok(serde_json::from_value(raw)?)
 }
 
@@ -724,8 +729,7 @@ pub fn validate_instance(
                 d["type"] == "disk"
                     && spec.volumes.contains_key(key)
                     && d["path"] == format!("/{key}")
-                    && (d["pool"] == "fast"
-                        || matches!(key.as_str(), "persist-data" | "data") && d["pool"] == "bulk")
+                    && (d["pool"] == "fast" || d["pool"] == "bulk")
                     && d["source"] == format!("{instance_name}-{key}")
                     && (if spec.instance_type == "virtual-machine" {
                         d["io.bus"] == "virtiofs"
@@ -1130,9 +1134,7 @@ pub fn validate_devices(instance: &Value, name: &str, spec: &Spec) -> Result<()>
                     spec.volumes.contains_key(key)
                         && d["path"] == format!("/{key}")
                         && d["source"] == format!("{name}-{key}")
-                        && (d["pool"] == "fast"
-                            || matches!(key.as_str(), "persist-data" | "data")
-                                && d["pool"] == "bulk")
+                        && (d["pool"] == "fast" || d["pool"] == "bulk")
                         && d["dependent"].as_str().unwrap_or("false") == "false"
                         && d["io.cache"] != "unsafe"
                         && d["source.snapshot"].is_null()
@@ -1414,6 +1416,8 @@ mod tests {
         assert!(validate_instance(&bad, "test", "demo", &spec).is_err());
         let mut bad = good;
         bad["expanded_devices"]["persist"]["pool"] = json!("bulk");
+        assert!(validate_instance(&bad, "test", "demo", &spec).is_ok());
+        bad["expanded_devices"]["persist"]["pool"] = json!("other");
         assert!(validate_instance(&bad, "test", "demo", &spec).is_err());
     }
 }

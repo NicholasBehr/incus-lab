@@ -174,8 +174,8 @@ place real production credentials or identities in a test project.
    remain disconnected. Acquire the backup lifecycle lock for the reviewed
    restore script; reconcile any pending capture before changing attachments.
 3. Provision a fresh instance from the matching pinned root and fresh,
-   independent Incus ZFS filesystem volumes. `/persist` must be on `fast`;
-   `/data` may be on `fast` or `bulk`, regardless of its original pool.
+   independent Incus ZFS filesystem volumes. Use the recorded `fast` or `bulk`
+   placement for each of `/persist` and optional `/data`.
    Preserve canonical names and device paths. For VMs use explicit VirtioFS and
    the exclusive mmap opt-in in the service contract. Keep application startup
    fenced until restored volume markers and mounts pass validation.
