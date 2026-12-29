@@ -18,10 +18,34 @@ or exit node. Playback is outside this stack.
    below. Enable tailnet HTTPS and give infrastructure admins ownership of
    the tags. Set unique web logins and configure indexers without seed limits.
    Review the Recyclarr profiles below before applying enrollment.
-3. In qBittorrent 5 enable automatic management and disable queueing,
-   global ratio, seeding time and inactivity limits and external cleanup.
-   Reserve the movies and tv categories. Use the same login for HTTPS and
-   SFTP. Obtain the Ed25519 SHA256 fingerprint independently from the provider.
+3. Use a **dedicated** qBittorrent 5 slot. The global settings below affect
+   all torrents on that slot. Disable external cleanup and set the default
+   save root before enrollment. Reserve the movies and tv categories.
+   Use the same login for HTTPS and SFTP. Obtain the Ed25519 SHA256
+   fingerprint independently from the provider.
+
+## Seedbox policy
+
+Media Library enforces these settings on APPLY and every minute afterwards,
+including after a guest upgrade with existing enrollment. The probe only
+reads preferences and category paths. The worker sends changed fields only,
+logs corrections without credentials and reads back the result.
+
+- Follow [TorrentLeech's rules](https://wiki.torrentleech.org/doku.php/qbit_dht)
+  and disable DHT, PeX and Local Peer Discovery. Disable anonymous mode and
+  automatic tracker additions, including URL lists where supported.
+- Use automatic management for new torrents. Disable queueing and all three
+  global share limits. Use Stop as the fallback action in place of removal.
+- Set unlimited share limits on torrents in the two managed paths. Verify
+  corrections by hash. Leave listening ports, rate and connection limits,
+  encryption, and existing torrent locations alone.
+
+Missing categories are created on apply. Conflicting roots or category paths
+block reconciliation before preference changes. Inspect `journalctl -u
+media-library` and correct conflicting paths manually. A failed readback
+also blocks transfers for that pass. This worker cannot prevent an external
+change from taking effect between polls. Before rolling back or retiring the
+worker, review the provider settings. They persist independently of Incus.
 
 ## Tailnet permissions
 
@@ -67,8 +91,8 @@ and base (defaults 443 and `/qbittorrent`), credentials, absolute qBittorrent
 save root, SFTP endpoint, absolute SFTP root and verified fingerprint.
 Exclude categories and trailing slashes from both roots. Media Library tests
 the pinned SFTP login, qBittorrent preferences and existing category paths
-before the wizard requests `APPLY`. It creates missing categories on apply
-and leaves global settings alone.
+before the wizard requests `APPLY`. Applying enrollment enables the global
+[seedbox policy](#seedbox-policy).
 
 Each guest persists its own configuration under `/persist/<role>` with
 mode 0600. Only Media Library receives SFTP settings. The managers also receive
@@ -113,13 +137,42 @@ Activity and History. This deployment never submits a bulk search.
 
 The next successful sync enables [TRaSH naming](https://recyclarr.dev/reference/configuration/media-naming/)
 for new movie and episode imports, including daily and anime episodes.
-It sets the guide's default folder templates and standard movie format.
+The Jellyfin templates add [tmdbid-N] to movie folders and filenames and
+[tvdbid-N] to series folders. Episodes and seasons use the guide defaults.
 Existing files stay in place. Use each manager's rename preview before
 choosing to rename old files. Manual naming overrides are replaced on sync.
 
-After enrollment, each manager checks its own API five minutes after boot
-and hourly (`journalctl -u media-profiles`). Both managed profiles must
-have positive scores. Only unchanged factory profiles with their original
+Run these commands inside the Recyclarr guest. They use the enrolled HTTPS
+endpoints and API keys. No extra grants or credentials are required.
+
+```console
+media-policy audit
+media-policy reconcile --plan
+media-policy reconcile
+```
+
+The hourly `media-policy-audit` timer only reads settings. Audit returns
+nonzero on drift or failure. The plan lists proposed changes and returns
+success for actionable drift. BLOCKED or UNREACHABLE requires attention
+even in plan mode. Each manager is evaluated independently. Check
+`journalctl -u media-policy-audit -u recyclarr` for details.
+
+After each successful native sync, Recyclarr runs reconciliation and
+reads back the result. For guide drift run `systemctl start recyclarr`.
+The audit checks provider IDs, renaming, upgrade flags and positive scores
+on both required profiles. Recyclarr remains responsible for detailed
+templates and individual scores. A failed guide check blocks all policy
+writes to that manager.
+
+Policy enables video analysis, hardlinks, completed download handling
+and free space checks. It sets Propers and Repacks to Do Not Prefer,
+removes illegal characters instead of replacing them, and disables extra
+file imports, empty folder creation, the recycling bin and automatic
+unmonitoring on deletion. The Sonarr EXCEPTION records our decision to
+keep episodes monitored on network storage. Connection setup and remote
+path mappings stay local to the managers.
+
+Only unchanged factory profiles with their original
 IDs and no references from titles, Radarr collections or import lists are
 eligible for deletion. No titles are reassigned. To retain a particular
 default, rename it before upgrading. When updating Arr versions, compare

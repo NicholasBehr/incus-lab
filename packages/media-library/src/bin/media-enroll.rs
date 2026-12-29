@@ -227,6 +227,7 @@ fn main() -> Result<()> {
     slot["fingerprint"] = json!(pin);
 
     relay.send("media-library", "probe", &slot)?;
+    eprintln!("Dedicated qBittorrent slot required. Media Library enforces global privacy, automatic management, no extra trackers, no queueing and unlimited seeding every minute.");
     if prompt(
         "Apply this configuration to the five guests? Type APPLY",
         "cancel",

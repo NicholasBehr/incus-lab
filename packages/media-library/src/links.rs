@@ -1,5 +1,6 @@
-//! Configure only local application APIs. Preserve unrelated clients and applications.
-pub(crate) mod profiles;
+//! Configure local connections and authenticated remote manager policy. Preserve unrelated clients and applications.
+pub(crate) mod policy;
+mod profiles;
 use super::*;
 
 pub fn key() -> Result<String> {
@@ -19,6 +20,7 @@ pub fn key() -> Result<String> {
 struct App<'a> {
     role: &'a str,
     key: &'a str,
+    remote: Option<&'a str>,
 }
 impl App<'_> {
     fn call(&self, method: &str, path: &str, body: &Value) -> Result<Value> {
@@ -38,7 +40,11 @@ impl App<'_> {
                 api::quoted(&body.to_string())?
             );
         }
-        api::request(&format!("http://127.0.0.1:{base}/{path}"), &opts)
+        let url = match self.remote {
+            Some(origin) => format!("{origin}/api/v3/{path}"),
+            None => format!("http://127.0.0.1:{base}/{path}"),
+        };
+        api::request_with_status(&url, &opts, matches!(method, "PUT" | "DELETE"))
             .map_err(|_| format!("{} {method} {path} failed", self.role).into())
     }
     fn list(&self, path: &str) -> Result<Vec<Value>> {
@@ -149,7 +155,12 @@ impl App<'_> {
 }
 
 pub fn ready(role: &str, key: &str) -> Result<()> {
-    App { role, key }.call("GET", "system/status", &Value::Null)?;
+    App {
+        role,
+        key,
+        remote: None,
+    }
+    .call("GET", "system/status", &Value::Null)?;
     Ok(())
 }
 pub fn validate(role: &str, c: &Value) -> Result<()> {
@@ -174,7 +185,11 @@ pub fn validate(role: &str, c: &Value) -> Result<()> {
 pub fn apply(role: &str, c: &Value) -> Result<()> {
     validate(role, c)?;
     let key = key()?;
-    let app = App { role, key: &key };
+    let app = App {
+        role,
+        key: &key,
+        remote: None,
+    };
     if role == "prowlarr" {
         for name in ["Radarr", "Sonarr"] {
             let (url, api_key) = super::enroll::manager(c, &name.to_ascii_lowercase())?;
