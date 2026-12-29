@@ -245,8 +245,25 @@ pub fn probe(c: &Value) -> Result<()> {
         .status()?;
     check(status.success(), "SFTP authentication or root check failed")
 }
-pub fn pull(c: &Value, remote: &str, dest: &Path, single: bool) -> Result<()> {
-    let status = sftp(c)?
+// rclone's message and transferring fields may contain private paths. Only
+// extract counters, even on failure. Progress is measured before verification.
+fn counters(line: &[u8]) -> Option<(u64, u64)> {
+    let record: Value = serde_json::from_slice(line).ok()?;
+    let stats = &record["stats"];
+    Some((stats["bytes"].as_u64()?, stats["totalBytes"].as_u64()?))
+}
+
+pub fn pull(
+    c: &Value,
+    remote: &str,
+    dest: &Path,
+    single: bool,
+    file_count: usize,
+    hash: &str,
+) -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    let started = std::time::Instant::now();
+    let mut child = sftp(c)?
         .args([
             if single { "copyto" } else { "copy" },
             "--config",
@@ -254,25 +271,61 @@ pub fn pull(c: &Value, remote: &str, dest: &Path, single: bool) -> Result<()> {
             "--ignore-times",
             "--transfers",
             "4",
+            "--multi-thread-streams",
+            if file_count == 1 { "8" } else { "4" },
             "--retries",
             "1",
             "--low-level-retries",
             "2",
             "--timeout",
             "90s",
-            "--log-level",
-            "ERROR",
+            "--use-json-log",
+            "--stats",
+            "10s",
+            "--stats-log-level",
+            "NOTICE",
         ])
         .arg(format!("slot:{remote}"))
         .arg(dest)
-        .stderr(Stdio::null())
-        .status()?;
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut input = BufReader::new(child.stderr.take().unwrap());
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match input.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("SFTP statistics pipe failed".into());
+            }
+            Ok(_) => {}
+        }
+        if let Some((bytes, total)) = counters(&line) {
+            let elapsed = started.elapsed().as_secs_f64().max(0.001);
+            eprintln!("transfer {hash} received {bytes}/{total} bytes in {elapsed:.1}s, average {:.1} MB/s", bytes as f64 / elapsed / 1e6);
+        }
+    }
+    let status = child.wait()?;
     check(status.success(), "SFTP transfer failed")
 }
 
 #[cfg(test)]
 mod endpoint_tests {
     use super::*;
+    #[test]
+    fn only_numeric_transfer_stats() {
+        assert_eq!(
+            counters(br#"{"msg":"private","stats":{"bytes":8000000000,"totalBytes":9000000000}}"#),
+            Some((8000000000, 9000000000))
+        );
+        assert_eq!(
+            counters(br#"{"stats":{"bytes":"secret","totalBytes":5}}"#),
+            None
+        );
+        assert_eq!(counters(b"invalid"), None);
+    }
     #[test]
     fn https_base_is_scoped() {
         let mut c = json!({"host":"slot.example.org"});

@@ -284,6 +284,9 @@ fn main() -> Result<()> {
     let mode = env::args()
         .nth(1)
         .ok_or("expected run, offline or health")?;
+    if mode == "prune-profiles" {
+        return links::profiles::prune(&env::args().nth(2).ok_or("missing role")?);
+    }
     if matches!(mode.as_str(), "receive" | "links") {
         return enroll::dispatch(&mode, &env::args().nth(2).ok_or("missing role")?);
     }

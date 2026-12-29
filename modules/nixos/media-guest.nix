@@ -8,6 +8,16 @@ name:
 }:
 let
   sync = name == "media-library";
+  application =
+    if
+      builtins.elem name [
+        "radarr"
+        "sonarr"
+      ]
+    then
+      (pkgs.callPackage ../../lib/arr-add-defaults.nix { }) name
+    else
+      pkgs.${name};
   library = name != "prowlarr";
   storage = pkgs.callPackage ../../packages/media-storage/package.nix { };
   role = if sync then "library" else name;
@@ -69,7 +79,7 @@ let
           if sync then
             "${worker}/bin/media-library ${if offline then "offline" else "run"}"
           else
-            "${pkgs.${name}}/bin/${
+            "${application}/bin/${
               lib.toUpper (builtins.substring 0 1 name)
             }${builtins.substring 1 (-1) name} -nobrowser -data=${dir}";
       }
