@@ -18,16 +18,34 @@ or exit node. Playback is outside this stack.
    below. Enable tailnet HTTPS and give infrastructure admins ownership of
    the tags. Set unique web logins and configure indexers without seed limits.
    Review the Recyclarr profiles below before applying enrollment.
-3. In qBittorrent 5 enable automatic management and disable queueing,
-   global ratio, seeding time and inactivity limits and external cleanup.
-   Follow [TorrentLeech's private tracker rules](https://wiki.torrentleech.org/doku.php/qbit_dht)
-   and disable DHT, PeX and Local Peer Discovery (API key `lsd`). Disable
-   automatic tracker additions, including URL lists where supported.
-   Media Library checks these preferences every minute and logs the first
-   result and changes in `journalctl -u media-library`. Warnings do not
-   change provider settings, block downloads or stop seeding.
-   Reserve the movies and tv categories. Use the same login for HTTPS and
-   SFTP. Obtain the Ed25519 SHA256 fingerprint independently from the provider.
+3. Use a **dedicated** qBittorrent 5 slot. The global settings below affect
+   all torrents on that slot. Disable external cleanup and set the default
+   save root before enrollment. Reserve the movies and tv categories.
+   Use the same login for HTTPS and SFTP. Obtain the Ed25519 SHA256
+   fingerprint independently from the provider.
+
+## Seedbox policy
+
+Media Library enforces these settings on APPLY and every minute afterwards,
+including after a guest upgrade with existing enrollment. The probe only
+reads preferences and category paths. The worker sends changed fields only,
+logs corrections without credentials and reads back the result.
+
+- Follow [TorrentLeech's rules](https://wiki.torrentleech.org/doku.php/qbit_dht)
+  and disable DHT, PeX and Local Peer Discovery. Disable anonymous mode and
+  automatic tracker additions, including URL lists where supported.
+- Use automatic management for new torrents. Disable queueing and all three
+  global share limits. Use Stop as the fallback action in place of removal.
+- Set unlimited share limits on torrents in the two managed paths. Verify
+  corrections by hash. Leave listening ports, rate and connection limits,
+  encryption, and existing torrent locations alone.
+
+Missing categories are created on apply. Conflicting roots or category paths
+block reconciliation before preference changes. Inspect `journalctl -u
+media-library` and correct conflicting paths manually. A failed readback
+also blocks transfers for that pass. This worker cannot prevent an external
+change from taking effect between polls. Before rolling back or retiring the
+worker, review the provider settings. They persist independently of Incus.
 
 ## Tailnet permissions
 
@@ -73,8 +91,8 @@ and base (defaults 443 and `/qbittorrent`), credentials, absolute qBittorrent
 save root, SFTP endpoint, absolute SFTP root and verified fingerprint.
 Exclude categories and trailing slashes from both roots. Media Library tests
 the pinned SFTP login, qBittorrent preferences and existing category paths
-before the wizard requests `APPLY`. It creates missing categories on apply
-and leaves global settings alone.
+before the wizard requests `APPLY`. Applying enrollment enables the global
+[seedbox policy](#seedbox-policy).
 
 Each guest persists its own configuration under `/persist/<role>` with
 mode 0600. Only Media Library receives SFTP settings. The managers also receive

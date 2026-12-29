@@ -104,20 +104,24 @@ fn reconcile_seed(c: &Value, t: &Value, h: &str) -> Result<()> {
     if has(t, FULFILLED) != met {
         tags(c, h, met, FULFILLED)?;
     }
-    if t["ratio_limit"].as_f64() != Some(-1.)
-        || t["seeding_time_limit"].as_i64() != Some(-1)
-        || t["inactive_seeding_time_limit"].as_i64() != Some(-1)
-    {
-        qb(
-            c,
-            "torrents/setShareLimits",
-            &[
-                ("hashes", h),
-                ("ratioLimit", "-1"),
-                ("seedingTimeLimit", "-1"),
-                ("inactiveSeedingTimeLimit", "-1"),
-            ],
+    if !unlimited(t) {
+        let mut form = vec![
+            ("hashes", h),
+            ("ratioLimit", "-1"),
+            ("seedingTimeLimit", "-1"),
+            ("inactiveSeedingTimeLimit", "-1"),
+        ];
+        // Newer Web APIs require both fields even when disabling all limits.
+        if t.get("share_limit_action").is_some() {
+            form.extend([("shareLimitAction", "Stop"), ("shareLimitsMode", "Default")]);
+        }
+        qb(c, "torrents/setShareLimits", &form)?;
+        let updated = qb(c, &format!("torrents/info?hashes={h}"), &[])?;
+        check(
+            updated[0]["hash"] == h && unlimited(&updated[0]),
+            "torrent limit readback failed",
         )?;
+        eprintln!("qBittorrent verified unlimited seeding for {h}");
     }
     let state = string(t, "state")?;
     let attention = attention(t, state);
@@ -141,69 +145,61 @@ fn login(c: &Value) -> Result<()> {
     Ok(())
 }
 type Batch = Vec<(&'static str, Value)>;
-// Global seedbox settings are operator-owned. Report drift without
-// interrupting the per-torrent seeding guard or exposing tracker URLs.
-fn privacy_drift(prefs: &Value) -> Vec<&'static str> {
-    [
+fn unlimited(t: &Value) -> bool {
+    t["ratio_limit"].as_f64() == Some(-1.)
+        && t["seeding_time_limit"].as_i64() == Some(-1)
+        && t["inactive_seeding_time_limit"].as_i64() == Some(-1)
+        && t.get("share_limit_action")
+            .is_none_or(|action| action == "Stop" || action == "Default")
+}
+
+// Dedicated slot only. Never send a full preferences document back to the provider.
+fn preference_patch(prefs: &Value, root: &str) -> Result<Value> {
+    check(
+        string(prefs, "save_path")?.trim_end_matches('/') == root,
+        "conflicting default save path",
+    )?;
+    let mut patch = json!({});
+    for key in [
         "dht",
         "pex",
         "lsd",
+        "anonymous_mode",
         "add_trackers_enabled",
         "add_trackers_from_url_enabled",
-    ]
-    .into_iter()
-    .filter(|&key| {
-        // Older Web APIs do not support URL-based tracker lists.
+        "auto_tmm_enabled",
+        "queueing_enabled",
+        "max_ratio_enabled",
+        "max_seeding_time_enabled",
+        "max_inactive_seeding_time_enabled",
+    ] {
         if key == "add_trackers_from_url_enabled" && prefs.get(key).is_none() {
-            return false;
+            continue;
         }
-        prefs[key] != false
-    })
-    .collect()
-}
-
-fn report_privacy(prefs: &Value) {
-    use std::sync::Mutex;
-    static LAST: Mutex<Option<Vec<&'static str>>> = Mutex::new(None);
-    let drift = privacy_drift(prefs);
-    let mut last = LAST.lock().unwrap();
-    if last.as_ref() == Some(&drift) {
-        return;
+        let desired = key == "auto_tmm_enabled";
+        let value = prefs[key]
+            .as_bool()
+            .ok_or_else(|| format!("unknown qBittorrent preference {key}"))?;
+        if value != desired {
+            patch[key] = json!(desired);
+        }
     }
-    if drift.is_empty() {
-        eprintln!("qBittorrent PASS peer discovery and automatic tracker additions disabled");
-    } else {
-        eprintln!(
-            "qBittorrent DRIFT disable or verify these preferences: {}",
-            drift.join(", ")
-        );
+    // Stop is a fallback only. No share limit is enabled.
+    check(
+        prefs["max_ratio_act"].is_u64(),
+        "unknown share limit action",
+    )?;
+    if prefs["max_ratio_act"] != 0 {
+        patch["max_ratio_act"] = json!(0);
     }
-    *last = Some(drift);
+    Ok(patch)
 }
 
 fn prepare(c: &Value, apply: bool) -> Result<()> {
     login(c)?;
-    let prefs = qb(c, "app/preferences", &[])?;
-    report_privacy(&prefs);
-    let cats = qb(c, "torrents/categories", &[])?;
     let root = string(c, "save_root")?;
-
-    check(
-        string(&prefs, "save_path")?.trim_end_matches('/') == root
-            && prefs["auto_tmm_enabled"] == true,
-        "wrong default save path or automatic management disabled",
-    )?;
-    for key in [
-        "max_ratio_enabled",
-        "max_seeding_time_enabled",
-        "max_inactive_seeding_time_enabled",
-        "queueing_enabled",
-    ] {
-        check(
-            prefs[key] == false,
-            "unsafe global limits or queueing enabled",
-        )?;
-    }
+    let patch = preference_patch(&qb(c, "app/preferences", &[])?, root)?;
+    let cats = qb(c, "torrents/categories", &[])?;
     check(cats.is_object(), "missing categories")?;
     for k in ["movies", "tv"] {
         let name = string(c, k)?;
@@ -218,6 +214,18 @@ fn prepare(c: &Value, apply: bool) -> Result<()> {
             dir.is_empty() || dir == name || dir == format!("{root}/{name}"),
             "conflicting category path",
         )?;
+    }
+    if patch != json!({}) {
+        eprintln!("qBittorrent preference drift: {patch}");
+        if apply {
+            qb(c, "app/setPreferences", &[("json", &patch.to_string())])?;
+            let remaining = preference_patch(&qb(c, "app/preferences", &[])?, root)?;
+            check(
+                remaining == json!({}),
+                "qBittorrent preference readback failed",
+            )?;
+            eprintln!("qBittorrent verified preference corrections");
+        }
     }
     for k in ["movies", "tv"] {
         let cat = string(c, k)?;
@@ -394,22 +402,22 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn privacy_audit_requires_explicit_disabled_flags() {
-        let mut p = json!({"dht":false,"pex":false,"lsd":false,"add_trackers_enabled":false});
-        assert!(privacy_drift(&p).is_empty());
-        for k in [
-            "dht",
-            "pex",
-            "lsd",
-            "add_trackers_enabled",
-            "add_trackers_from_url_enabled",
-        ] {
-            p[k] = json!(true);
-            assert_eq!(privacy_drift(&p), [k]);
-            p[k] = json!(false);
-        }
-        p.as_object_mut().unwrap().remove("lsd");
-        assert_eq!(privacy_drift(&p), ["lsd"]);
+    fn dedicated_slot_patch_is_minimal_and_rejects_unknown_settings() {
+        let mut prefs = json!({"save_path":"/slot/","auto_tmm_enabled":true,"dht":false,"pex":false,
+            "lsd":false,"anonymous_mode":false,"add_trackers_enabled":false,"queueing_enabled":false,
+            "max_ratio_enabled":false,"max_seeding_time_enabled":false,"max_inactive_seeding_time_enabled":false,
+            "max_ratio_act":0,"dl_limit":12345});
+        assert_eq!(preference_patch(&prefs, "/slot").unwrap(), json!({}));
+        assert!(preference_patch(&prefs, "/elsewhere").is_err());
+        prefs["auto_tmm_enabled"] = json!(false);
+        prefs["max_ratio_act"] = json!(3);
+        prefs["add_trackers_from_url_enabled"] = json!(true);
+        assert_eq!(
+            preference_patch(&prefs, "/slot").unwrap(),
+            json!({"auto_tmm_enabled":true,"max_ratio_act":0,"add_trackers_from_url_enabled":false})
+        );
+        prefs["lsd"] = Value::Null;
+        assert!(preference_patch(&prefs, "/slot").is_err());
     }
     #[test]
     fn reject_inconsistent_receipts() {
