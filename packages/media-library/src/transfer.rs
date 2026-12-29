@@ -196,12 +196,19 @@ pub fn sync(c: &Value, k: &str, t: &Value, h: &str) -> Result<()> {
         check(!published.try_exists()?, "release collision")?;
         status(c, h, "sync-active")?;
         fs::create_dir_all(&stage)?;
+        eprintln!(
+            "transfer {h} starting {k} SFTP copy ({} files)",
+            files.len()
+        );
         api::pull(
             c,
             &format!("{}/{cat}/{top}", string(c, "sftp_root")?),
             &private,
             single,
+            files.len(),
+            h,
         )?;
+        eprintln!("transfer {h} checking manifest and pieces");
         let mut actual = BTreeMap::new();
         inspect(
             &stage,
@@ -254,6 +261,7 @@ pub fn sync(c: &Value, k: &str, t: &Value, h: &str) -> Result<()> {
                 }
             }
             publish(&private, &published)?;
+            eprintln!("transfer {h} published verified {k} release");
         }
         if !has(t, "sync-complete") || has(t, "sync-error") {
             status(c, h, "sync-complete")?;
@@ -311,7 +319,9 @@ pub fn sync(c: &Value, k: &str, t: &Value, h: &str) -> Result<()> {
     }
     recorded["imported"] = json!(true);
     save(&receipt, &recorded)?;
-    status(c, h, "sync-imported")
+    status(c, h, "sync-imported")?;
+    eprintln!("transfer {h} confirmed import and retired staging links");
+    Ok(())
 }
 
 #[cfg(test)]

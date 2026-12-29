@@ -11,8 +11,8 @@ or exit node. Playback is outside this stack.
    Each service has an independent fast volume for /persist, including its
    Tailscale identity, application secrets and state. Recyclarr uses 2 GiB
    and the other guests use 4 GiB each. Media Library also owns a 4 TiB volume on bulk at `/data`.
-   Prowlarr and Recyclarr have no library access. Backups and service
-   rollback exclude the entire library. Review pending work against the live
+   Prowlarr and Recyclarr have no library access. Offsite backups exclude
+   the library. The local pre-upgrade snapshot includes it. Review pending work against the live
    library after any database restore.
 2. Enroll each guest in Tailscale using the exact MagicDNS label and tag
    below. Enable tailnet HTTPS and give infrastructure admins ownership of
@@ -99,6 +99,27 @@ scores for those profiles. Unmatched scores in managed profiles reset to zero.
 Review existing profiles before enabling sync. Assign profiles to titles in
 the managers. The guest does not choose which titles should upgrade.
 
+The next successful sync enables [TRaSH naming](https://recyclarr.dev/reference/configuration/media-naming/)
+for new movie and episode imports, including daily and anime episodes.
+It sets the guide's default folder templates and standard movie format.
+Existing files stay in place. Use each manager's rename preview before
+choosing to rename old files. Manual naming overrides are replaced on sync.
+
+After enrollment, each manager checks its own API five minutes after boot
+and hourly (`journalctl -u media-profiles`). Both managed profiles must
+have positive scores. Only unchanged factory profiles with their original
+IDs and no references from titles, Radarr collections or import lists are
+eligible for deletion. No titles are reassigned. To retain a particular
+default, rename it before upgrading. When updating Arr versions, compare
+the two fixtures in `packages/media-library/src/links` with fresh
+`GET /api/v3/qualityprofile` responses. They store the common ordered
+quality tree once and the enabled IDs per profile.
+
+Upgrade Recyclarr and check both managers before upgrading Radarr and
+Sonarr. Rolling back Recyclarr alone does not undo naming or profile
+changes. Recover prior settings from the affected manager's paired
+backup following the [restore procedure](restore.md), preserving newer writes.
+
 Enrollment writes native `/persist/recyclarr/secrets.yml` and triggers a sync.
 Check `journalctl -u recyclarr` for results. The timer runs daily with up
 to 30 minutes of jitter. It skips sync until the secrets file exists.
@@ -139,6 +160,14 @@ cleanup. Before the seeding goal is met, the worker restarts stopped completed
 seeds unless tagged `maintenance`. Afterwards it respects a manual stop.
 
 ## Transfer recovery
+
+Follow `journalctl -fu media-library` inside the library guest. During
+SFTP copies the worker logs byte counts and average decimal MB/s roughly
+every ten seconds and on completion. These are transport counters. Only
+the publication message confirms that the manifest and piece checks passed.
+Single-file releases use up to eight rclone streams for large files,
+including files nested in a release folder. Multi-file releases keep four
+parallel files with up to four streams each. Small files may use fewer.
 
 `sync-active` covers a private copy. The worker checks a single top-level
 v1 manifest and each piece before atomic publication. Partial selections,

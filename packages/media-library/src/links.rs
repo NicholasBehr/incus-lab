@@ -1,4 +1,5 @@
 //! Configure only local application APIs. Preserve unrelated clients and applications.
+pub(crate) mod profiles;
 use super::*;
 
 pub fn key() -> Result<String> {

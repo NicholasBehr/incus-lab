@@ -9,6 +9,10 @@ let
     "radarr"
     "sonarr"
   ];
+  managesProfiles = builtins.elem role [
+    "radarr"
+    "sonarr"
+  ];
   unit = if role == "recyclarr" then "recyclarr-state" else "media-state";
   bin = lib.makeBinPath (
     [
@@ -34,7 +38,32 @@ let
 in
 {
   environment.systemPackages = [ receiver ];
-  services.incusGuestPersistence.guardedServices = lib.optional manager "media-links";
+  services.incusGuestPersistence.guardedServices =
+    lib.optional manager "media-links" ++ lib.optional managesProfiles "media-profiles";
+  # Recyclarr runs independently. Wait for both scored profiles before pruning.
+  systemd.timers.media-profiles = lib.mkIf managesProfiles {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "5min";
+      OnCalendar = "hourly";
+    };
+  };
+  systemd.services.media-profiles = lib.mkIf managesProfiles {
+    unitConfig.Requisite = "${role}.service";
+    after = [ "${role}.service" ];
+    unitConfig = {
+      ConditionPathExistsGlob = "/sys/class/net/e*";
+      ConditionPathExists = "/persist/${role}/connections.json";
+    };
+    path = [ pkgs.curl ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = account;
+      Group = account;
+      ExecStart = "${cli} prune-profiles ${role}";
+      NoNewPrivileges = true;
+    };
+  };
   systemd.paths.media-links = lib.mkIf manager {
     wantedBy = [ "multi-user.target" ];
     unitConfig.ConditionPathExistsGlob = "/sys/class/net/e*";
