@@ -34,6 +34,10 @@ let
   localUrl = "http://127.0.0.1:${port}";
   dir = "/persist/${name}";
   worker = pkgs.callPackage ../../packages/media-library/package.nix { };
+  managers = {
+    movies = "media-radarr";
+    tv = "media-sonarr";
+  };
   template = pkgs.writeText "initial-config.xml" ''
     <Config>
       <BindAddress>127.0.0.1</BindAddress>
@@ -177,15 +181,49 @@ in
     service = null;
     instanceType = "container";
   };
-  systemd.services = {
-    media-state.serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-      ExecStart = [ "${pkgs.coreutils}/bin/install -d -m 0700 -o ${account} -g ${account} ${dir}" ];
+  systemd.sockets = lib.optionalAttrs sync (
+    lib.mapAttrs' (
+      category: _:
+      lib.nameValuePair "media-handoff-${category}" {
+        wantedBy = [ "sockets.target" ];
+        listenStreams = [ "/run/media-handoff-${category}.sock" ];
+        socketConfig = {
+          Accept = true;
+          SocketUser = account;
+          SocketMode = "0600";
+        };
+      }
+    ) managers
+  );
+  systemd.services =
+    lib.optionalAttrs sync (
+      lib.mapAttrs' (
+        category: manager:
+        lib.nameValuePair "media-handoff-${category}@" {
+          serviceConfig = {
+            User = manager;
+            Group = manager;
+            StandardInput = "socket";
+            StandardOutput = "socket";
+            StandardError = "journal";
+            ExecStart = "${worker}/bin/media-library handoff ${category}";
+            RuntimeMaxSec = 90;
+            NoNewPrivileges = true;
+            ProtectSystem = "strict";
+            ReadWritePaths = [ "/data/${category}/media/${category}" ];
+          };
+        }
+      ) managers
+    )
+    // {
+      media-state.serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = [ "${pkgs.coreutils}/bin/install -d -m 0700 -o ${account} -g ${account} ${dir}" ];
+      };
+      ${name} = app false;
+      "${name}-offline" = app true;
     };
-    ${name} = app false;
-    "${name}-offline" = app true;
-  };
   services.guestHealth = {
     units = [ "media-state" ];
     checks.application =
