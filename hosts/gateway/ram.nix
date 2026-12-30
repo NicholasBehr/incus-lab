@@ -10,7 +10,6 @@ let
   storeMount = "${utils.escapeSystemdPath "/sysroot/nix/.ro-store"}.mount";
 in
 {
-  imports = [ ./iso.nix ];
   # Reuse the live system's overlay, with the compressed store held in RAM.
   fileSystems."/iso" = lib.mkForce {
     device = "tmpfs";

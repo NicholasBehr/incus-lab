@@ -240,9 +240,9 @@
           ];
         };
       };
-      hostMedia = builtins.mapAttrs (
+      hostInstallers = builtins.mapAttrs (
         name: spec:
-        (mkSystem {
+        mkSystem {
           inherit system;
           modules = spec.modules ++ [
             (import ./hosts/installer.nix {
@@ -250,14 +250,13 @@
               inherit (spec) targets;
             })
           ];
-        }).config.system.build.isoImage
+        }
       ) releaseHosts;
+      hostMedia = builtins.mapAttrs (_: installer: installer.config.system.build.isoImage) hostInstallers;
       gatewayTools = pkgs.callPackage ./packages/gateway-install { };
-      gatewayRam = mkSystem {
-        inherit system;
-        specialArgs = {
-          inherit gatewayTools gatewayTargets;
-        };
+      # Only the deprecated Debian bootstrap adds automatic installation.
+      gatewayRam = hostInstallers.gateway.extendModules {
+        specialArgs = { inherit gatewayTools; };
         modules = [ ./hosts/gateway/ram.nix ];
       };
       hosts.incus-lab = mkSystem {
