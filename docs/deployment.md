@@ -45,9 +45,17 @@ The check is read-only. Choose the highest applicable impact for each guest
 using the [release criteria](../AGENTS.md#guest-release-versions). Edit each
 VERSION file, rerun the check and explain the choices in the PR.
 On the first rollout, every new VERSION triggers a build.
-After the main CI checks pass, the release matrix builds bumped guests at the
-exact push revision. Each artifact is named like `immich-1.4.1-37ab912e-attested` and
-retained in Actions for 30 days. CI also publishes the exact ZIP as 1 GiB
+On a main push, [preparation](../.github/workflows/prepare-guest.yml) builds
+each bumped guest at that revision, embeds the revision in the image metadata
+and boots the final image offline. This replaces the generic offline check for
+that release in the main run. Preparation stages the ZIP and an acceptance
+receipt with the tested checksum manifest, artifact ID and ZIP digest in the
+same run. Both are retained for 30 days. The existing name format, such as
+`immich-1.4.1-37ab912e-attested`, alone does not prove acceptance.
+
+After all required checks pass, the [signing workflow](../.github/workflows/build-guest.yml)
+checks the receipt against the artifact, main revision and run, attests the
+manifest and publishes the exact ZIP as 1 GiB
 parts on a GitHub Release tagged `guest-<service>-<version>`. The JSON
 release notes identify the successful run, artifact, full revision, byte
 count, ZIP digest and digest of the attested checksum manifest. Keep the

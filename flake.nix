@@ -74,6 +74,8 @@
           }
         );
       pkgs = import nixpkgs { inherit system overlays; };
+      provisionDemo =
+        target: (import nixpkgs { system = target; }).callPackage ./tests/provisioning/package.nix { };
       workstation =
         target: (import nixpkgs { system = target; }).callPackage ./packages/backup-admin/package.nix { };
       backupConsole =
@@ -296,6 +298,8 @@
         }
       ) (nixpkgs.lib.filterAttrs (_: type: type == "directory") (builtins.readDir ./guests));
 
+      lib.ciHostSystem = hosts.incus-lab.config.system.build.toplevel.outPath;
+
       lib.ciCheckOutputs = builtins.mapAttrs (
         _: check: map (output: check.${output}.outPath) check.outputs
       ) self.checks.${system};
@@ -309,7 +313,11 @@
       packages.aarch64-darwin.backup = backupConsole "aarch64-darwin";
       packages.aarch64-linux.backup-admin = workstation "aarch64-linux";
       packages.aarch64-darwin.backup-admin = workstation "aarch64-darwin";
+      packages.aarch64-darwin.provision-demo = provisionDemo "aarch64-darwin";
+      packages.aarch64-linux.provision-demo = provisionDemo "aarch64-linux";
       packages.${system} = {
+        provision-demo = provisionDemo system;
+        provision-index = pkgs.callPackage ./packages/provision-index/package.nix { };
         gateway-iso = gatewayInstaller.config.system.build.isoImage;
         gateway-install = pkgs.callPackage ./hosts/gateway/bundle.nix {
           inherit gatewayTools gatewayTargets;
@@ -398,6 +406,8 @@
       };
 
       checks.${system} = {
+        deployment-inventory = import ./tests/deployment-contract/ci.nix { inherit pkgs; };
+        provisioning = self.packages.${system}.provision-demo;
         incus-lab-policy =
           assert import ./tests/incus-lab-policy.nix {
             host = hosts.incus-lab;
@@ -493,6 +503,10 @@
             ''
               cd ${import ./packages/service-manager/source.nix { inherit (pkgs) lib; }}
               cargo fmt --all --check
+              cd ${./packages/provision-index}
+              cargo fmt --check
+              cd ${./tests/provisioning}
+              cargo fmt --check
               cd ${./packages/guest-state}
               cargo fmt --check
               cd ${./packages/media-library}

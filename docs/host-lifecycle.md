@@ -58,7 +58,14 @@ enabling scheduled capture in a reviewed configuration.
 Setup and upgrades require a successful main push in the repository's CI
 workflow. The `build-host.yml` workflow publishes `host.json` in the
 `host-$GITHUB_SHA` release. The manifest records the source revision
-and expected Nix system path for `incus-lab`. The host runs GitHub CLI
+and expected Nix system path for `incus-lab`. CI derives the path from
+`checks.x86_64-linux.host-incus-lab`, which is the actual system toplevel.
+The CI result must cover this exact output through a successful build or
+trusted reuse. The attestation job consumes the checked path directly,
+without a second checkout, evaluation or download of the host closure.
+Even an unchanged system gets a fresh manifest on each successful main
+push because discovery and verification bind the exact commit and run.
+The host runs GitHub CLI
 as `admin` and verifies the attestation against the repository, source
 revision, workflow and run. Grant the GitHub
 client read access to Actions, contents and attestations. Keep it enrolled

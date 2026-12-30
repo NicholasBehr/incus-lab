@@ -11,108 +11,60 @@ permissions: {}
 
 jobs:
   build:
+    name: Attest the accepted release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
+      actions: read
       contents: read
       id-token: write
       attestations: write
     outputs:
-      artifact: ${{ steps.upload.outputs.artifact-id }}
-      checksum: ${{ steps.build.outputs.checksum }}
-      version: ${{ steps.build.outputs.version }}
+      artifact: ${{ steps.verify.outputs.artifact }}
+      checksum: ${{ steps.verify.outputs.checksum }}
+      version: ${{ steps.verify.outputs.version }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        env:
-          GIT_DEFAULT_HASH: sha256
+      # Default download scope is this workflow run, including successful
+      # prepare jobs from an earlier attempt of the same run.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - name: Build the selected guest
-        id: build
+          name: guest-acceptance-${{ inputs.guest }}
+          path: ${{ runner.temp }}/receipt
+      - name: Verify the tested archive and checksum manifest
+        id: verify
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           GUEST: ${{ inputs.guest }}
-          SOURCE_REVISION: ${{ github.sha }}
-          CI_CACHE_NAME: ${{ vars.CI_NIX_CACHE_NAME }}
-          CI_CACHE_PUBLIC_KEY: ${{ vars.CI_NIX_CACHE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          cd "$RUNNER_TEMP/receipt"
           [[ "$GUEST" =~ ^[a-z][a-z0-9-]*$ ]]
-          version=$(cat "guests/$GUEST/VERSION")
+          version=$(jq -er .version receipt.json)
           [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          output="$GUEST-container"
-          project=runtime
-          payload=rootfs.tar.xz
-          artifact="$GUEST-$version-${SOURCE_REVISION:0:8}-attested"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
-          source_dir="$RUNNER_TEMP/nix-source"
-          out="$RUNNER_TEMP/guest"
-          mkdir -p "$source_dir" "$out"
-          # Export the exact commit: Nix/libgit2 does not support SHA-256 Git repos.
-          git archive HEAD | tar -x -C "$source_dir"
-          build_options=(--no-update-lock-file --no-link --print-out-paths)
-          if [[ -n "$CI_CACHE_NAME" && -n "$CI_CACHE_PUBLIC_KEY" ]]; then
-            build_options+=(--fallback
-                            --option extra-substituters "https://$CI_CACHE_NAME.cachix.org"
-                            --option extra-trusted-public-keys "$CI_CACHE_PUBLIC_KEY"
-                            --option connect-timeout 5 --option stalled-download-timeout 30)
-            printf 'Using public Nix cache %s.cachix.org\n' "$CI_CACHE_NAME"
-          fi
-          image=$(nix build "path:$source_dir#$output-image" "${build_options[@]}")
-          metadata=$(nix build "path:$source_dir#$output-metadata" "${build_options[@]}")
-          mapfile -t roots < <(find "$image" -type f \( -name '*.tar.xz' -o -name '*.qcow2' \))
-          mapfile -t headers < <(find "$metadata" -type f \( -name '*.tar.xz' -o -name '*.tar.gz' \))
-          test "${#roots[@]}" -eq 1
-          test "${#headers[@]}" -eq 1
-          cp "${roots[0]}" "$out/$payload"
-          # Include the source pin in image bytes: identical roots from different
-          # source revisions must not collide in Incus provenance properties.
-          metadata_dir="$RUNNER_TEMP/metadata"
-          mkdir -p "$metadata_dir"
-          tar -xf "${headers[0]}" -C "$metadata_dir"
-          git rev-parse HEAD > "$metadata_dir/service-source-revision"
-          header=metadata.tar.xz
-          tar --sort=name --mtime=@1 --owner=0 --group=0 --numeric-owner -cJf "$out/$header" -C "$metadata_dir" .
-          git rev-parse HEAD > "$out/source-revision.txt"
-          cp flake.lock "$out/flake.lock"
-          printf 'guest=%s\nproject=%s\npayload=%s\nmetadata=%s\n' "$GUEST" "$project" "$payload" "$header" > "$out/release.txt"
-          echo "version=$version" >> "$out/release.txt"
-          cd "$out"
-          sha256sum "$payload" "$header" source-revision.txt flake.lock release.txt > SHA256SUMS
-          echo "checksum=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - name: Boot the release offline in disposable Incus and verify application health
-        timeout-minutes: 45
-        env:
-          GUEST: ${{ inputs.guest }}
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/nix-source"
-          export RELEASE="$RUNNER_TEMP/guest"
-          nix build --impure --no-link --print-build-logs --expr '
-            let flake = builtins.getFlake ("path:" + toString ./.);
-            in import ./tests/guest-offline.nix {
-              pkgs = flake.inputs.nixpkgs.legacyPackages.x86_64-linux;
-              guest = builtins.getEnv "GUEST";
-              release = builtins.toPath (builtins.getEnv "RELEASE");
-            }'
-          cd "$RELEASE"
-          sha256sum -c SHA256SUMS
+          artifact=$(jq -er .id receipt.json)
+          [[ "$artifact" =~ ^[1-9][0-9]*$ ]]
+          digest=$(jq -er .digest receipt.json)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          checksum=$(sha256sum SHA256SUMS | cut -d' ' -f1)
+          test "$checksum" = "$(jq -er .checksum receipt.json)"
+          name="$GUEST-$version-${GITHUB_SHA:0:8}-attested"
+          gh api "repos/$GH_REPO/actions/artifacts/$artifact" | jq -e \
+            --arg name "$name" --arg digest "$digest" --arg id "$artifact" \
+            --arg run "$GITHUB_RUN_ID" --arg sha "$GITHUB_SHA" '
+            .id == ($id|tonumber) and .name == $name and .expired == false and
+            .digest == $digest and .workflow_run.id == ($run|tonumber) and
+            .workflow_run.head_branch == "main" and .workflow_run.head_sha == $sha'
+          {
+            echo "artifact=$artifact"
+            echo "version=$version"
+            echo "checksum=$checksum"
+          } >> "$GITHUB_OUTPUT"
       - name: Attest the checksums of all guest release files
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/guest/SHA256SUMS
-      - id: upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ steps.build.outputs.artifact }}
-          path: ${{ runner.temp }}/guest
-          retention-days: 30
-          overwrite: true
-          if-no-files-found: error
+          subject-path: ${{ runner.temp }}/receipt/SHA256SUMS
 
   publish:
     needs: build

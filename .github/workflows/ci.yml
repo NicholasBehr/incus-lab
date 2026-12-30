@@ -23,7 +23,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
-      guests: ${{ steps.releases.outputs.guests }}
+      guests: ${{ steps.plan.outputs.guests }}
+      gateway: ${{ steps.plan.outputs.gateway }}
+      prepare: ${{ steps.plan.outputs.prepare }}
+      prepared: ${{ steps.plan.outputs.prepared }}
+      system_path: ${{ steps.plan.outputs.system_path }}
       matrix: ${{ steps.plan.outputs.matrix }}
       has_builds: ${{ steps.plan.outputs.has_builds }}
       cache_enabled: ${{ steps.plan.outputs.cache_enabled }}
@@ -42,34 +46,59 @@ jobs:
           source_dir="$RUNNER_TEMP/nix-source"
           mkdir -p "$source_dir"
           git archive HEAD | tar -x -C "$source_dir"
-      - name: Check guest release versions
-        id: releases
+      - name: Check for successful main CI at the exact base revision
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          verified=false
+          if gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$BASE&status=success" |
+            jq -e --arg sha "$BASE" --arg repo "$GITHUB_REPOSITORY" '
+              any(.workflow_runs[];
+                  .path == ".github/workflows/ci.yml" and .event == "push" and
+                  .head_repository.full_name == $repo and .head_branch == "main" and
+                  .head_sha == $sha and .status == "completed" and .conclusion == "success")'
+          then
+            verified=true
+          fi
+          echo "verified=$verified" >> "$GITHUB_OUTPUT"
+      - name: Check planner, publishing and contract invariants
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           python3 tests/test-guest-releases.py
+          python3 tests/test-ci-plan.py
+          bash tests/host-manifest.sh
+          bash tests/ci-gates.sh
           python3 tests/permanent-tooling.py "$RUNNER_TEMP/nix-source"
           bash tests/deploy-guest-mirror.sh
           bash tests/release-notify.sh
           python3 tests/event-contracts.py "$BASE"
-          python3 tests/guest-releases.py "$BASE" --head "$RUNNER_TEMP/nix-source"
-      - name: Check formatting
-        run: |
-          checks="path:$RUNNER_TEMP/nix-source#checks.x86_64-linux"
-          python3 tests/ci-nix.py formatting build --no-link --no-update-lock-file \
-            "$checks.formatting" "$checks.rust-formatting"
-      - name: Select build jobs
+          mkdir "$RUNNER_TEMP/nix-base"
+          git archive "$BASE" | tar -x -C "$RUNNER_TEMP/nix-base"
+      - name: Compare release inputs and select individual checks
         id: plan
+        env:
+          BASE_VERIFIED: ${{ steps.baseline.outputs.verified }}
         run: |
-          flake="path:$RUNNER_TEMP/nix-source"
-          groups="$RUNNER_TEMP/groups.json"
-          outputs=()
-          python3 tests/ci-nix.py check-groups eval --no-update-lock-file --json "$flake#lib.ciCheckGroups" > "$groups"
-          if [[ -n "$CI_CACHE_NAME" && -n "$CI_CACHE_PUBLIC_KEY" ]]; then
-            outputs=("$RUNNER_TEMP/outputs.json")
-            python3 tests/ci-nix.py check-outputs eval --no-update-lock-file --json "$flake#lib.ciCheckOutputs" > "${outputs[0]}"
+          set -euo pipefail
+          baseFields=guestReleases
+          if [[ "$BASE_VERIFIED" == true ]]; then
+            baseFields="guestReleases ciCheckOutputs"
           fi
-          python3 tests/ci-plan.py "$groups" "${outputs[@]}"
+          python3 tests/ci-nix.py before eval --no-update-lock-file --json \
+            "path:$RUNNER_TEMP/nix-base#lib" --apply "lib: { inherit (lib) $baseFields; }" > "$RUNNER_TEMP/before.json"
+          python3 tests/ci-nix.py after eval --no-update-lock-file --json \
+            "path:$RUNNER_TEMP/nix-source#lib" --apply 'lib: { inherit (lib) guestReleases ciCheckGroups ciCheckOutputs ciHostSystem; }' > "$RUNNER_TEMP/after.json"
+          # Evaluate installers separately to bound peak memory.
+          for tree in nix-base nix-source; do
+            python3 tests/ci-nix.py "gateway-$tree" eval --no-update-lock-file --json \
+              "path:$RUNNER_TEMP/$tree#packages.x86_64-linux" \
+              --apply 'p: [ p.gateway-install.drvPath p.gateway-iso.drvPath ]' > "$RUNNER_TEMP/$tree-gateway.json"
+          done
+          python3 tests/ci-plan.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || failure()
         with:
@@ -183,9 +212,40 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
+  prepare:
+    needs: plan
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.prepare == 'true'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.plan.outputs.prepared) }}
+    uses: ./.github/workflows/prepare-guest.yml
+    with:
+      guest: ${{ matrix.guest }}
+      checks: ${{ toJSON(matrix.checks) }}
+      cache-enabled: ${{ needs.plan.outputs.cache_enabled == 'true' }}
+
+  gateway:
+    needs: [plan, validate, check, prepare]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.validate.result == 'success' &&
+      needs.plan.outputs.gateway == 'true' &&
+      ((needs.plan.outputs.has_builds == 'true' && needs.check.result == 'success') ||
+       (needs.plan.outputs.has_builds == 'false' && needs.check.result == 'skipped')) &&
+      ((needs.plan.outputs.prepare == 'true' && needs.prepare.result == 'success') ||
+       (needs.plan.outputs.prepare == 'false' && needs.prepare.result == 'skipped'))
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/build-gateway.yml
+
   result:
     name: CI result
-    needs: [plan, validate, check]
+    needs: [plan, validate, check, prepare, gateway]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -196,6 +256,10 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           VALIDATE_RESULT: ${{ needs.validate.result }}
           HAS_BUILDS: ${{ needs.plan.outputs.has_builds }}
+          EXPECT_GATEWAY: ${{ needs.plan.outputs.gateway }}
+          GATEWAY_RESULT: ${{ needs.gateway.result }}
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          EXPECT_PREPARE: ${{ needs.plan.outputs.prepare }}
           BUILD_RESULT: ${{ needs.check.result }}
         run: |
           if [[ "$PLAN_RESULT" != success || "$VALIDATE_RESULT" != success ]]; then
@@ -203,7 +267,16 @@ jobs:
             exit 1
           fi
 
-          # A successful plan can skip the matrix when all outputs are cached.
+          case "$EXPECT_GATEWAY:$GATEWAY_RESULT" in
+            true:success|false:skipped) ;;
+            *) echo "Gateway build did not match the plan"; exit 1 ;;
+          esac
+          case "$EXPECT_PREPARE:$PREPARE_RESULT" in
+            true:success|false:skipped) ;;
+            *) echo "Final guest acceptance did not match the plan"; exit 1 ;;
+          esac
+
+          # The matrix may be empty after verified reuse or final-image routing.
           case "$HAS_BUILDS:$BUILD_RESULT" in
             true:success|false:skipped) ;;
             *)
@@ -229,10 +302,12 @@ jobs:
       guest: ${{ matrix.guest }}
 
   host:
-    needs: result
+    needs: [plan, result]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.result.result == 'success'
     permissions:
       contents: write
       id-token: write
       attestations: write
     uses: ./.github/workflows/build-host.yml
+    with:
+      system-path: ${{ needs.plan.outputs.system_path }}

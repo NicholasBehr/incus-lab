@@ -1,4 +1,4 @@
-# The release directory has already been assembled by build-guest.yml.
+# The release directory has already been assembled by prepare-guest.yml.
 # Import those exact bytes into a disposable Incus host, never a rebuilt root.
 {
   pkgs,

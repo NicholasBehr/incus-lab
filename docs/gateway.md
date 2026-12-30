@@ -18,7 +18,9 @@ no SSH server. An upgrade can interrupt forwarding at reboot.
 ## Get a release
 
 The [workflow](../.github/workflows/build-gateway.yml) builds the installer
-and recovery ISO for gateway PRs. A change to [VERSION](../hosts/gateway/VERSION)
+and recovery ISO when selected by the CI planner. Changes to either
+derivation, including indirect dependencies, require an increase to the
+gateway version. A change to [VERSION](../hosts/gateway/VERSION)
 on main publishes the artifacts, checksums and attestations under
 `gateway-vMAJOR.MINOR.PATCH`. Use the digest-pinned command in the release
 notes as root. For private releases, fetch on an authenticated workstation

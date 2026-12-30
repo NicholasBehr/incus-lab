@@ -131,7 +131,7 @@ use. Both share [host policy](modules/nixos/incus-host/default.nix). The
 [VM configuration](hosts/incus-lab/vm.nix) overrides virtual hardware and
 disables off-host backups.
 
-**CI** requires a [service version bump](docs/deployment.md#build-import-and-create)
+**[CI](tests/README.md)** reuses matching check outputs from successful main builds and requires a [service version bump](docs/deployment.md#build-import-and-create)
 when a guest image, metadata or deployment definition changes. On `main` it builds
 the bumped guests. The host imports verified releases every five minutes.
 Creation and rotation remain operator actions. Update [dependency pins](docs/dependencies.md) through review.

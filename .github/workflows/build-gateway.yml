@@ -1,16 +1,6 @@
 name: Release standalone Gateway installer
 on:
-  push:
-    branches: [main]
-    paths: &gateway_paths
-      - 'hosts/gateway/**'
-      - 'packages/gateway-install/**'
-      - 'tests/gateway*'
-      - 'flake.nix'
-      - 'flake.lock'
-      - '.github/workflows/build-gateway.yml'
-  pull_request:
-    paths: *gateway_paths
+  workflow_call:
 permissions: {}
 jobs:
   build:

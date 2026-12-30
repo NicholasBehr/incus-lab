@@ -24,7 +24,10 @@ def evaluate(root, guest):
     ]))
 
 
-def compare(base, head):
+def compare(base, head, graphs=None):
+    def release(root, guest):
+        return evaluate(root, guest) if graphs is None else graphs[root][guest]
+
     errors, releases = [], []
     for directory in sorted((head / "guests").iterdir()):
         if not directory.is_dir():
@@ -42,15 +45,18 @@ def compare(base, head):
             errors.append(f"{guest}: version decreased")
             continue
         if old == current:
-            before = evaluate(base, guest)
-            after = evaluate(head, guest)
-            changed = [key for key in before if before[key] != after[key]]
+            before = release(base, guest)
+            after = release(head, guest)
+            changed = [
+                key for key in sorted(before.keys() | after.keys())
+                if key not in before or key not in after or before[key] != after[key]
+            ]
             if not changed:
                 continue
             print(f"{guest}: changed {', '.join(changed)}")
             errors.append(f"{guest}: bump {path.relative_to(head)}")
             continue
-        evaluate(head, guest)
+        release(head, guest)
         print(f"{guest}: release {'.'.join(map(str, current))}")
         releases.append(guest)
     if errors:
