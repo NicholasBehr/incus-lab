@@ -8,6 +8,7 @@ let
   guests = map (kind: import (../guests + "/${kind}/deployment.nix")) [
     "home-assistant"
     "immich"
+    "jellyfin"
     "kafka"
     "nextcloud"
     "paperless"

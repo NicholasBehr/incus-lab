@@ -1,4 +1,3 @@
-# Optional, imported by a playback guest only after its key is pinned.
 # Root manages the mount. The kernel restricts reads to the application uid.
 {
   uid,
@@ -25,6 +24,7 @@ in
   systemd.tmpfiles.rules = [ "d /data 0000 root root -" ];
   systemd.services.library-reader = {
     after = [ "service-tailscale-activate.service" ];
+    unitConfig.ConditionPathExists = "${keys}/known_hosts";
     unitConfig.ConditionPathExistsGlob = "/sys/class/net/e*";
     path = [ pkgs.fuse3 ];
     serviceConfig = {
@@ -36,8 +36,12 @@ in
     };
   };
   systemd.services.${service} = {
-    requires = [ "library-reader.service" ];
+    bindsTo = [ "library-reader.service" ];
     after = [ "library-reader.service" ];
-    serviceConfig.ExecStartPre = [ "${pkgs.util-linux}/bin/mountpoint -q /data" ];
+    serviceConfig.ExecStartPre = [
+      "${pkgs.util-linux}/bin/findmnt -rn -M /data -t fuse.rclone -O ro"
+      "${pkgs.coreutils}/bin/test -r /data/movies"
+      "${pkgs.coreutils}/bin/test -r /data/tv"
+    ];
   };
 }

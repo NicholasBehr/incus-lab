@@ -77,15 +77,9 @@ requires the original `/data` filesystem.
 
 ## Optional playback
 
-No player or user grant is deployed. A future player can import
-[the read-only client](../modules/nixos/library-reader.nix) with its numeric
-uid, gid and online unit name. Provision its private Ed25519 key as
-`/persist/library-reader/identity` and pin the owner's key in
-`known_hosts` for `[media-library]:2222`. Pass only the base64 field of the
-reader public key to `library-pair reader` on the owner. Grant only the
-player tag TCP 2222 to the owner. The separate SFTP jail contains read-only
-binds of published movies and TV. rclone exposes these without a disk cache.
-No playback key is installed by the Arr wizard.
+[Jellyfin](jellyfin.md) uses the dedicated media-reader SFTP jail. It sees
+only read-only binds of published movies and TV. Pair it separately from
+the Arr wizard. No library volume is attached to the playback guest.
 
 ## Acceptance
 
