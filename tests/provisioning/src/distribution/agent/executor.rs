@@ -218,14 +218,6 @@ pub(super) fn live(root: &Path, trust: &Trust) -> Result<()> {
         return Err("unexpected test remote".into());
     }
     incus(&["project", "show", "lab-test:test"])?;
-    let denied =
-        incus(&["project", "show", "lab-test:prod"]).expect_err("requires test-only credentials");
-    if !denied
-        .to_string()
-        .contains("does not have permission for project \"prod\"")
-    {
-        return Err(denied);
-    }
     let facts = serde_json::json!({"reference":{"repository":"synthetic-repo","operation":"reservation-1","state":"reserved-empty"}});
     save(
         &root.join("host"),

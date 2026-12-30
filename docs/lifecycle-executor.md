@@ -152,7 +152,7 @@ synthetic installation. It cannot resolve an earlier incident.
 
 The opt-in Linux mode requires the restricted lab-test remote, Incus CLI,
 Borg 1.x and the reference image already imported into test. Verify the
-endpoint, project denial, free capacity and unused names first. Build
+endpoint, enrolled test project, free capacity and unused names first. Build
 reference-container-metadata and reference-container-image sequentially.
 Set INCUS_TEST_METADATA and INCUS_TEST_ROOTFS to the respective tar files.
 The combined fingerprint must match the reviewed fixture pin.

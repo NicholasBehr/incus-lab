@@ -19,13 +19,12 @@ configuration live in `~/.config/incus`, outside this release-managed skill.
 Never place a trust token, private key, or certificate in the image, Nix store,
 repository, command arguments, chat, or logs.
 
-Before the first mutation in a new environment, check that `lab-test` uses the
-expected HTTPS endpoint, that `incus project show lab-test:test` succeeds, and
-that `incus project show lab-test:prod` is denied. If the remote or credential
-is missing, ask the operator to perform enrollment. If `prod` is readable,
-stop: the credential is too broad. Selecting `--project test` is not a security
-boundary; the server-side restriction is. If the endpoint name does not
-resolve, check Tailscale DNS state rather than pinning a peer IP.
+Before mutation, verify the expected HTTPS endpoint and run
+`incus project show lab-test:test --project test`. Rely on the operator's
+enrollment for the server-side restriction. Do not query other projects
+to test for denial. Stop and request operator verification if enrollment
+is missing, has changed or appears broader than expected. If the endpoint
+does not resolve, check Tailscale DNS without pinning a peer IP.
 
 Use `lab-test:` on remote resource names and `--project test` on commands.
 Never change the CLI's default remote or project. Prefer ephemeral guests for

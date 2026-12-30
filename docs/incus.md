@@ -175,19 +175,17 @@ incus remote add lab-test https://incus-lab.<tailnet>.ts.net:443 \
 The Incus CLI otherwise assumes port 8443, which the tailnet policy blocks.
 `--project test` selects the default project but does not restrict access; the
 server-side certificate restriction does. Keep the local default remote
-unchanged and use `lab-test:` in agent commands. Verify the client sees only
-`test` and receives a permission error when reading `prod`.
+unchanged and use `lab-test:` in agent commands. The operator verifies
+credential restrictions at enrollment. Agents use only the assigned test
+project. Stop if the endpoint or enrollment changes unexpectedly.
 
-For an end-to-end agent smoke test, launch a disposable VM, run a command in
-it, and stop it. Stopping an ephemeral VM removes it:
+For a read-only agent preflight, confirm the expected HTTPS endpoint and
+the project name, then inspect available instance names.
 
 ```sh
-incus project list lab-test:
-incus project show lab-test:prod # Expected: permission denied
-incus launch images:debian/13 lab-test:agent-smoke --vm --ephemeral
-incus exec lab-test:agent-smoke -- uname -s
-incus stop lab-test:agent-smoke
-incus list lab-test: # Expected: empty
+incus remote list --format csv | grep '^lab-test,'
+incus project show lab-test:test --project test
+incus list lab-test: --project test
 ```
 
 An agent running in a restricted shell may need network permission to reach
