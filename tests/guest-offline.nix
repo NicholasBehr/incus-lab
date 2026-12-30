@@ -19,6 +19,7 @@ assert builtins.elem guest [
   "t3code"
   "paperless"
   "immich"
+  "jellyfin"
   "nextcloud"
   "home-assistant"
   "kafka"

@@ -1,0 +1,10 @@
+[package]
+name = "jellyfin-libraries"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+xmltree = "0.11"
