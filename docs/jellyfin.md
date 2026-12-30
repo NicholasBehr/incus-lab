@@ -54,6 +54,32 @@ then simulates newly available support. It never changes the live baseline.
 
 ## Pairing
 
+Use a host release with Jellyfin pairing support. The pairing step works
+with Jellyfin 1.0.0 and the existing Media Library reader account.
+
+1. Check that `media-library` is running on the same host with its SFTP
+   service active. Apply the [tailnet policy](../tailnet.hujson) for TCP
+   2222 from `tag:jellyfin` to `tag:media-library`. Keep Jellyfin HTTPS
+   restricted to trusted administrators until setup is complete.
+2. Accept credential setup during creation or run `deploy setup jellyfin`
+   on the workstation. Enroll Tailscale as `tag:jellyfin` and accept
+   read-only pairing. Use full setup even if Tailscale is already enrolled.
+   A credential-specific setup skips pairing.
+3. Under the lifecycle lock, the host exchanges only public keys, pins
+   the SFTP host key and verifies the read-only mount and both directories.
+   It stops the disposable trial and starts Jellyfin and Tailscale Serve.
+   Accept the backup prompt and check `deploy status jellyfin --details`.
+4. Open the Tailscale HTTPS URL and create the administrator. Finish setup
+   with the two existing libraries. Check `deploy health jellyfin` and force
+   a lower bitrate in a client to verify `h264_qsv` in the transcode log.
+
+Repeated setup accepts the same identities and preserves live playback.
+Media Library supports one pinned reader. If a key differs, inspect both
+identities and any pending lifecycle operation before retrying. Verify
+the next backup covers both guests' updated pins.
+
+### Manual pairing on earlier hosts
+
 1. Deploy and enroll the guest with Tailscale as `tag:jellyfin`. Apply the
    [tailnet policy](../tailnet.hujson) allowing TCP 2222 to `tag:media-library`.
    Keep HTTPS restricted to trusted administrators until the first administrator

@@ -8,6 +8,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use operation_progress::{emit, Event};
 use std::{collections::BTreeMap, io::IsTerminal, os::unix::process::CommandExt};
 use zeroize::Zeroizing;
+mod jellyfin;
 fn incus() -> Command {
     let mut c = Command::new("incus");
     c.args(["--force-local", "--project", "prod"]);
@@ -700,6 +701,23 @@ pub fn configure(n: &str, uid: &str, fp: &str, key: Option<&str>) -> Result<()> 
                 "Credential enrollment failed",
             )?;
             if k == "tailscale" {
+                // Serve requires the real Jellyfin service. During initial setup
+                // the disposable trial holds its port until pairing succeeds.
+                if kind == "jellyfin"
+                    && guest(n, "systemctl")
+                        .args(["is-active", "--quiet", "jellyfin-trial"])
+                        .status()?
+                        .success()
+                {
+                    require(
+                        guest(n, "systemctl")
+                            .args(["restart", "service-tailscale-activate"])
+                            .status()?
+                            .success(),
+                        "Inspect Jellyfin Tailscale activation",
+                    )?;
+                    continue;
+                }
                 require(
                     guest(n, "systemctl")
                         .args([
@@ -717,6 +735,18 @@ pub fn configure(n: &str, uid: &str, fp: &str, key: Option<&str>) -> Result<()> 
                 )?
             }
         }
+    }
+    if kind == "jellyfin"
+        && key.is_none()
+        && guest(n, "enroll-service")
+            .args(["status", "tailscale"])
+            .status()?
+            .success()
+        && yes(&format!(
+            "Pair {n} with media-library read-only and start Jellyfin on Tailscale?"
+        ))?
+    {
+        jellyfin::pair(n)?;
     }
     Ok(())
 }
