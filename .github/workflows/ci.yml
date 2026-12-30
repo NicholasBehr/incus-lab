@@ -23,7 +23,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
-      guests: ${{ steps.releases.outputs.guests }}
+      guests: ${{ steps.plan.outputs.guests }}
+      prepare: ${{ steps.plan.outputs.prepare }}
+      prepared: ${{ steps.plan.outputs.prepared }}
+      hosts: ${{ steps.plan.outputs.hosts }}
       matrix: ${{ steps.plan.outputs.matrix }}
       has_builds: ${{ steps.plan.outputs.has_builds }}
       cache_enabled: ${{ steps.plan.outputs.cache_enabled }}
@@ -42,34 +45,53 @@ jobs:
           source_dir="$RUNNER_TEMP/nix-source"
           mkdir -p "$source_dir"
           git archive HEAD | tar -x -C "$source_dir"
-      - name: Check guest release versions
-        id: releases
+      - name: Check for successful main CI at the exact base revision
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          verified=false
+          if gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$BASE&status=success" |
+            jq -e --arg sha "$BASE" --arg repo "$GITHUB_REPOSITORY" '
+              any(.workflow_runs[];
+                  .path == ".github/workflows/ci.yml" and .event == "push" and
+                  .head_repository.full_name == $repo and .head_branch == "main" and
+                  .head_sha == $sha and .status == "completed" and .conclusion == "success")'
+          then
+            verified=true
+          fi
+          echo "verified=$verified" >> "$GITHUB_OUTPUT"
+      - name: Check planner, publishing and contract invariants
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           python3 tests/test-guest-releases.py
+          python3 tests/test-ci-plan.py
+          bash tests/host-manifest.sh
+          bash tests/ci-gates.sh
           python3 tests/permanent-tooling.py "$RUNNER_TEMP/nix-source"
           bash tests/deploy-guest-mirror.sh
           bash tests/release-notify.sh
           python3 tests/event-contracts.py "$BASE"
-          python3 tests/guest-releases.py "$BASE" --head "$RUNNER_TEMP/nix-source"
-      - name: Check formatting
-        run: |
-          checks="path:$RUNNER_TEMP/nix-source#checks.x86_64-linux"
-          python3 tests/ci-nix.py formatting build --no-link --no-update-lock-file \
-            "$checks.formatting" "$checks.rust-formatting"
-      - name: Select build jobs
+          mkdir "$RUNNER_TEMP/nix-base"
+          git archive "$BASE" | tar -x -C "$RUNNER_TEMP/nix-base"
+      - name: Compare release inputs and select individual checks
         id: plan
+        env:
+          BASE_VERIFIED: ${{ steps.baseline.outputs.verified }}
         run: |
-          flake="path:$RUNNER_TEMP/nix-source"
-          groups="$RUNNER_TEMP/groups.json"
-          outputs=()
-          python3 tests/ci-nix.py check-groups eval --no-update-lock-file --json "$flake#lib.ciCheckGroups" > "$groups"
-          if [[ -n "$CI_CACHE_NAME" && -n "$CI_CACHE_PUBLIC_KEY" ]]; then
-            outputs=("$RUNNER_TEMP/outputs.json")
-            python3 tests/ci-nix.py check-outputs eval --no-update-lock-file --json "$flake#lib.ciCheckOutputs" > "${outputs[0]}"
+          set -euo pipefail
+          baseFields=guestReleases
+          if [[ "$BASE_VERIFIED" == true ]]; then
+            baseFields="guestReleases ciCheckOutputs"
           fi
-          python3 tests/ci-plan.py "$groups" "${outputs[@]}"
+          python3 tests/ci-nix.py before eval --no-update-lock-file --json \
+            "path:$RUNNER_TEMP/nix-base#lib" --apply "lib: { inherit (lib) $baseFields; }" > "$RUNNER_TEMP/before.json"
+          python3 tests/ci-nix.py after eval --no-update-lock-file --json \
+            "path:$RUNNER_TEMP/nix-source#lib" --apply 'lib: { inherit (lib) guestReleases ciCheckGroups ciCheckOutputs ciHosts; }' > "$RUNNER_TEMP/after.json"
+          python3 tests/ci-plan.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || failure()
         with:
@@ -136,7 +158,7 @@ jobs:
       max-parallel: 4
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: ${{ startsWith(matrix.group, 'host-') && 120 || 60 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
@@ -183,9 +205,142 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
+  prepare:
+    needs: plan
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.prepare == 'true'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.plan.outputs.prepared) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Build the selected guest
+        id: build
+        env:
+          GUEST: ${{ matrix.guest }}
+          SOURCE_REVISION: ${{ github.sha }}
+          CI_CACHE_NAME: ${{ vars.CI_NIX_CACHE_NAME }}
+          CI_CACHE_PUBLIC_KEY: ${{ vars.CI_NIX_CACHE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          [[ "$GUEST" =~ ^[a-z][a-z0-9-]*$ ]]
+          version=$(cat "guests/$GUEST/VERSION")
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          output="$GUEST-container"
+          project=runtime
+          payload=rootfs.tar.xz
+          artifact="$GUEST-$version-${SOURCE_REVISION:0:8}-attested"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+          source_dir="$RUNNER_TEMP/nix-source"
+          out="$RUNNER_TEMP/guest"
+          mkdir -p "$source_dir" "$out"
+          # Export the exact commit: Nix/libgit2 does not support SHA-256 Git repos.
+          git archive HEAD | tar -x -C "$source_dir"
+          build_options=(--no-update-lock-file --no-link --print-out-paths)
+          if [[ -n "$CI_CACHE_NAME" && -n "$CI_CACHE_PUBLIC_KEY" ]]; then
+            build_options+=(--fallback
+                            --option extra-substituters "https://$CI_CACHE_NAME.cachix.org"
+                            --option extra-trusted-public-keys "$CI_CACHE_PUBLIC_KEY"
+                            --option connect-timeout 5 --option stalled-download-timeout 30)
+            printf 'Using public Nix cache %s.cachix.org\n' "$CI_CACHE_NAME"
+          fi
+          image=$(nix build "path:$source_dir#$output-image" "${build_options[@]}")
+          metadata=$(nix build "path:$source_dir#$output-metadata" "${build_options[@]}")
+          mapfile -t roots < <(find "$image" -type f \( -name '*.tar.xz' -o -name '*.qcow2' \))
+          mapfile -t headers < <(find "$metadata" -type f \( -name '*.tar.xz' -o -name '*.tar.gz' \))
+          test "${#roots[@]}" -eq 1
+          test "${#headers[@]}" -eq 1
+          cp "${roots[0]}" "$out/$payload"
+          # Include the source pin in image bytes: identical roots from different
+          # source revisions must not collide in Incus provenance properties.
+          metadata_dir="$RUNNER_TEMP/metadata"
+          mkdir -p "$metadata_dir"
+          tar -xf "${headers[0]}" -C "$metadata_dir"
+          git rev-parse HEAD > "$metadata_dir/service-source-revision"
+          header=metadata.tar.xz
+          tar --sort=name --mtime=@1 --owner=0 --group=0 --numeric-owner -cJf "$out/$header" -C "$metadata_dir" .
+          git rev-parse HEAD > "$out/source-revision.txt"
+          cp flake.lock "$out/flake.lock"
+          printf 'guest=%s\nproject=%s\npayload=%s\nmetadata=%s\n' "$GUEST" "$project" "$payload" "$header" > "$out/release.txt"
+          echo "version=$version" >> "$out/release.txt"
+          cd "$out"
+          sha256sum "$payload" "$header" source-revision.txt flake.lock release.txt > SHA256SUMS
+          echo "checksum=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Run remaining guest checks against the same local Nix store
+        if: matrix.checks[0] != null
+        env:
+          GROUP: ${{ matrix.guest }}
+          CHECKS: ${{ toJSON(matrix.checks) }}
+          CI_CACHE_ENABLED: ${{ needs.plan.outputs.cache_enabled }}
+        run: bash tests/ci-stage.sh "$GROUP" "$CHECKS"
+      - name: Boot the release offline in disposable Incus and verify application health
+        timeout-minutes: 45
+        env:
+          GUEST: ${{ matrix.guest }}
+          CHECKSUM: ${{ steps.build.outputs.checksum }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/nix-source"
+          export RELEASE="$RUNNER_TEMP/guest"
+          nix build --impure --no-link --print-build-logs --expr '
+            let flake = builtins.getFlake ("path:" + toString ./.);
+            in import ./tests/guest-offline.nix {
+              pkgs = flake.inputs.nixpkgs.legacyPackages.x86_64-linux;
+              guest = builtins.getEnv "GUEST";
+              release = builtins.toPath (builtins.getEnv "RELEASE");
+            }'
+          cd "$RELEASE"
+          echo "$CHECKSUM  SHA256SUMS" | sha256sum -c -
+          sha256sum -c SHA256SUMS
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.build.outputs.artifact }}
+          path: ${{ runner.temp }}/guest
+          compression-level: 0
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: error
+      # Matrix outputs cannot carry a separate artifact ID for each guest.
+      # Bind the tested manifest to this immutable ZIP without uploading it twice.
+      - name: Record acceptance
+        env:
+          ARTIFACT: ${{ steps.upload.outputs.artifact-id }}
+          DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+          CHECKSUM: ${{ steps.build.outputs.checksum }}
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/receipt"
+          cd "$RUNNER_TEMP/receipt"
+          cp "$RUNNER_TEMP/guest/SHA256SUMS" .
+          echo "$CHECKSUM  SHA256SUMS" | sha256sum -c -
+          jq -cn --arg id "$ARTIFACT" --arg version "$VERSION" --arg hash "$CHECKSUM" \
+            --arg digest "sha256:${DIGEST#sha256:}" \
+            '{id:$id,version:$version,checksum:$hash,digest:$digest}' > receipt.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-acceptance-${{ matrix.guest }}
+          path: ${{ runner.temp }}/receipt
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: error
+
   result:
     name: CI result
-    needs: [plan, validate, check]
+    needs: [plan, validate, check, prepare]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -196,6 +351,8 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           VALIDATE_RESULT: ${{ needs.validate.result }}
           HAS_BUILDS: ${{ needs.plan.outputs.has_builds }}
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          EXPECT_PREPARE: ${{ needs.plan.outputs.prepare }}
           BUILD_RESULT: ${{ needs.check.result }}
         run: |
           if [[ "$PLAN_RESULT" != success || "$VALIDATE_RESULT" != success ]]; then
@@ -203,7 +360,12 @@ jobs:
             exit 1
           fi
 
-          # A successful plan can skip the matrix when all outputs are cached.
+          case "$EXPECT_PREPARE:$PREPARE_RESULT" in
+            true:success|false:skipped) ;;
+            *) echo "Final guest acceptance did not match the plan"; exit 1 ;;
+          esac
+
+          # The matrix may be empty after verified reuse or final-image routing.
           case "$HAS_BUILDS:$BUILD_RESULT" in
             true:success|false:skipped) ;;
             *)
@@ -229,10 +391,12 @@ jobs:
       guest: ${{ matrix.guest }}
 
   host:
-    needs: result
+    needs: [plan, result]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.result.result == 'success'
     permissions:
       contents: write
       id-token: write
       attestations: write
     uses: ./.github/workflows/build-host.yml
+    with:
+      hosts: ${{ needs.plan.outputs.hosts }}

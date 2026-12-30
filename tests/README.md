@@ -1,16 +1,34 @@
 # Regression tests
 
 Run `nix flake check --no-update-lock-file --print-build-logs` on x86_64 Linux.
-CI validates the flake outputs in parallel with build planning and the build
-jobs. The planner evaluates output paths only when checking a configured cache. Checks named after a guest configuration, with an optional
-hyphenated suffix, share a build job. The reference checks share a job, and
-everything else runs in core. New checks enter the plan automatically.
+CI validates the flake independently of the [impact planner](ci-plan.py).
+The planner compares the proposed merge or push with its exact base. It
+evaluates guest release inputs and check outputs, including each host
+closure and ISO. Evaluating a path does not build its system. The local
+`guest-changes` command still evaluates one guest at a time for small machines.
 
-An optional public Cachix cache lets the planner skip a group when all of its
-expected outputs have verifiable cache metadata. Build jobs use Nix substitution
-for available paths and build the rest. Missing configuration, unavailable
-outputs, or verification errors schedule the group for a normal build. Only
-pushes to `main` publish results.
+A successful CI push on the same repository's main branch at that exact base
+allows reuse of matching check names and output paths. Nix evaluation still
+runs the current assertions. New or changed checks remain candidates even if
+the guest release version stayed the same. Missing run evidence, including
+an API outage, disables baseline reuse. An invalid graph fails planning.
+Check the plan summary for the reuse counts and pending checks in each group.
+
+An optional public Cachix cache can satisfy all remaining checks in a group
+when their output metadata verifies against the configured key. Otherwise
+the runner builds those checks with normal Nix substitution. PRs keep their
+offline image checks and have no cache write token. Main pushes prepare the
+final images of versioned guests, run their remaining checks on the same
+runner, and boot those exact images in place of the generic offline checks.
+The required result verifies that each planned job ran successfully. A later
+job authenticates the per-guest receipt before signing and publishing.
+
+Each host group builds the system and ISO in the same local Nix store.
+The host catalog identifies the checked outputs for the current main revision.
+Gateway and Incus hosts follow the same selection and publication path.
+The [inventory check](deployment-contract/ci.nix) uses synthetic deployments.
+Existing production guest deployment files remain part of release comparison
+until the production runtime consumes independent inventory.
 
 To enable the cache, set the repository Actions variables `CI_NIX_CACHE_NAME`
 and `CI_NIX_CACHE_PUBLIC_KEY` to the public Cachix cache name and signing key.
@@ -24,7 +42,7 @@ The job summaries show wall time and the slowest Nix activities. The
 `ci-timings-*` artifacts include start offsets and durations for individual
 builds and substitutions, which can overlap. On failure, the console shows up
 to the last 100 lines (32 KiB), and detailed logs are retained for one day.
-The guest build workflow requires successful main CI for the same commit.
+Guest publication requires successful main CI checks for the same commit.
 CI uses no production credentials.
 
 | Checks | Regression protected |

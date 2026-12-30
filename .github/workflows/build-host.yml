@@ -1,5 +1,11 @@
-name: Build and attest incus-lab
-on: workflow_call
+name: Publish checked host systems and installation media references
+on:
+  workflow_call:
+    inputs:
+      hosts:
+        description: Checked closure and ISO output paths by host type
+        required: true
+        type: string
 permissions: {}
 jobs:
   build:
@@ -11,37 +17,39 @@ jobs:
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # The caller has already required a successful check or verified reuse
+      # for this exact system. Upgrade clients still require a manifest bound
+      # to the current main commit and this CI run, even on a cache hit.
+      - name: Bind each checked host release to this revision
         env:
-          GIT_DEFAULT_HASH: sha256
-        with:
-          persist-credentials: false
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
-      - name: Build incus-lab from the exact main commit
-        env:
-          CACHE_NAME: ${{ vars.CI_NIX_CACHE_NAME }}
-          CACHE_KEY: ${{ vars.CI_NIX_CACHE_PUBLIC_KEY }}
+          HOSTS: ${{ inputs.hosts }}
         run: |
           set -euo pipefail
-          src="$RUNNER_TEMP/nix-source"
-          mkdir -p "$src" release
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git archive HEAD | tar -x -C "$src"
-          drv=$(nix path-info --derivation --no-update-lock-file "path:$src#nixosConfigurations.incus-lab.config.system.build.toplevel")
-          options=(--option max-jobs 1 --option cores 1)
-          if [[ "$CACHE_NAME" =~ ^[a-z0-9][a-z0-9-]*$ && "$CACHE_KEY" =~ ^[a-zA-Z0-9.-]+:[a-zA-Z0-9+/=]+$ ]]; then
-            options+=(--fallback --option extra-substituters "https://$CACHE_NAME.cachix.org"
-              --option extra-trusted-public-keys "$CACHE_KEY"
-              --option connect-timeout 5 --option stalled-download-timeout 30)
-          fi
-          system=$(nix-store --realise "${options[@]}" "$drv")
-          test "$system" = "$(nix-store -q --outputs "$drv")"
-          jq -n --arg revision "$GITHUB_SHA" --arg system "$system" '{revision:$revision, system:$system}' > release/host.json
+          [[ "$GITHUB_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+          mkdir release
+          jq -ce --arg revision "$GITHUB_SHA" '
+            def store: type == "string" and test("^/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9._+-]+\\z");
+            select(type == "object" and has("incus-lab") and has("gateway"))
+            | select(all(to_entries[];
+                (.key | test("^[a-z][a-z0-9-]*\\z")) and
+                (.value | keys == ["iso","profiles","system"]) and
+                (.value.system | store and contains("-nixos-system-")) and
+                (.value.profiles | type == "object" and all(.[]; store and contains("-nixos-system-"))) and
+                (.value.system as $system | any(.value.profiles[]; . == $system)) and
+                (.value.iso | store) and
+                (.key as $name | .value.iso | endswith("-" + $name + "-installer.iso"))))
+            | select(.["incus-lab"].system | test("-nixos-system-incus-lab-[0-9]"))
+            | {schema:1,revision:$revision,hosts:.}
+          ' <<< "$HOSTS" > release/hosts.json
+          # Existing deploy host clients require an exact two-field manifest.
+          jq '{revision,system:.hosts["incus-lab"].system}' release/hosts.json > release/host.json
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: release/host.json
+          subject-path: |
+            release/host.json
+            release/hosts.json
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -74,7 +82,7 @@ jobs:
             diff -qr previous release
           else
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "incus-lab $GITHUB_SHA" --latest=false \
-              --notes "Verify through deploy host before use." \
-              release/host.json
+              --title "Hosts $GITHUB_SHA" --latest=false \
+              --notes "Verify the signed host manifests before realizing the pinned closure or ISO." \
+              release/host.json release/hosts.json
           fi
