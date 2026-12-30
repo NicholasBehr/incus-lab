@@ -160,7 +160,7 @@ pub fn qb(c: &Value, path: &str, form: &[(&str, &str)]) -> Result<Value> {
     }
     request(&format!("{base}api/v2/{path}"), &opts)
 }
-pub fn imported(c: &Value, category: &str, hash: &str) -> Result<Vec<String>> {
+pub fn imported(c: &Value, category: &str, hash: &str) -> Result<Vec<(String, String)>> {
     let app = if category == "movies" {
         "radarr"
     } else {
@@ -185,7 +185,12 @@ pub fn imported(c: &Value, category: &str, hash: &str) -> Result<Vec<String>> {
                     .as_str()
                     .is_some_and(|h| h.eq_ignore_ascii_case(hash))
         })
-        .filter_map(|r| r["data"]["droppedPath"].as_str().map(str::to_owned))
+        .filter_map(|r| {
+            Some((
+                r["data"]["droppedPath"].as_str()?.to_owned(),
+                r["data"]["importedPath"].as_str()?.to_owned(),
+            ))
+        })
         .collect())
 }
 fn sftp(c: &Value) -> Result<Command> {

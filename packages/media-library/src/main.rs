@@ -1,5 +1,6 @@
 mod api;
 mod enroll;
+mod handoff;
 mod links;
 mod transfer;
 use api::qb;
@@ -333,6 +334,9 @@ fn main() -> Result<()> {
     let mode = env::args()
         .nth(1)
         .ok_or("expected run, offline or health")?;
+    if mode == "handoff" {
+        return handoff::serve(&env::args().nth(2).ok_or("missing category")?);
+    }
     if mode == "policy" {
         return links::policy::run(&env::args().skip(2).collect::<Vec<_>>());
     }

@@ -7,6 +7,12 @@ or exit node. Playback is outside this stack.
 
 ## Deployment
 
+Media Library, Radarr, Sonarr, Prowlarr and Recyclarr accept automatic minor
+and patch releases after a verified nightly backup. Approve the first upgrade
+from a manual release separately for each guest. Check `deploy status` for
+the installed policy. Major releases and deployment contract changes still
+require operator review. See [upgrade policy](deploy-console.md).
+
 1. Update host tools first. Check the [library quota](media-storage.md) before deployment.
    Each service has an independent fast volume for /persist, including its
    Tailscale identity, application secrets and state. Recyclarr uses 2 GiB

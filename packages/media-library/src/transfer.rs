@@ -240,6 +240,7 @@ pub fn sync(c: &Value, k: &str, t: &Value, h: &str) -> Result<()> {
         save(&receipt, &recorded)?;
     }
     let retired = stage.join(".retired");
+    let mut targets = Vec::new();
     if recorded["retiring"] != true {
         if private.try_exists()? {
             // Only change owners after verification and the durable receipt.
@@ -266,22 +267,44 @@ pub fn sync(c: &Value, k: &str, t: &Value, h: &str) -> Result<()> {
         if !has(t, "sync-complete") || has(t, "sync-error") {
             status(c, h, "sync-complete")?;
         }
-        let history = api::imported(c, k, h)?;
-        for (name, _) in &files {
-            let path = dest.join(name);
-            let meta = fs::symlink_metadata(&path)?;
+    }
+    let history = api::imported(c, k, h)?;
+    let library = Path::new("/data/media").join(k);
+    check(
+        recorded["files"]
+            .as_object()
+            .is_some_and(|r| r.len() == files.len()),
+        "changed manifest",
+    )?;
+    for (name, size) in &files {
+        let source = Path::new("/data/torrents").join(k).join(name);
+        let Some((_, target)) = history.iter().find(|(x, _)| Path::new(x) == source) else {
+            return Ok(());
+        };
+        let inode = recorded["files"][name].as_u64().ok_or("missing inode")?;
+        if recorded["retiring"] != true {
+            let meta = fs::symlink_metadata(dest.join(name))?;
             check(
-                meta.is_file() && recorded["files"][name] == meta.ino(),
+                meta.is_file() && inode == meta.ino(),
                 "published file replaced",
             )?;
-            if meta.nlink() < 2
-                || !history
-                    .iter()
-                    .any(|x| Path::new(x) == Path::new("/data/torrents").join(k).join(name))
-            {
+            if meta.nlink() < 2 {
                 return Ok(());
             }
+            check(meta.nlink() == 2, "unexpected extra link")?;
         }
+        targets.push(handoff::Target {
+            path: Path::new(target)
+                .strip_prefix(&library)?
+                .to_str()
+                .ok_or("invalid import path")?
+                .to_owned(),
+            inode,
+            size: *size,
+            staged: false,
+        });
+    }
+    if recorded["retiring"] != true {
         fs::create_dir_all(&retired)?;
         recorded["retiring"] = json!(true);
         save(&receipt, &recorded)?;
@@ -294,23 +317,31 @@ pub fn sync(c: &Value, k: &str, t: &Value, h: &str) -> Result<()> {
         recorded["claimed"] = json!(true);
         save(&receipt, &recorded)?;
     }
+    let mut actual = BTreeMap::new();
     if claimed.try_exists()? {
         // Recheck after taking the tree private. A retry may find fewer files.
-        let mut actual = BTreeMap::new();
         inspect(&retired, top, &mut actual, None)?;
         for name in actual.keys() {
             let m = fs::symlink_metadata(retired.join(name))?;
             check(
-                m.is_file() && m.nlink() >= 2 && recorded["files"][name] == m.ino(),
+                m.is_file() && m.nlink() == 2 && recorded["files"][name] == m.ino(),
                 "changed link",
             )?;
         }
+    }
+    for ((name, _), target) in files.iter().zip(&mut targets) {
+        target.staged = actual.contains_key(name);
+    }
+    handoff::retire(k, &targets, || {
         for name in actual.keys() {
-            fs::remove_file(retired.join(name))?;
+            let path = retired.join(name);
+            fs::remove_file(&path)?;
+            fs::File::open(path.parent().unwrap())?.sync_all()?;
         }
-        if !single {
-            remove_empty(&claimed)?;
-        }
+        Ok(())
+    })?;
+    if !single && claimed.try_exists()? {
+        remove_empty(&claimed)?;
     }
     for dir in [&retired, &stage] {
         if dir.try_exists()? {

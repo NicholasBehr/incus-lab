@@ -1,5 +1,9 @@
 {
   schema = 2;
+  upgrade = {
+    mode = "automatic";
+    allow = "minor";
+  };
   backup = {
     mode = "scheduled";
     windows = [ "night" ];

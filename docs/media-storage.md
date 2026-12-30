@@ -42,10 +42,20 @@ After checking lengths and v1 pieces, the worker records the inodes, changes
 file ownership with CAP_CHOWN and publishes by no-replace rename. The client
 owns the mode 0444 file so Linux protected hardlinks work. Only the worker
 can remove staging names. It checks the manager's reported download ID and
-virtual source path for each file, verifies the original inode and link count
-locally, then retires the release privately and rechecks before unlinking.
-SSHFS client inode numbers cannot prove import. Missing evidence retains the
-staged release. Remote removal remains manual.
+virtual source and destination paths for each file. A local socket helper runs
+as the corresponding manager without capabilities. It opens each destination
+beneath that manager's library without following symlinks or crossing mounts.
+It verifies the recorded inode, length, owner, mode and exactly two links
+before the worker unlinks the private staging names. Only after the pinned
+file has one link does the helper grant owner write (0644). The worker waits
+for confirmation before marking the release `sync-imported`.
+
+An interrupted retirement retries from the receipt and import history. Missing
+history, a moved destination or an extra link can prevent completion. Check
+the worker and `media-handoff-movies@*` or `media-handoff-tv@*` journals
+before intervening. SSHFS may briefly cache the previous mode. Retry Organize
+after it refreshes. Completed receipts are never swept or rewritten. Remote
+removal remains manual.
 
 ## Recovery and maintenance
 
