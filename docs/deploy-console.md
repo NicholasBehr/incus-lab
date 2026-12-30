@@ -113,6 +113,8 @@ accounts, third-party approvals, hardware pairing and issuance of restricted
 Incus test tokens remain operator actions. Follow the
 [service-specific guides](deployment.md#build-import-and-create).
 
+- For Jellyfin, accept [read-only Media Library pairing](jellyfin.md#pairing)
+  during full setup after Tailscale enrollment. Repeat with `deploy setup jellyfin`.
 - For Immich, create the first administrator **before** enabling Tailscale.
   On the workstation run `deploy setup NAME --admin`. Supply the email and a
   1Password reference such as `op://Vault/Item/password` at the prompts.

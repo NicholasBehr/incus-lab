@@ -78,8 +78,9 @@ requires the original `/data` filesystem.
 ## Optional playback
 
 [Jellyfin](jellyfin.md) uses the dedicated media-reader SFTP jail. It sees
-only read-only binds of published movies and TV. Pair it separately from
-the Arr wizard. No library volume is attached to the playback guest.
+only read-only binds of published movies and TV. Pair it during
+`deploy setup jellyfin`, separately from the Arr wizard. No library
+volume is attached to the playback guest.
 
 ## Acceptance
 
