@@ -69,10 +69,14 @@
 
     // SFTP only. No guest shell or Tailscale SSH.
     {
-      "src": ["tag:radarr", "tag:sonarr"],
+      "src": ["tag:radarr", "tag:sonarr", "tag:jellyfin"],
       "dst": ["tag:media-library"],
       "ip": ["tcp:2222"]
     },
+
+    // Fixed library refresh signals only. Neither manager can access Jellyfin HTTPS.
+    { "src": ["tag:radarr"], "dst": ["tag:jellyfin"], "ip": ["tcp:8921"] },
+    { "src": ["tag:sonarr"], "dst": ["tag:jellyfin"], "ip": ["tcp:8922"] },
 
     // Managers query Prowlarr. Prowlarr and both workers call manager APIs.
     {
@@ -112,16 +116,27 @@
   // Test boundaries that would expose administration or break enrollment.
   "tests": [
     {
+      "src": "tag:sonarr", "proto": "tcp",
+      "accept": ["tag:jellyfin:8922"],
+      "deny": ["tag:jellyfin:8921", "tag:jellyfin:443"]
+    },
+    {
+      "src": "tag:jellyfin",
+      "proto": "tcp",
+      "accept": ["tag:media-library:2222"],
+      "deny": ["tag:media-library:22", "tag:radarr:443", "tag:sonarr:443"]
+    },
+    {
       "src": "NicholasBehr@github",
       "proto": "tcp",
-      "accept": ["tag:incus-host:22", "tag:incus-host:443", "tag:radarr:443", "tag:immich:443", "tag:nextcloud:443"],
+      "accept": ["tag:incus-host:22", "tag:incus-host:443", "tag:radarr:443", "tag:immich:443", "tag:jellyfin:443", "tag:nextcloud:443"],
       "deny": ["tag:incus-host:8443", "tag:radarr:22", "tag:media-library:22"]
     },
     {
       "src": "tag:radarr",
       "proto": "tcp",
-      "accept": ["tag:media-library:2222"],
-      "deny": ["tag:media-library:22", "tag:sonarr:2222"]
+      "accept": ["tag:media-library:2222", "tag:jellyfin:8921"],
+      "deny": ["tag:media-library:22", "tag:sonarr:2222", "tag:jellyfin:8922", "tag:jellyfin:443"]
     },
     {
       "src": "tag:media-library",

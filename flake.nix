@@ -146,13 +146,15 @@
           (import ./guests/t3code { skills = t3codeSkills; })
         ];
       };
-      mediaGuests = nixpkgs.lib.genAttrs [ "prowlarr" "radarr" "sonarr" "media-library" "recyclarr" ] (
-        name:
-        mkSystem {
-          inherit system;
-          modules = [ (import (./guests + "/${name}")) ];
-        }
-      );
+      mediaGuests =
+        nixpkgs.lib.genAttrs [ "prowlarr" "radarr" "sonarr" "media-library" "recyclarr" "jellyfin" ]
+          (
+            name:
+            mkSystem {
+              inherit system;
+              modules = [ (import (./guests + "/${name}")) ];
+            }
+          );
       immich = mkSystem {
         inherit system;
         modules = [ (import ./guests/immich { package = immichPackage; }) ];

@@ -114,6 +114,12 @@ in
       role = name;
     })
   ]
+  ++ lib.optional (library && !sync) (
+    import ./jellyfin-notify.nix {
+      role = name;
+      inherit account;
+    }
+  )
   ++ lib.optional library (
     import ./library.nix {
       role = name;

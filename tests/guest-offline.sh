@@ -12,7 +12,7 @@ case "$kind" in
   immich|nextcloud|paperless|media-library) roles+=(data) ;;
   t3code) nesting=true ;;
   kafka) probe=broker ;;
-  home-assistant|prowlarr|radarr|sonarr|recyclarr) ;;
+  home-assistant|prowlarr|radarr|sonarr|recyclarr|jellyfin) ;;
   *) echo "Unsupported release guest" >&2; exit 1 ;;
 esac
 cd "$release"
@@ -74,6 +74,10 @@ if [[ $kind == kafka ]]; then
   [[ $state == running || $state == degraded ]]
 fi
 guest guest-state prepare --initialize
+if [[ $kind == radarr || $kind == sonarr ]]; then
+  guest mkdir -p "/persist/$kind"
+  guest env "${kind}_eventtype=Download" /run/current-system/sw/bin/jellyfin-notify
+fi
 localTest restart "$name" --timeout 120
 deadline=$((SECONDS + 300))
 while (( SECONDS < deadline )); do
@@ -92,7 +96,35 @@ while (( SECONDS < deadline )); do
         guest test -f /data/.incus-service-volume
         guest mountpoint -q /data
         ;;
+      jellyfin)
+        guest systemctl is-active --quiet jellyfin-video
+        guest test ! -e /persist/jellyfin-video/baseline
+        guest grep -Fx '<HardwareAccelerationType>none</HardwareAccelerationType>' /persist/jellyfin-video/encoding.xml
+        guest systemctl is-active --quiet jellyfin-trial
+        guest test -s /var/cache/jellyfin-trial/state/data/jellyfin.db
+        guest curl -fsS --max-time 10 http://127.0.0.1:8096/Library/VirtualFolders | jq -e '
+          sort_by(.Name) | map([.Name, .CollectionType, .Locations]) == [
+            ["Movies", "movies", ["/data/movies"]],
+            ["TV Shows", "tvshows", ["/data/tv"]]
+          ]' >/dev/null
+        guest test ! -e /persist/jellyfin/root/default
+        guest test -s /persist/library-reader/identity
+        guest test ! -e /persist/jellyfin-events/key
+        guest test ! -e /persist/jellyfin-events/pending
+        guest bash -ec '! systemctl is-active --quiet library-reader jellyfin jellyfin-refresh-{radarr,sonarr}.socket jellyfin-scan-key.timer'
+        # Check the migrated trial schema without issuing a credential.
+        # shellcheck disable=SC2016
+        guest bash -ec '
+          sqlite=(/nix/store/*-sqlite-*-bin/bin/sqlite3)
+          "${sqlite[0]}" -readonly /var/cache/jellyfin-trial/state/data/jellyfin.db \
+            "SELECT Name, AccessToken, DateCreated, DateLastActivity FROM ApiKeys LIMIT 0"
+        '
+        ;;
       radarr|sonarr|media-library)
+        if [[ $kind != media-library ]]; then
+          guest test -f "/persist/$kind/.jellyfin-pending"
+          guest bash -ec '! systemctl is-active --quiet jellyfin-{connect,notify}.{path,service}'
+        fi
         if [[ $kind == media-library ]]; then guest test -f /data/.incus-service-volume; fi
         guest test -s /persist/library-keys/identity
         guest bash -ec '! systemctl is-active --quiet library-mount library-sftp'

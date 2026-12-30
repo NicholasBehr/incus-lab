@@ -3,7 +3,8 @@
 Prowlarr supplies indexers. Radarr and Sonarr search and submit releases directly
 to the remote qBittorrent client. Media Library pulls completed releases over SFTP.
 Only the seedbox participates in the swarm. The Incus site needs no public ports
-or exit node. Playback is outside this stack.
+or exit node. Enrolled Radarr and Sonarr guests automatically configure
+[Jellyfin scan notifications](jellyfin.md#event-driven-scans).
 
 ## Deployment
 

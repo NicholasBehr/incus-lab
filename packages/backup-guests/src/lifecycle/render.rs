@@ -23,8 +23,10 @@ impl Spec {
     pub(super) fn validate_render_request(&self, kind: &str) -> Result<()> {
         require(
             !self.intel_render
-                || (kind == "immich" && self.instance_type == "container" && !self.nesting),
-            "Intel render access requires an Immich container without nesting",
+                || (matches!(kind, "immich" | "jellyfin")
+                    && self.instance_type == "container"
+                    && !self.nesting),
+            "Intel render access requires an Immich or Jellyfin container without nesting",
         )
     }
 
@@ -39,7 +41,7 @@ impl Spec {
                 && project_config["restricted.devices.unix-char"] == "render-only"
                 && project_config["restricted.devices.gpu"] == "block"
                 && project_config["restricted.devices.pci"] == "block",
-            "apply the Incus render-only project policy before deploying Immich",
+            "apply the Incus render-only project policy before enabling Intel rendering",
         )?;
         let node = fs::symlink_metadata(NODE).map_err(|e| format!("checking {NODE}: {e}"))?;
         require(
@@ -47,7 +49,7 @@ impl Spec {
                 && node.rdev() == libc::makedev(226, 128)
                 && fs::read_to_string("/sys/class/drm/renderD128/device/vendor")?.trim()
                     == "0x8086",
-            "Immich requires the Intel DRM device at /dev/dri/renderD128",
+            "Hardware transcoding requires the Intel DRM device at /dev/dri/renderD128",
         )
     }
 
@@ -76,7 +78,7 @@ impl Spec {
                 && config["security.nesting"] == "false"
                 && instance["devices"]["render"] == expected
                 && instance["expanded_devices"]["render"] == expected,
-            "missing or unexpected Immich render device or container privileges",
+            "missing or unexpected Intel render device or container privileges",
         )
     }
 }
@@ -111,6 +113,8 @@ mod tests {
         };
         check(&spec, &instance, false);
         spec.intel_render = true;
+        check(&spec, &instance, true);
+        instance["expanded_config"]["user.service.kind"] = json!("jellyfin");
         check(&spec, &instance, true);
         for (key, value) in [
             ("source", "/dev/dri/card0"),
