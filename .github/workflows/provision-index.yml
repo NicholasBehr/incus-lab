@@ -1,0 +1,94 @@
+name: Publish test provisioning index
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7,27,47 * * * *'
+  push:
+    branches: [main]
+    paths:
+      - 'provisioning/approved/fleet.json'
+      - 'provisioning/approved/fleet.json.sig'
+
+permissions: {}
+
+concurrency:
+  group: test-provisioning-index
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      vars.PROVISION_INDEX_ENABLED == 'true' &&
+      github.repository == 'NicholasBehr/incus-lab' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: test-index-publisher
+      deployment: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - name: Build trusted publisher without signing credentials
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/source" "$RUNNER_TEMP/renew/provisioning/approved"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/source"
+          for file in fleet.json fleet.json.sig; do
+            git show "HEAD:provisioning/approved/$file" > "$RUNNER_TEMP/renew/provisioning/approved/$file"
+          done
+          nix build --no-update-lock-file --max-jobs 1 --cores 1 \
+            --out-link "$RUNNER_TEMP/publisher" "path:$RUNNER_TEMP/source#provision-index"
+      - name: Reject a superseded checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+      - name: Renew administrator-approved test indexes
+        env:
+          INDEX_SIGNING_KEY: ${{ secrets.INDEX_SIGNING_KEY }}
+          INDEX_PUBLIC_KEY: ${{ vars.INDEX_PUBLIC_KEY }}
+          APPROVAL_PUBLIC_KEY: ${{ vars.APPROVAL_PUBLIC_KEY }}
+          APPROVAL_SHA256: ${{ vars.APPROVAL_SHA256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/renew"
+          printf '%s\n' "$INDEX_SIGNING_KEY" | env -u INDEX_SIGNING_KEY "$RUNNER_TEMP/publisher/bin/provision-index"
+      - name: Publish only the signed snapshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: test-provision-index-${{ github.run_number }}
+          path: ${{ runner.temp }}/renew/published/*.json
+          if-no-files-found: error
+          retention-days: 2
+
+  rehearsal:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      vars.PROVISION_INDEX_ENABLED != 'true' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - name: Exercise publisher and host verification with disposable keys
+        run: nix run --no-update-lock-file --max-jobs 1 --cores 1 path:.#provision-demo -- --distribution
