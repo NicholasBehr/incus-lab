@@ -84,20 +84,17 @@ def plan(groups, outputs, cache, baseline, prepared):
     return pending, jobs, "\n".join(summary) + "\n"
 
 
-def gateway_changed(root):
-    versions, artifacts = [], []
-    for tree in ("nix-base", "nix-source"):
-        versions.append(importlib.import_module("guest-releases").version(
-            (root / tree / "hosts/gateway/VERSION").read_text()))
-        paths = json.loads((root / f"{tree}-gateway.json").read_text())
-        if len(paths) != 2 or not all(path.endswith(".drv") for path in paths):
-            raise ValueError("Missing gateway release input")
-        artifacts.append(paths)
-    if versions[1] < versions[0]:
-        raise ValueError("Gateway version decreased")
-    if versions[0] == versions[1] and artifacts[0] != artifacts[1]:
-        raise ValueError("Gateway installer or ISO changed. Bump hosts/gateway/VERSION")
-    return versions[0] != versions[1]
+def checked_hosts(hosts, checks):
+    if not {"incus-lab", "gateway"} <= hosts.keys():
+        raise ValueError("Missing host release inventory")
+    for name, outputs in hosts.items():
+        if (not re.fullmatch(r"[a-z][a-z0-9-]*", name)
+                or set(outputs) != {"system", "iso", "profiles"}
+                or outputs["system"] not in outputs["profiles"].values()
+                or checks.get(f"host-{name}") != [outputs["system"]]
+                or checks.get(f"host-{name}-iso") != [outputs["iso"]]):
+            raise ValueError(f"Host checks do not cover both release outputs for {name}")
+    return hosts
 
 
 def main():
@@ -112,11 +109,9 @@ def main():
     checks = after["ciCheckOutputs"]
     baseline = before["ciCheckOutputs"] if trusted else {}
     matrix, jobs, summary = plan(after["ciCheckGroups"], checks, cache, baseline, guests if is_main else [])
-    if checks["host-incus-lab"] != [after["ciHostSystem"]]:
-        raise ValueError("Incus host check does not cover the requested system")
-    gateway = gateway_changed(root)
+    hosts = checked_hosts(after["ciHosts"], checks)
     results = {
-        "gateway": gateway,
+        "hosts": hosts,
         "matrix": {"include": matrix},
         "guests": guests,
         "has_builds": bool(matrix),
@@ -125,12 +120,11 @@ def main():
         "prepared": {"include": jobs},
     }
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
-        print(f"Verified main base: {trusted}. Gateway release: {gateway}. Guest releases: {', '.join(guests) or 'none'}.\n", file=output)
+        print(f"Verified main base: {trusted}. Hosts: {', '.join(hosts)}. Guest releases: {', '.join(guests) or 'none'}.\n", file=output)
         print(summary, file=output)
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         for key, value in results.items():
             print(f"{key}={json.dumps(value, separators=(',', ':'))}", file=output)
-        print(f"system_path={after['ciHostSystem']}", file=output)
 
 
 if __name__ == "__main__":

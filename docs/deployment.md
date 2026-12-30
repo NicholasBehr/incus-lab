@@ -45,7 +45,7 @@ The check is read-only. Choose the highest applicable impact for each guest
 using the [release criteria](../AGENTS.md#guest-release-versions). Edit each
 VERSION file, rerun the check and explain the choices in the PR.
 On the first rollout, every new VERSION triggers a build.
-On a main push, [preparation](../.github/workflows/prepare-guest.yml) builds
+On a main push, [preparation](../.github/workflows/ci.yml) builds
 each bumped guest at that revision, embeds the revision in the image metadata
 and boots the final image offline. This replaces the generic offline check for
 that release in the main run. Preparation stages the ZIP and an acceptance

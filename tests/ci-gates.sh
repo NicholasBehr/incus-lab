@@ -35,15 +35,13 @@ bash baseline >/dev/null 2>&1
 grep -qx verified=false output
 
 export PLAN_RESULT=success VALIDATE_RESULT=success HAS_BUILDS=false BUILD_RESULT=skipped
-export EXPECT_GATEWAY=false GATEWAY_RESULT=skipped EXPECT_PREPARE=false PREPARE_RESULT=skipped
+export EXPECT_PREPARE=false PREPARE_RESULT=skipped
 bash result
-if EXPECT_GATEWAY=true bash result >/dev/null; then exit 1; fi
 if EXPECT_PREPARE=true bash result >/dev/null; then exit 1; fi
 if HAS_BUILDS=true bash result >/dev/null; then exit 1; fi
 export HAS_BUILDS=true BUILD_RESULT=success EXPECT_PREPARE=true PREPARE_RESULT=success
-export EXPECT_GATEWAY=true GATEWAY_RESULT=success
 bash result
-for step in PLAN_RESULT VALIDATE_RESULT GATEWAY_RESULT PREPARE_RESULT BUILD_RESULT; do
+for step in PLAN_RESULT VALIDATE_RESULT PREPARE_RESULT BUILD_RESULT; do
   for status in cancelled failure skipped; do
     if env "$step=$status" bash result >/dev/null; then exit 1; fi
   done

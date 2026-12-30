@@ -54,8 +54,8 @@ are design targets and do not exist yet.
    installation accept guest assignments.
 
 For the gateway use the same pairing model and its own hardware plan. The
-current gateway bundle already starts with `./gateway-install` after verification
-and extraction. A running host cannot use an upgrade as an installation grant.
+[shared host media](host-lifecycle.md#release-trust) supersede standalone
+gateway publication. Automated pairing is still a design target. A running host cannot use an upgrade as an installation grant.
 
 ### Bootstrap and replacement
 

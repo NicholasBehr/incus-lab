@@ -4,30 +4,23 @@ The gateway is an x86_64 NixOS Tailscale exit node. For the Dutch exit,
 confirm physical placement in the Netherlands, private VPN permission,
 traffic limits, public IP and rescue access before ordering.
 
-Use the **same `gateway-install` command** for both operations.
+## Host releases
 
-| Operation | What happens |
-| --- | --- |
-| Upgrade | Stages a NixOS generation. Keeps the hostname, WAN settings, console password and Tailscale keys. Reboot manually. |
-| Fresh install | **Erases every partition on the selected disk**, installs NixOS and reboots. Choose a hostname and password and enroll a new node. |
+Gateway and Incus hosts use the [same signed host release](host-lifecycle.md#release-trust).
+Choose `gateway` in the host catalog. Its ISO contains the reviewed SATA
+and VirtIO disk targets. Follow [installation from the ISO](#local-builds-and-recovery-iso).
+Booting the ISO leaves disks untouched. Preparing the network file, verifying
+disk identity and confirming a destructive setup remain local operator tasks.
+Keep a working provider console and a rescue path. The installed gateway has
+no SSH server. A reboot can interrupt forwarding.
 
-There is no scheduled upgrade, Kafka consumer or backup requirement.
-Keep a working provider console and rescue path. The installed gateway has
-no SSH server. An upgrade can interrupt forwarding at reboot.
+## Deprecated Debian bootstrap
 
-## Get a release
-
-The [workflow](../.github/workflows/build-gateway.yml) builds the installer
-and recovery ISO when selected by the CI planner. Changes to either
-derivation, including indirect dependencies, require an increase to the
-gateway version. A change to [VERSION](../hosts/gateway/VERSION)
-on main publishes the artifacts, checksums and attestations under
-`gateway-vMAJOR.MINOR.PATCH`. Use the digest-pinned command in the release
-notes as root. For private releases, fetch on an authenticated workstation
-and transfer the archive through a trusted channel. Keep tokens out of the
-command. A checksum downloaded alongside an archive alone cannot authenticate
-its origin. Verify the GitHub attestation or compare the digest against a
-trusted build before extraction.
+CI no longer publishes standalone `gateway-v*` releases or a Debian
+self-extracting bundle. Existing releases remain available for recovery.
+The following bundle instructions apply only to historical verified releases
+or explicit local builds. Do not feed the gateway to the Incus-only
+`deploy host` command. Autonomous activation and pairing are still experimental.
 
 For a local build, use a private, empty directory under /root.
 
@@ -42,7 +35,7 @@ After activation and verification, remove the downloaded archive and
 extracted bundle to recover about 1.2 GB per release. Retain the previous
 boot generation until recovery is no longer needed.
 
-## Upgrade an existing gateway
+## Legacy bundle upgrade
 
 The installer detects /etc/gateway-version, /run/current-system and
 /var/lib/gateway/console.hash. Check the current and target versions before
@@ -162,8 +155,9 @@ test on the gateway exercises a different path.
 
 ## Local builds and recovery ISO
 
-Build on x86_64 Linux. Use `gateway-iso` with a different result link for
-the optional recovery ISO.
+Realize the [verified gateway ISO](host-lifecycle.md#release-trust) on
+x86_64 Linux. Attach it as read-only installation media. The deprecated
+bundle can still be built separately for legacy recovery.
 
 ```sh
 drv=$(nix path-info --derivation path:.#gateway-install) &&

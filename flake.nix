@@ -216,11 +216,40 @@
             modules = [ ({ lib, ... }: { disko.devices.disk.system.device = lib.mkForce "/dev/vda"; }) ];
           }).config.system.build;
       };
-      gatewayInstaller = mkSystem {
-        inherit system;
-        specialArgs = { inherit gatewayTargets; };
-        modules = [ ./hosts/gateway/iso.nix ];
+      # Publish one closure and one installation medium per host type.
+      # The incus-lab-vm configuration is an integration fixture.
+      releaseHosts = {
+        gateway = {
+          targets = gatewayTargets;
+          modules = [ ./hosts/gateway/platform.nix ];
+        };
+        incus-lab = {
+          targets.physical = hosts.incus-lab.config.system.build;
+          modules = [
+            {
+              boot.supportedFilesystems = [ "zfs" ];
+              networking.hostId = "90e8c317";
+              boot.zfs.forceImportRoot = false;
+              environment.systemPackages = [
+                pkgs.mkpasswd
+                pkgs.sbctl
+              ];
+            }
+          ];
+        };
       };
+      hostMedia = builtins.mapAttrs (
+        name: spec:
+        (mkSystem {
+          inherit system;
+          modules = spec.modules ++ [
+            (import ./hosts/installer.nix {
+              inherit name;
+              inherit (spec) targets;
+            })
+          ];
+        }).config.system.build.isoImage
+      ) releaseHosts;
       gatewayTools = pkgs.callPackage ./packages/gateway-install { };
       gatewayRam = mkSystem {
         inherit system;
@@ -278,7 +307,10 @@
           guests = builtins.attrNames (removeAttrs self.nixosConfigurations (builtins.attrNames hosts)) ++ [
             "reference"
           ];
-          prefixes = builtins.sort (a: b: builtins.stringLength a > builtins.stringLength b) guests;
+          hostGroups = map (name: "host-${name}") (builtins.attrNames hosts);
+          prefixes = builtins.sort (a: b: builtins.stringLength a > builtins.stringLength b) (
+            guests ++ hostGroups
+          );
           checkNames = builtins.attrNames self.checks.${system};
           groupFor =
             name: lib.findFirst (guest: name == guest || lib.hasPrefix "${guest}-" name) "core" prefixes;
@@ -298,7 +330,11 @@
         }
       ) (nixpkgs.lib.filterAttrs (_: type: type == "directory") (builtins.readDir ./guests));
 
-      lib.ciHostSystem = hosts.incus-lab.config.system.build.toplevel.outPath;
+      lib.ciHosts = builtins.mapAttrs (name: iso: {
+        system = hosts.${name}.config.system.build.toplevel.outPath;
+        iso = iso.outPath;
+        profiles = builtins.mapAttrs (_: target: target.toplevel.outPath) releaseHosts.${name}.targets;
+      }) hostMedia;
 
       lib.ciCheckOutputs = builtins.mapAttrs (
         _: check: map (output: check.${output}.outPath) check.outputs
@@ -318,7 +354,7 @@
       packages.${system} = {
         provision-demo = provisionDemo system;
         provision-index = pkgs.callPackage ./packages/provision-index/package.nix { };
-        gateway-iso = gatewayInstaller.config.system.build.isoImage;
+        # Deprecated local Debian bootstrap. CI publishes host media instead.
         gateway-install = pkgs.callPackage ./hosts/gateway/bundle.nix {
           inherit gatewayTools gatewayTargets;
           ram = gatewayRam.config;
@@ -390,6 +426,7 @@
           p.virt-firmware
         ]);
       }
+      // (nixpkgs.lib.mapAttrs' (name: iso: nixpkgs.lib.nameValuePair "${name}-iso" iso) hostMedia)
       // (nixpkgs.lib.concatMapAttrs (name: guest: {
         "${name}-container-image" = guest.config.system.build.tarball;
         "${name}-container-metadata" = guest.config.system.build.metadata;
@@ -629,6 +666,7 @@
           '';
         };
       }) self.lib.guestReleases
+      // (nixpkgs.lib.mapAttrs' (name: iso: nixpkgs.lib.nameValuePair "host-${name}-iso" iso) hostMedia)
       // nixpkgs.lib.mapAttrs' (name: host: {
         name = "host-${name}";
         value = host.config.system.build.toplevel;

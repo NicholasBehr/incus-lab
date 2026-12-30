@@ -12,8 +12,9 @@ ci = importlib.import_module("ci-plan")
 
 class Planner(unittest.TestCase):
     def setUp(self):
-        self.groups = {"core": ["host-incus-lab", "inventory"],
+        self.groups = {"core": ["host-incus-lab", "host-incus-lab-iso", "inventory"],
                        "app": ["app", "app-offline"], "other": ["other"]}
+        self.groups["gateway"] = ["host-gateway", "host-gateway-iso"]
         self.outputs = {n: [n] for checks in self.groups.values() for n in checks}
         self.other = {**self.outputs, "other": ["previous"]}
 
@@ -29,7 +30,7 @@ class Planner(unittest.TestCase):
         self.assertEqual(jobs, [{"guest": "app", "checks": []}])
         matrix, jobs, _ = ci.plan(self.groups, self.outputs, [], {}, ["app"])
         self.assertEqual(jobs, [{"guest": "app", "checks": ["app"]}])
-        self.assertEqual([job["group"] for job in matrix], ["core", "other"])
+        self.assertEqual([job["group"] for job in matrix], ["core", "other", "gateway"])
 
     def test_ambiguous_coverage_is_fatal(self):
         for groups in [{**self.groups, "extra": ["other"]}, {"app": ["app"]}]:
@@ -58,16 +59,14 @@ class Planner(unittest.TestCase):
             root = Path(tmp)
             for name, directory, outputs in [("before", "nix-base", previous),
                                              ("after", "nix-source", self.outputs)]:
-                gateway = root / directory / "hosts/gateway"
-                gateway.mkdir(parents=True)
-                (gateway / "VERSION").write_text("0.1.0")
-                (root / f"{directory}-gateway.json").write_text('["a.drv", "b.drv"]')
                 app = root / directory / "guests/app"
                 app.mkdir(parents=True)
                 version = "1.1.0" if changed and name == "after" else "1.0.0"
                 (app / "VERSION").write_text(version)
+                hosts = {name: {"system": path, "iso": f"host-{name}-iso", "profiles": {"disk": path}}
+                         for name, path in [("incus-lab", host), ("gateway", "host-gateway")]}
                 graph = {"guestReleases": {"app": {"image": version}},
-                         "ciCheckOutputs": outputs, "ciHostSystem": host,
+                         "ciCheckOutputs": outputs, "ciHosts": hosts,
                          "ciCheckGroups": self.groups}
                 (root / f"{name}.json").write_text(json.dumps(graph))
             with patch.dict(os.environ, {
@@ -78,18 +77,18 @@ class Planner(unittest.TestCase):
                 ci.main()
             return dict(line.split("=", 1) for line in (root / "output").read_text().splitlines())
 
-    def test_gateway_transitive_change_requires_version(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for tree in ["nix-base", "nix-source"]:
-                gateway = root / tree / "hosts/gateway"
-                gateway.mkdir(parents=True)
-                (gateway / "VERSION").write_text("1.0.0")
-                (root / f"{tree}-gateway.json").write_text(json.dumps(["same.drv", tree + ".drv"]))
-            with self.assertRaisesRegex(ValueError, "Bump"):
-                ci.gateway_changed(root)
-            (root / "nix-source/hosts/gateway/VERSION").write_text("1.0.1")
-            self.assertTrue(ci.gateway_changed(root))
+    def test_hosts_use_the_same_release_checks(self):
+        hosts = {name: {"system": name, "iso": name + "-iso", "profiles": {"disk": name}}
+                 for name in ["gateway", "incus-lab"]}
+        groups = {f"host-{n}": [f"host-{n}", f"host-{n}-iso"] for n in hosts}
+        checks = {key: [key.removeprefix("host-")] for names in groups.values() for key in names}
+        self.assertEqual(ci.checked_hosts(hosts, checks), hosts)
+        for key in checks:
+            old = {**checks, key: ["other"]}
+            with self.assertRaises(ValueError):
+                ci.checked_hosts(hosts, old)
+            matrix, _, _ = ci.plan(groups, checks, [], old, [])
+            self.assertEqual(matrix, [{"group": key.removesuffix("-iso"), "checks": [key]}])
 
     def test_release_only_on_main(self):
         before = {**self.outputs, "app-offline": ["old"]}
@@ -104,7 +103,7 @@ class Planner(unittest.TestCase):
         result = self.run_plan("push", "true", before)
         self.assertEqual(json.loads(result["matrix"])["include"], [{"group": "core", "checks": ["inventory"]}])
         self.assertEqual(result["guests"], "[]")
-        self.assertEqual(result["system_path"], "host-incus-lab")
+        self.assertEqual(json.loads(result["hosts"])["incus-lab"]["system"], "host-incus-lab")
         self.assertEqual(self.run_plan("push", "false", self.outputs)["has_builds"], "true")
         self.assertEqual(self.run_plan("push", "true", self.outputs)["has_builds"], "false")
         with self.assertRaises(ValueError):

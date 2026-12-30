@@ -3,8 +3,8 @@
 Run `nix flake check --no-update-lock-file --print-build-logs` on x86_64 Linux.
 CI validates the flake independently of the [impact planner](ci-plan.py).
 The planner compares the proposed merge or push with its exact base. It
-evaluates guest release inputs, check outputs and the two gateway installer
-derivations. Evaluating a path does not build its system. The local
+evaluates guest release inputs and check outputs, including each host
+closure and ISO. Evaluating a path does not build its system. The local
 `guest-changes` command still evaluates one guest at a time for small machines.
 
 A successful CI push on the same repository's main branch at that exact base
@@ -23,9 +23,9 @@ runner, and boot those exact images in place of the generic offline checks.
 The required result verifies that each planned job ran successfully. A later
 job authenticates the per-guest receipt before signing and publishing.
 
-The Incus host manifest always identifies the current main revision and the
-verified host output. A changed gateway bundle or ISO requires a gateway
-version increase. Unchanged gateway artifacts need no separate installer job.
+Each host group builds the system and ISO in the same local Nix store.
+The host catalog identifies the checked outputs for the current main revision.
+Gateway and Incus hosts follow the same selection and publication path.
 The [inventory check](deployment-contract/ci.nix) uses synthetic deployments.
 Existing production guest deployment files remain part of release comparison
 until the production runtime consumes independent inventory.

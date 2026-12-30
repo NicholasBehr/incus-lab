@@ -1,9 +1,9 @@
-name: Attest checked incus-lab system
+name: Publish checked host systems and installation media references
 on:
   workflow_call:
     inputs:
-      system-path:
-        description: Output of the successful host-incus-lab check for this main push
+      hosts:
+        description: Checked closure and ISO output paths by host type
         required: true
         type: string
 permissions: {}
@@ -22,18 +22,34 @@ jobs:
       # The caller has already required a successful check or verified reuse
       # for this exact system. Upgrade clients still require a manifest bound
       # to the current main commit and this CI run, even on a cache hit.
-      - name: Bind the checked Incus host system to this revision
+      - name: Bind each checked host release to this revision
         env:
-          SYSTEM_PATH: ${{ inputs.system-path }}
+          HOSTS: ${{ inputs.hosts }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
-          [[ "$SYSTEM_PATH" =~ ^/nix/store/[0-9a-df-np-sv-z]{32}-nixos-system-incus-lab-[0-9][A-Za-z0-9._+-]*$ ]]
           mkdir release
-          jq -n --arg revision "$GITHUB_SHA" --arg system "$SYSTEM_PATH" '{revision:$revision, system:$system}' > release/host.json
+          jq -ce --arg revision "$GITHUB_SHA" '
+            def store: type == "string" and test("^/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9._+-]+\\z");
+            select(type == "object" and has("incus-lab") and has("gateway"))
+            | select(all(to_entries[];
+                (.key | test("^[a-z][a-z0-9-]*\\z")) and
+                (.value | keys == ["iso","profiles","system"]) and
+                (.value.system | store and contains("-nixos-system-")) and
+                (.value.profiles | type == "object" and all(.[]; store and contains("-nixos-system-"))) and
+                (.value.system as $system | any(.value.profiles[]; . == $system)) and
+                (.value.iso | store) and
+                (.key as $name | .value.iso | endswith("-" + $name + "-installer.iso"))))
+            | select(.["incus-lab"].system | test("-nixos-system-incus-lab-[0-9]"))
+            | {schema:1,revision:$revision,hosts:.}
+          ' <<< "$HOSTS" > release/hosts.json
+          # Existing deploy host clients require an exact two-field manifest.
+          jq '{revision,system:.hosts["incus-lab"].system}' release/hosts.json > release/host.json
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: release/host.json
+          subject-path: |
+            release/host.json
+            release/hosts.json
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -66,7 +82,7 @@ jobs:
             diff -qr previous release
           else
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "incus-lab $GITHUB_SHA" --latest=false \
-              --notes "Verify through deploy host before use." \
-              release/host.json
+              --title "Hosts $GITHUB_SHA" --latest=false \
+              --notes "Verify the signed host manifests before realizing the pinned closure or ISO." \
+              release/host.json release/hosts.json
           fi

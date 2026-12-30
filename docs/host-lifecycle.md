@@ -55,16 +55,47 @@ enabling scheduled capture in a reviewed configuration.
 
 ## Release trust
 
-Setup and upgrades require a successful main push in the repository's CI
-workflow. The `build-host.yml` workflow publishes `host.json` in the
-`host-$GITHUB_SHA` release. The manifest records the source revision
-and expected Nix system path for `incus-lab`. CI derives the path from
-`checks.x86_64-linux.host-incus-lab`, which is the actual system toplevel.
-The CI result must cover this exact output through a successful build or
-trusted reuse. The attestation job consumes the checked path directly,
-without a second checkout, evaluation or download of the host closure.
-Even an unchanged system gets a fresh manifest on each successful main
-push because discovery and verification bind the exact commit and run.
+The [host workflow](../.github/workflows/build-host.yml) signs one
+`hosts.json` catalog per successful main push in release `host-$GITHUB_SHA`.
+Every host type has a NixOS system path and an ISO output path, each
+covered by its own CI check. The profiles map records every embedded
+target closure. Select the actual disk profile before installation or
+activation. Gateway SATA and VirtIO targets differ, so the default SATA
+path alone cannot authorize a VirtIO upgrade. The signing job consumes checked paths directly.
+The installation media are Nix outputs. The release contains the signed
+references, so obtaining the ISO requires Nix and the pinned source or a
+trusted cache. Each ISO contains the target system and Disko scripts.
+Booting it grants root console access and starts no disk operation.
+
+Verify the catalog against the repository, main source revision, signer
+`.github/workflows/build-host.yml` and the successful CI run before use.
+From a clean checkout of that exact revision with the verified catalog
+outside the checkout, select `incus-lab` or `gateway`.
+
+```sh
+set -eu
+host=gateway
+catalog=/path/to/verified/hosts.json
+revision=$(git rev-parse HEAD)
+expected=$(jq -er --arg revision "$revision" --arg host "$host" \
+  'select(.schema == 1 and .revision == $revision) | .hosts[$host].iso' "$catalog")
+drv=$(nix path-info --derivation --no-update-lock-file "path:.#$host-iso")
+test "$(nix-store -q --outputs "$drv")" = "$expected"
+nix-store --realise --option max-jobs 1 --option cores 1 --add-root "$PWD/result-$host" "$drv"
+ls "result-$host/iso/"
+```
+
+Use the [gateway console procedure](gateway.md#local-builds-and-recovery-iso)
+or the [Incus hardware and key preparation procedure](installation.md).
+The Incus medium is a recovery aid with the physical target embedded.
+Keep using the documented provisioned environment for initial Incus setup
+until the complete firmware and disk sequence passes hardware acceptance.
+
+Existing Incus clients also require the two-field `host.json` containing
+the revision and Incus system path. CI generates that signed projection
+from the same catalog, including on unchanged main pushes. The existing
+updater is still specific to the Incus host.
+
 The host runs GitHub CLI
 as `admin` and verifies the attestation against the repository, source
 revision, workflow and run. Grant the GitHub

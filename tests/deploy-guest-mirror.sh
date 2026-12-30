@@ -5,7 +5,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # This is the last step in the reusable workflow. Start at its tag assignment.
 sed -n '/^          tag="guest-/,$p' .github/workflows/build-guest.yml | sed 's/^          //' >"$work/run"
-sed -n '/^          mkdir "[$]RUNNER_TEMP\/receipt"/,/^      - uses:/p' .github/workflows/prepare-guest.yml |
+sed -n '/^          mkdir "[$]RUNNER_TEMP\/receipt"/,/^      - uses:/p' .github/workflows/ci.yml |
   sed '$d;s/^          //' >"$work/receipt.sh"
 sed -n '/^          cd "[$]RUNNER_TEMP\/receipt"/,/^      - name:/p' .github/workflows/build-guest.yml |
   sed '$d;s/^          //' >"$work/verify.sh"

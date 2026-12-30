@@ -17,7 +17,7 @@ or `test`; the operator must match that declaration to the actual project.
 Static reference fixtures can still declare their identity in Nix.
 Expose `<service>-container-image` and `<service>-container-metadata` in the
 flake. Main CI discovers production guests from the versioned releases and
-calls `prepare-guest.yml` and then `build-guest.yml` for each bump. See [release distribution](deployment.md#build-import-and-create).
+prepares each bumped guest before calling `build-guest.yml`. See [release distribution](deployment.md#build-import-and-create).
 
 Import `modules/nixos/guest-persistence.nix`, declare the project, name, instance
 type and all services needing persistence in `guardedServices`. Import
@@ -307,7 +307,7 @@ skip a required application or storage check.
 
 The per-guest `-offline` CI checks exercise the built images on PRs.
 Before attesting and publishing each production guest, the
-[preparation workflow](../.github/workflows/prepare-guest.yml) starts a
+[CI preparation job](../.github/workflows/ci.yml) starts a
 [disposable Incus host](../tests/guest-offline.nix) with ZFS. It checks
 the release checksums and passes the actual `metadata.tar.xz` and
 `rootfs.tar.xz` pair to the [offline image check](../tests/guest-offline.sh).
