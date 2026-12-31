@@ -110,7 +110,8 @@ jobs:
         with:
           name: ${{ steps.build.outputs.artifact }}
           path: ${{ runner.temp }}/guest
-          retention-days: 30
+          # The publish job mirrors each attested ZIP to a durable guest release.
+          retention-days: 1
           overwrite: true
           if-no-files-found: error
 
