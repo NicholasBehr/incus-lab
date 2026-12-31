@@ -47,7 +47,8 @@ VERSION file, rerun the check and explain the choices in the PR.
 On the first rollout, every new VERSION triggers a build.
 After the main CI checks pass, the release matrix builds bumped guests at the
 exact push revision. Each artifact is named like `immich-1.4.1-37ab912e-attested` and
-retained in Actions for 30 days. CI also publishes the exact ZIP as 1 GiB
+retained in Actions for one day. Check failed publication jobs promptly.
+CI also publishes the exact ZIP as 1 GiB
 parts on a GitHub Release tagged `guest-<service>-<version>`. The JSON
 release notes identify the successful run, artifact, full revision, byte
 count, ZIP digest and digest of the attested checksum manifest. Keep the
